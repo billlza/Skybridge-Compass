@@ -48,8 +48,14 @@ Kind 1 remains remote desktop. The connection's current AES-GCM, padding and len
 framing remain unchanged; this is not SBWC type 7. Recognized but malformed audio
 must fail explicitly, without being reinterpreted as JSON or remote-desktop data.
 
-The initial native adapters permit one audio channel per exact paired connection,
-with eight pending received messages and at most 64 stream IDs per key epoch.
+The native adapters permit one audio channel per exact paired connection and at
+most 64 stream IDs per key epoch. The default receive limit is eight pending
+messages. Only a system-PCM receiver that has explicitly accepted a positive,
+frame-aligned window may queue PCM up to that first accepted byte window (at most
+1 MiB), with at most 128 total pending messages and eight pending controls.
+Later accepts cannot enlarge that bound. Strict PCM, Bluetooth, unaccepted streams
+and sender-side mailboxes retain the eight-message limit. Overflow is terminal;
+queued messages cannot escape a retired owner.
 Stream IDs are never reused or evicted within that epoch. Closing audio, or its
 receive queue overflowing, produces an observable terminal and retires that stream
 without closing MAIN; only late packets for explicitly retired IDs are discarded.

@@ -122,8 +122,8 @@ struct DeviceAudioPlaybackView: View {
                 }
                 if service.isRunning || service.cleanupPending {
                     Section {
-                        if service.captureOperation?.phase == .streaming {
-                            Button(RuntimeLocalization.string("结束采集并完成播放")) { service.finishCapture() }
+                        if let operation = service.captureOperation {
+                            AudioCaptureFinishControl(operation: operation, finish: service.finishCapture)
                         }
                         if service.isRunning {
                             Button(RuntimeLocalization.string(service.captureOperation == nil ? "停止播放" : "立即停止"), role: .destructive) { service.stop() }
@@ -297,6 +297,18 @@ private struct AudioFilePlaybackStatus: View {
             case .unsupportedSource: return "音频文件格式暂不支持"
             default: return "播放未完成"
             }
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct AudioCaptureFinishControl: View {
+    @ObservedObject var operation: IOSCaptureSendSession
+    let finish: () -> Void
+
+    var body: some View {
+        if operation.phase == .streaming {
+            Button(RuntimeLocalization.string("结束采集并完成播放"), action: finish)
         }
     }
 }

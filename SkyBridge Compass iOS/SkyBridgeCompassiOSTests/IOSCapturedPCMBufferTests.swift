@@ -1427,6 +1427,85 @@ final class IOSCaptureSendSessionTests: XCTestCase {
         try await f.close()
     }
 
+    func testUserStopReachesPeerBeforeNativeCaptureCloseWhileCreditsArrive() async throws {
+        let f = try CaptureSenderFixture(); let sender = f.start()
+        try await f.offer(); try await f.approve(window: 16)
+        try f.feed(frame: 100_000); try await f.until { f.dataMessages.count == 1 }
+        f.backend.automaticStop = false
+        sender.cancel()
+        try await f.until { f.backend.stopCalls == 1 }
+        // A real receiver continues returning consumed-frame credit while the
+        // local capture API is closing. Cancelling its iterator first poisons
+        // the shared mailbox before the terminal control can be submitted.
+        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(2)) }
+        do { _ = try f.session.receive(.init(streamID: sender.streamID, body: .credit(retiredBytes: 8))) }
+        catch { XCTAssertEqual(error as? AudioStreamingChannelError, .closed) }
+        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(f.transport.messages.contains { $0.body == .stop(.userStopped) },
+            "The peer must stop output before native capture close completes")
+        XCTAssertFalse(f.finished)
+        f.backend.stopCompletions[0](.success(()))
+        try await f.expectFailure(.userStopped)
+        XCTAssertEqual(f.transport.messages.filter { $0.body == .stop(.userStopped) }.count, 1)
+        XCTAssertNil(f.end); XCTAssertNil(sender.receipt)
+        try await f.close()
+    }
+
+    func testUserStopJoinsSubmittedPCMWriteBeforeSendingTerminalControl() async throws {
+        let f = try CaptureSenderFixture(); let sender = f.start()
+        try await f.offer(); try await f.approve(window: 16)
+        f.transport.hook = { [weak f] message, completion in
+            if case .pcmData = message.body { f?.held.append(completion); return false }
+            return true
+        }
+        try f.feed(frame: 100_000, words: [0, 1, 2, 3])
+        try await f.until { f.held.count == 1 }
+        sender.cancel()
+        for _ in 0..<8 { await Task.yield() }
+        XCTAssertFalse(f.transport.messages.contains { $0.body == .stop(.userStopped) })
+        f.held[0].completeWrite(.success(()))
+        try await f.expectFailure(.userStopped)
+        XCTAssertEqual(f.dataMessages.count, 1)
+        XCTAssertEqual(f.transport.messages.filter { $0.body == .stop(.userStopped) }.count, 1)
+        XCTAssertNil(f.end); XCTAssertNil(sender.receipt)
+        try await f.close()
+    }
+
+    func testUserStopJoinsSubmittedOfferBeforeSendingTerminalControl() async throws {
+        let f = try CaptureSenderFixture()
+        f.transport.hook = { [weak f] message, completion in
+            if case .captureOffer = message.body { f?.held.append(completion); return false }
+            return true
+        }
+        let sender = f.start()
+        try await f.offer(); try await f.until { f.held.count == 1 }
+        sender.cancel()
+        for _ in 0..<8 { await Task.yield() }
+        XCTAssertFalse(f.transport.messages.contains { $0.body == .stop(.userStopped) })
+        f.held[0].completeWrite(.success(()))
+        try await f.expectFailure(.userStopped)
+        XCTAssertEqual(f.transport.messages.filter { $0.body == .stop(.userStopped) }.count, 1)
+        XCTAssertTrue(f.dataMessages.isEmpty)
+        XCTAssertNil(f.end); XCTAssertNil(sender.receipt)
+        try await f.close()
+    }
+
+    func testUserStopDuringNormalFinishDoesNotWaitForNativeCloseToNotifyPeer() async throws {
+        let f = try CaptureSenderFixture(); let sender = f.start()
+        try await f.offer(); try await f.approve(window: 16)
+        try f.feed(frame: 100_000); try await f.until { f.dataMessages.count == 1 }
+        f.backend.automaticStop = false
+        sender.finishCapture(); try await f.until { f.backend.stopCalls == 1 }
+        sender.cancel()
+        try await f.until { f.transport.messages.contains { $0.body == .stop(.userStopped) } }
+        XCTAssertFalse(f.finished)
+        f.backend.stopCompletions[0](.success(()))
+        try await f.expectFailure(.userStopped)
+        XCTAssertEqual(f.transport.messages.filter { $0.body == .stop(.userStopped) }.count, 1)
+        XCTAssertNil(f.end); XCTAssertNil(sender.receipt)
+        try await f.close()
+    }
+
     func testProductOwnerRemainsBusyWhileClosedSourceStillAwaitsPeerCompletion() async throws {
         let f = try CaptureSenderFixture()
         let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel, _ in
@@ -1490,9 +1569,7 @@ final class IOSCaptureSendSessionTests: XCTestCase {
             identity: f.channel.remoteIdentity, sources: [.systemCapture])
         try service.startCapture(source: f.source, target: target, openChannel: { f.channel })
         f.sender = try XCTUnwrap(service.captureOperation)
-        try await f.offer(); try await f.approve(window: 8); f.automaticCreditAndReceipts()
-        try await f.until { membership.renewalCalls == 1 && f.sender?.authorizationRenewalState == .waiting }
-        try f.feed(frame: 100_000); try await f.until { f.dataMessages.count == 1 }
+        try await f.offer()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -1504,6 +1581,11 @@ final class IOSCaptureSendSessionTests: XCTestCase {
         addTeardownBlock { @MainActor in try await host.close(window: window, restoring: previous) }
         window.rootViewController = host; window.makeKeyAndVisible()
         try await host.waitForAppearance(visible: true)
+        // Mount while waiting for the receiver: only the nested operation
+        // publishes the subsequent transition that reveals normal Finish.
+        try await f.approve(window: 8); f.automaticCreditAndReceipts()
+        try await f.until { membership.renewalCalls == 1 && f.sender?.authorizationRenewalState == .waiting }
+        try f.feed(frame: 100_000); try await f.until { f.dataMessages.count == 1 }
         for completed in [false, true] {
             if completed {
                 service.finishCapture(); try await f.until { !service.isRunning }
@@ -1511,6 +1593,10 @@ final class IOSCaptureSendSessionTests: XCTestCase {
             }
             try await attachAudioPlaybackSnapshot(window: window,
                 name: completed ? "system-audio-completed-dark" : "system-audio-streaming-dark", to: self)
+            if !completed {
+                try await attachAudioPlaybackSnapshot(window: window, name: "system-audio-streaming-bottom-dark",
+                    scrollToEnd: true, to: self)
+            }
             if completed {
                 host.rootView = AnyView(view.frame(width: 390, height: 600))
                 try await attachAudioPlaybackSnapshot(window: window, name: "system-audio-completed-bottom-dark",

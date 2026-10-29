@@ -85,6 +85,8 @@ final class IOSCaptureSendSession: ObservableObject {
     private var membershipRenewal: Task<Void, Never>?
     private var wake: CheckedContinuation<Void, Never>?
     private var creditWake: CheckedContinuation<Void, Never>?
+    private var writeInProgress = false
+    private var writeCompletion: CheckedContinuation<Void, Never>?
     private var acceptedWindow: UInt64?
     private var outputReady = false, finishRequested = false, endAttempted = false, endWritten = false
     private var contentVerified = false
@@ -129,11 +131,23 @@ final class IOSCaptureSendSession: ObservableObject {
         if case .failure(let error) = result { fail(error) }
         if Task.isCancelled { fail(IOSCaptureSendError.stopped) }
         membershipRenewal?.cancel()
-        watcher?.cancel(); reader?.cancel()
-        if primary != nil { pump?.cancel(); if ownsSource { source.cancel() } }
-        await watcher?.value; await reader?.value; await pump?.value
-        watcher = nil; reader = nil; pump = nil
+        watcher?.cancel()
+        if primary != nil, ownsSource { source.cancel() }
         var cleanup: [String] = []
+        var stopAttempted = false
+        func stopPeerIfNeeded() async {
+            guard let primary, ownsChannel, offerAttempted, !peerStopped, !stopAttempted else { return }
+            stopAttempted = true
+            // Preserve the one submitted native write and its bounded deadline.
+            // Cancelling it or the message iterator closes the shared mailbox,
+            // making the negative terminal control impossible to deliver.
+            if writeInProgress { await withCheckedContinuation { writeCompletion = $0 } }
+            let stop = Task { @MainActor [channel] in try await channel.sendStop(primary.reason) }
+            do { try await stop.value } catch { cleanup.append("stop_delivery: \(error)") }
+        }
+        await stopPeerIfNeeded()
+        await watcher?.value; await pump?.value
+        watcher = nil; pump = nil
         if let stoppingSource {
             do { try await stoppingSource.value } catch { cleanup.append("capture_stop: \(error)") }
         }
@@ -144,10 +158,8 @@ final class IOSCaptureSendSession: ObservableObject {
         if primary == nil {
             do { try requireCurrent() } catch { fail(error) }
         }
-        if let primary, ownsChannel, offerAttempted, !peerStopped {
-            let stop = Task { @MainActor [channel] in try await channel.sendStop(primary.reason) }
-            do { try await stop.value } catch { cleanup.append("stop_delivery: \(error)") }
-        }
+        await stopPeerIfNeeded()
+        reader?.cancel(); await reader?.value; reader = nil
         if ownsChannel { channel.close() }
         // Capture and the peer's playback stop before account I/O is joined.
         await membershipRenewal?.value
@@ -218,8 +230,7 @@ final class IOSCaptureSendSession: ObservableObject {
         format = observed
         reader = Task { await readMessages() }
         changePhase(.awaitingAcceptance); offerAttempted = true
-        try await channel.send(.init(streamID: streamID, body: playbackMode.offer(observed)),
-                               requireEffectAuthorization: { [self] in try requireEffect() })
+        try await send(.init(streamID: streamID, body: playbackMode.offer(observed)))
         while acceptedWindow == nil || !outputReady {
             try requireCurrent(); await withCheckedContinuation { wake = $0 }
         }
@@ -322,8 +333,7 @@ final class IOSCaptureSendSession: ObservableObject {
                     }
                     let bytes = chunk.block.bytes.subdata(in: position..<(position + count))
                     let offset = confirmedBytes; attemptedBytes = offset + UInt64(count)
-                    try await channel.send(.init(streamID: streamID, body: .pcmData(byteOffset: offset, bytes: bytes)),
-                                           requireEffectAuthorization: { [self] in try requireEffect() })
+                    try await send(.init(streamID: streamID, body: .pcmData(byteOffset: offset, bytes: bytes)))
                     try requireCurrent()
                     confirmedBytes = attemptedBytes; digest.update(data: bytes); position += count
                 }
@@ -338,10 +348,19 @@ final class IOSCaptureSendSession: ObservableObject {
             finalDigest = Data(digest.finalize()); endAttempted = true; endBegan = now()
             changePhase(.awaitingContent)
             guard let finalDigest else { throw IOSCaptureSendError.invalidProgress }
-            try await channel.send(.init(streamID: streamID, body: .end(totalBytes: confirmedBytes, sha256: finalDigest)),
-                                   requireEffectAuthorization: { [self] in try requireEffect() })
+            try await send(.init(streamID: streamID, body: .end(totalBytes: confirmedBytes, sha256: finalDigest)))
             try requireCurrent(); endWritten = true; sentBytes = confirmedBytes; signal()
         } catch { fail(error) }
+    }
+
+    private func send(_ message: AudioStreamingMessage) async throws {
+        guard !writeInProgress else { throw IOSCaptureSendError.invalidProgress }
+        writeInProgress = true
+        defer {
+            writeInProgress = false
+            let completion = writeCompletion; writeCompletion = nil; completion?.resume()
+        }
+        try await channel.send(message, requireEffectAuthorization: { [self] in try requireEffect() })
     }
 
     private func startMembershipRenewal() throws {
@@ -421,7 +440,11 @@ final class IOSCaptureSendSession: ObservableObject {
         guard primary == nil, !finished else { return }
         primary = (Self.reason(error), error); phase = .stopping
         membershipRenewal?.cancel()
-        execution?.cancel(); pump?.cancel()
+        // The initial offer is written by execution, while PCM/end are written
+        // by pump. Neither submitted native write may be cancelled: it keeps its
+        // bounded deadline so Stop can follow it on the same live channel.
+        if !writeInProgress { execution?.cancel() }
+        // The failure and aborted ingress prevent another PCM effect.
         if ownsSource { source.cancel(error) }
         signal(); signalCredit()
     }
