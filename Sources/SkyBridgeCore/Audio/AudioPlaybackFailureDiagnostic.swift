@@ -3,6 +3,33 @@ import SkyBridgeProtocolCore
 enum AudioPlaybackFailureDiagnostic {
     static func label(for error: Error) -> String {
         #if os(macOS)
+        if let output = error as? CoreAudioExactPcmOutputError {
+            let code: String
+            switch output {
+            case .invalidOwner: code = "invalid_owner"
+            case .wrongOwner: code = "wrong_owner"
+            case .busy: code = "busy"
+            case .invalidState: code = "invalid_state"
+            case .invalidCapacity: code = "invalid_capacity"
+            case .authorizationLost: code = "authorization_lost"
+            case .insufficientPrefill: code = "insufficient_prefill"
+            case .prepareExpired: code = "prepare_expired"
+            case .formatDidNotSettle: code = "format_did_not_settle"
+            case .deviceChanged: code = "device_changed"
+            case .sourceCountMismatch: code = "source_count_mismatch"
+            case .invalidTimeline: code = "invalid_timeline"
+            case .drainTimedOut: code = "drain_timed_out"
+            case .unsupportedDrainLatency: code = "unsupported_drain_latency"
+            case .native(let result, let status): code = "native.\(result)." + (status.map(String.init) ?? "none")
+            case .nativeFault(let fault): code = "native_fault.\(fault)"
+            case .cleanupRequired: code = "cleanup_required"
+            case .restorationSkipped: code = "restoration_skipped"
+            case .cleanupDiagnostics: code = "cleanup_diagnostics"
+            case .restorationConflict: code = "restoration_conflict"
+            case .restorationDidNotConverge: code = "restoration_did_not_converge"
+            }
+            return "pcm_output." + code
+        }
         if let output = error as? CoreAudioOpusOutputError {
             let code: String
             switch output {

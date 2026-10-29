@@ -43,6 +43,26 @@ final class AudioPlaybackFailureDiagnosticTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testPCMOutputFailuresRetainOnlyClosedCausesAndNativeNumbers() {
+        let cases: [(CoreAudioExactPcmOutputError, String)] = [
+            (.invalidOwner, "invalid_owner"), (.wrongOwner, "wrong_owner"), (.busy, "busy"),
+            (.invalidState, "invalid_state"), (.invalidCapacity, "invalid_capacity"),
+            (.authorizationLost, "authorization_lost"), (.insufficientPrefill, "insufficient_prefill"),
+            (.prepareExpired, "prepare_expired"), (.formatDidNotSettle, "format_did_not_settle"),
+            (.deviceChanged, "device_changed"), (.sourceCountMismatch, "source_count_mismatch"),
+            (.invalidTimeline, "invalid_timeline"), (.drainTimedOut, "drain_timed_out"),
+            (.unsupportedDrainLatency, "unsupported_drain_latency"),
+            (.native(result: -3, status: nil), "native.-3.none"),
+            (.native(result: -3, status: -50), "native.-3.-50"), (.nativeFault(9), "native_fault.9"),
+            (.cleanupRequired, "cleanup_required"), (.restorationSkipped, "restoration_skipped"),
+            (.cleanupDiagnostics, "cleanup_diagnostics"), (.restorationConflict, "restoration_conflict"),
+            (.restorationDidNotConverge, "restoration_did_not_converge")
+        ]
+        for (error, expected) in cases {
+            XCTAssertEqual(SkyBridgeCore.AudioPlaybackFailureDiagnostic.label(for: error), "pcm_output." + expected)
+        }
+    }
+
     func testOpusOutputFailuresRetainClosedCauses() {
         let cases: [(CoreAudioOpusOutputError, String)] = [
             (.invalidOwner, "invalid_owner"), (.wrongOwner, "wrong_owner"),

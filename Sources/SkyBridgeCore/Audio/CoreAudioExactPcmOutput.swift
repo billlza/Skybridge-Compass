@@ -1,6 +1,7 @@
 #if os(macOS)
 import CoreAudio
 import Foundation
+import OSLog
 import SkyBridgeProtocolCore
 
 public enum CoreAudioExactPcmOutputError: Error, Equatable, Sendable {
@@ -124,6 +125,7 @@ protocol CoreAudioOutputHardware: AnyObject {
 /// Submitted counts source copied to HAL, never played. finishInput requests a bounded drain using
 /// the same HAL device's sample timeline and reported latency, followed by successful cleanup.
 public final class CoreAudioExactPcmOutput: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "com.skybridge.compass", category: "AudioPCM")
     public let ownerID: UUID
     private let lock = NSLock()
     private let hardware: any CoreAudioOutputHardware
@@ -439,7 +441,13 @@ public final class CoreAudioExactPcmOutput: @unchecked Sendable {
 
     private func terminateLocked(_ error: Error, retirement: CoreAudioOutputRetirement) {
         if drainStatus == .pending { drainStatus = .failed }
-        if failure == nil { failure = String(describing: error) }
+        if failure == nil {
+            failure = String(describing: error)
+            // Control-plane diagnostics only: retain the first native cause before
+            // cleanup, without logging endpoint identities or captured audio.
+            let diagnostic = AudioPlaybackFailureDiagnostic.label(for: error)
+            Self.logger.error("PCM output failed cause=\(diagnostic, privacy: .public) accepted=\(self.native.accepted) submitted=\(self.native.submitted) queued=\(self.native.queued) fault=\(self.native.fault)")
+        }
         closeLocked(retirement: retirement)
     }
 
