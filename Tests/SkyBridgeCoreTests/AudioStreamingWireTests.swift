@@ -72,6 +72,139 @@ final class AudioStreamingWireTests: XCTestCase {
         XCTAssertEqual(mailbox.streamID, message.streamID)
     }
 
+    func testSystemPCMInboxRetainsOneAcceptedWindowWithoutLosingOrReorderingSamples() async throws {
+        let mailbox = AudioStreamingMailbox(), id = UUID()
+        defer { mailbox.finish(.closed) }
+        let format = try AudioStreamingPCMFormat(sampleRate: 48_000, channels: 2, encoding: .float32,
+            declaredValidBits: 32, waveChannelMask: 3)
+        let offer = AudioStreamingMessage(streamID: id, body: .systemCaptureOffer(format))
+        try mailbox.receive(offer)
+        var iterator = AudioStreamingMessages(mailbox: mailbox, validateOwner: {}).makeAsyncIterator()
+        let receivedOffer = try await iterator.next()
+        XCTAssertEqual(receivedOffer, offer)
+        let accept = AudioStreamingMessage(streamID: id, body: .accept(receiveWindowBytes: 768_000))
+        let completion = AudioStreamingSendCompletion()
+        try mailbox.prepareSend(accept, peerCapabilities: [], completion: completion)
+        try mailbox.commitSent(accept)
+        mailbox.finishSend(completion)
+        // A two-second, 48 kHz stereo Float32 window contains 100 native 20 ms
+        // packets. TCP may deliver these together after a receiver scheduling gap.
+        for round in 0..<2 {
+            let messages = (0..<100).map { index in
+                AudioStreamingMessage(streamID: id, body: .pcmData(
+                    byteOffset: UInt64((round * 100 + index) * 7_680),
+                    bytes: Data(repeating: UInt8(index), count: 7_680)))
+            }
+            for message in messages { try mailbox.receive(message) }
+            for expected in messages {
+                let actual = try await iterator.next()
+                XCTAssertEqual(actual, expected)
+            }
+        }
+    }
+
+    func testSystemPCMInboxExpansionRequiresTheIncomingOfferAndPositiveLocalAccept() async throws {
+        let format = try sampleFormat()
+        for scenario in 0..<5 {
+            let mailbox = AudioStreamingMailbox(), id = UUID()
+            defer { mailbox.finish(.closed) }
+            var iterator = AudioStreamingMessages(mailbox: mailbox, validateOwner: {}).makeAsyncIterator()
+            let offer = AudioStreamingMessage(streamID: id,
+                body: scenario == 2 || scenario == 4 ? .captureOffer(format) : .systemCaptureOffer(format))
+            if scenario == 1 {
+                let completion = AudioStreamingSendCompletion()
+                try mailbox.prepareSend(offer, peerCapabilities: [AudioStreamingWire.systemPCMReceiveCapability], completion: completion)
+                mailbox.finishSend(completion)
+                try mailbox.receive(.init(streamID: id, body: .accept(receiveWindowBytes: 768_000)))
+            } else {
+                try mailbox.receive(offer)
+            }
+            _ = try await iterator.next()
+            if scenario == 4 {
+                try mailbox.receive(.init(streamID: id, body: .systemCaptureOffer(format)))
+                _ = try await iterator.next()
+            }
+            if scenario >= 2 {
+                let completion = AudioStreamingSendCompletion()
+                try mailbox.prepareSend(.init(streamID: id, body: .accept(receiveWindowBytes: scenario == 3 ? 0 : 768_000)),
+                    peerCapabilities: [], completion: completion)
+                mailbox.finishSend(completion)
+            }
+            for index in 0..<8 {
+                try mailbox.receive(.init(streamID: id, body: .credit(retiredBytes: UInt64(index))))
+            }
+            XCTAssertThrowsError(try mailbox.receive(.init(streamID: id, body: .credit(retiredBytes: 9)))) {
+                XCTAssertEqual($0 as? AudioStreamingChannelError, .queueOverflow, "scenario \(scenario)")
+            }
+        }
+    }
+
+    private func admittedSystemPCMInbox(window: UInt32) async throws
+        -> (AudioStreamingMailbox, AudioStreamingMessages.AsyncIterator, UUID) {
+        let mailbox = AudioStreamingMailbox(), id = UUID()
+        let format = try AudioStreamingPCMFormat(sampleRate: 48_000, channels: 2, encoding: .float32,
+            declaredValidBits: 32, waveChannelMask: 3)
+        try mailbox.receive(.init(streamID: id, body: .systemCaptureOffer(format)))
+        var iterator = AudioStreamingMessages(mailbox: mailbox, validateOwner: {}).makeAsyncIterator()
+        _ = try await iterator.next()
+        let completion = AudioStreamingSendCompletion()
+        try mailbox.prepareSend(.init(streamID: id, body: .accept(receiveWindowBytes: window)),
+            peerCapabilities: [], completion: completion)
+        mailbox.finishSend(completion)
+        return (mailbox, iterator, id)
+    }
+
+    func testSystemPCMInboxByteLimitCannotBeRaisedByASecondAccept() async throws {
+        let (mailbox, original, id) = try await admittedSystemPCMInbox(window: 7_680)
+        defer { mailbox.finish(.closed) }
+        let completion = AudioStreamingSendCompletion()
+        try mailbox.prepareSend(.init(streamID: id, body: .accept(receiveWindowBytes: 768_000)),
+            peerCapabilities: [], completion: completion)
+        mailbox.finishSend(completion)
+        try mailbox.receive(.init(streamID: id, body: .pcmData(byteOffset: 0, bytes: Data(repeating: 1, count: 7_680))))
+        XCTAssertThrowsError(try mailbox.receive(.init(streamID: id, body: .pcmData(byteOffset: 7_680, bytes: Data(repeating: 1, count: 8))))) {
+            XCTAssertEqual($0 as? AudioStreamingChannelError, .queueOverflow)
+        }
+        var iterator = original
+        do { _ = try await iterator.next(); XCTFail("Overflow must retire previously queued PCM") }
+        catch { XCTAssertEqual(error as? AudioStreamingChannelError, .queueOverflow) }
+    }
+
+    func testSystemPCMInboxControlAndMessageLimitsAreIndependentOfByteBudget() async throws {
+        for controls in [false, true] {
+            let (mailbox, _, id) = try await admittedSystemPCMInbox(window: 768_000)
+            defer { mailbox.finish(.closed) }
+            if controls {
+                try mailbox.receive(.init(streamID: id, body: .pcmData(byteOffset: 0, bytes: Data(repeating: 1, count: 7_680))))
+            }
+            let limit = controls ? 8 : 128
+            for index in 0..<limit {
+                let body: AudioStreamingMessage.Body = controls ? .credit(retiredBytes: UInt64(index))
+                    : .pcmData(byteOffset: UInt64(index * 8), bytes: Data(repeating: 1, count: 8))
+                try mailbox.receive(.init(streamID: id, body: body))
+            }
+            XCTAssertThrowsError(try mailbox.receive(.init(streamID: id,
+                body: controls ? .credit(retiredBytes: 9) : .pcmData(byteOffset: 1_024, bytes: Data(repeating: 1, count: 8))))) {
+                XCTAssertEqual($0 as? AudioStreamingChannelError, .queueOverflow)
+            }
+        }
+    }
+
+    func testSystemPCMInboxRetirementCompletesPendingSendAndRejectsQueuedPCM() async throws {
+        let (mailbox, original, id) = try await admittedSystemPCMInbox(window: 768_000)
+        let completion = AudioStreamingSendCompletion()
+        try mailbox.prepareSend(.init(streamID: id, body: .credit(retiredBytes: 0)), peerCapabilities: [], completion: completion)
+        try mailbox.receive(.init(streamID: id, body: .pcmData(byteOffset: 0, bytes: Data(repeating: 1, count: 8))))
+        mailbox.finish(.staleOwner)
+        var iterator = original
+        do { _ = try await iterator.next(); XCTFail("Retired owner delivered PCM") }
+        catch { XCTAssertEqual(error as? AudioStreamingChannelError, .staleOwner) }
+        do {
+            try await withCheckedThrowingContinuation { completion.install($0) }
+            XCTFail("Retired owner completed send successfully")
+        } catch { XCTAssertEqual(error as? AudioStreamingChannelError, .staleOwner) }
+    }
+
     func testOptionalFilePlaybackProgressRoundTripsIndependentBytes() throws {
         let prefix = "534241550113000000112233445566778899aabbccddeeff00000008"
         let id = try XCTUnwrap(UUID(uuidString: "00112233-4455-6677-8899-aabbccddeeff"))

@@ -8,8 +8,9 @@ public enum AudioStreamingChannelError: Error, Equatable, Sendable {
     case peerStopped(AudioStreamingStopReason)
 }
 
-/// All operations are nonblocking. At most eight complete SBAU messages are
-/// retained (under 96 KiB of wire payload); overflow terminates this audio stream.
+/// All operations are nonblocking. Ordinary streams retain at most eight messages.
+/// An explicitly accepted system-PCM sink can retain one negotiated PCM byte window,
+/// plus eight control messages, with a separate 128-message ceiling. Overflow is terminal.
 public final class AudioStreamingMailbox: Sendable {
     private struct State: Sendable {
         var failure: AudioStreamingChannelError?
@@ -18,15 +19,20 @@ public final class AudioStreamingMailbox: Sendable {
         var pendingSend: AudioStreamingSendCompletion?
         var bluetooth: AudioBluetoothNegotiation?
         var receivedStop: AudioStreamingStopReason?
+        var systemPCMSinkFormat: AudioStreamingPCMFormat?
+        var systemPCMWindow: Int?
+        var queuedMessages = 0
+        var queuedPCMBytes = 0
+        var queuedControls = 0
     }
     public let id = UUID()
-    public let stream: AsyncThrowingStream<AudioStreamingMessage, Error>
+    fileprivate let stream: AsyncThrowingStream<AudioStreamingMessage, Error>
     private let continuation: AsyncThrowingStream<AudioStreamingMessage, Error>.Continuation
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     public init() {
         let pair = AsyncThrowingStream<AudioStreamingMessage, Error>.makeStream(
-            bufferingPolicy: .bufferingOldest(8)
+            bufferingPolicy: .bufferingOldest(128)
         )
         stream = pair.stream
         continuation = pair.continuation
@@ -87,6 +93,15 @@ public final class AudioStreamingMailbox: Sendable {
         try state.withLock {
             guard $0.pendingSend == nil else { throw AudioStreamingChannelError.sendInProgress }
             try Self.bind(message, incoming: false, state: &$0)
+            // This is reached inside the carrier's exact-owner/effect authorization
+            // check. Arm before native submission: the peer's first packets may
+            // arrive before our write completion. A failed send retires the mailbox.
+            if let format = $0.systemPCMSinkFormat, $0.systemPCMWindow == nil,
+               case .accept(let window) = message.body, window > 0 {
+                guard window <= AudioStreamingWire.maximumReceiveWindowBytes,
+                      window % format.bytesPerFrame == 0 else { throw AudioStreamingWireError.invalidRange }
+                $0.systemPCMWindow = Int(window)
+            }
             $0.pendingSend = completion
         }
     }
@@ -131,12 +146,37 @@ public final class AudioStreamingMailbox: Sendable {
         try state.withLock { value in
             try Self.bind(message, incoming: true, state: &value)
             if case .stop(let reason) = message.body { value.receivedStop = reason }
+            let pcmBytes: Int
+            let isPCM: Bool
+            if case .pcmData(_, let bytes) = message.body { pcmBytes = bytes.count; isPCM = true }
+            else { pcmBytes = 0; isPCM = false }
+            let fits: Bool
+            if let window = value.systemPCMWindow {
+                fits = value.queuedMessages < 128 && (isPCM
+                    ? pcmBytes <= window - value.queuedPCMBytes
+                    : value.queuedControls < 8)
+            } else {
+                // Preserve AsyncThrowingStream's original eight-buffered-message
+                // semantics, including a direct delivery to an already waiting next().
+                fits = true
+            }
+            guard fits else {
+                Self.overflow(&value, continuation: continuation)
+                throw AudioStreamingChannelError.queueOverflow
+            }
+            value.queuedMessages += 1
+            value.queuedPCMBytes += pcmBytes
+            if !isPCM { value.queuedControls += 1 }
             switch continuation.yield(message) {
-            case .enqueued: break
+            case .enqueued(let remainingCapacity):
+                if value.systemPCMWindow == nil, remainingCapacity < 128 - 8 {
+                    // didDequeue uses this same lock, so the excess buffered
+                    // element cannot escape before the terminal failure is set.
+                    Self.overflow(&value, continuation: continuation)
+                    throw AudioStreamingChannelError.queueOverflow
+                }
             case .dropped:
-                value.failure = .queueOverflow
-                value.pendingSend?.finish(.failure(AudioStreamingChannelError.queueOverflow))
-                continuation.finish(throwing: AudioStreamingChannelError.queueOverflow)
+                Self.overflow(&value, continuation: continuation)
                 throw AudioStreamingChannelError.queueOverflow
             case .terminated:
                 value.failure = .closed
@@ -147,6 +187,26 @@ public final class AudioStreamingMailbox: Sendable {
                 throw AudioStreamingChannelError.closed
             }
         }
+    }
+
+    // Only the single owned iterator can release queue capacity. The active check
+    // prevents an element buffered before retirement from reaching the consumer.
+    fileprivate func didDequeue(_ message: AudioStreamingMessage?) throws {
+        try state.withLock {
+            if let failure = $0.failure { throw failure }
+            guard let message else { return }
+            $0.queuedMessages -= 1
+            if case .pcmData(_, let bytes) = message.body { $0.queuedPCMBytes -= bytes.count }
+            else { $0.queuedControls -= 1 }
+        }
+    }
+
+    private static func overflow(_ state: inout State,
+                                 continuation: AsyncThrowingStream<AudioStreamingMessage, Error>.Continuation) {
+        state.failure = .queueOverflow
+        state.pendingSend?.finish(.failure(AudioStreamingChannelError.queueOverflow))
+        state.pendingSend = nil
+        continuation.finish(throwing: AudioStreamingChannelError.queueOverflow)
     }
 
     public func finish(_ failure: AudioStreamingChannelError) {
@@ -165,7 +225,10 @@ public final class AudioStreamingMailbox: Sendable {
             guard message.streamID == streamID else { throw AudioStreamingChannelError.unexpectedStream }
         } else {
             switch message.body {
-            case .fileOffer, .captureOffer, .systemCaptureOffer: state.streamID = message.streamID
+            case .fileOffer, .captureOffer: state.streamID = message.streamID
+            case .systemCaptureOffer(let format):
+                state.streamID = message.streamID
+                if incoming { state.systemPCMSinkFormat = format }
             case .opusOffer, .bufferedOpusFileOffer:
                 state.streamID = message.streamID
                 state.bluetooth = .init(role: incoming ? .sink : .source, streamID: message.streamID)
@@ -298,7 +361,7 @@ public struct AudioStreamingMessages: AsyncSequence, Sendable {
             // AsyncThrowingStream can retain buffered elements after finish.
             // Never deliver one after cancellation, rekey or permission teardown.
             try Task.checkCancellation()
-            try mailbox.requireActive()
+            try mailbox.didDequeue(value)
             try validateOwner()
             return value
         }
