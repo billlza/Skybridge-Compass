@@ -81,16 +81,34 @@ public enum AudioStreamingStopReason: UInt16, Sendable, CaseIterable {
     case contentMismatch, unsupportedSource, receiverDeclined
 }
 
+/// A sender-selected output contract. System playback preserves PCM on the wire,
+/// but permits the operating system's mixer and device processing after delivery.
+public enum AudioStreamingPCMPlaybackMode: Sendable, CaseIterable, Hashable {
+    case strict, system
+
+    public var receiveCapability: String {
+        self == .strict ? AudioStreamingWire.captureReceiveCapability : AudioStreamingWire.systemPCMReceiveCapability
+    }
+    public func offer(_ format: AudioStreamingPCMFormat) -> AudioStreamingMessage.Body {
+        self == .strict ? .captureOffer(format) : .systemCaptureOffer(format)
+    }
+    public func outputReady(_ format: AudioStreamingPCMFormat) -> AudioStreamingMessage.Body {
+        self == .strict ? .outputReady(format) : .systemOutputReady(format)
+    }
+}
+
 public struct AudioStreamingMessage: Equatable, Sendable {
     public enum Body: Equatable, Sendable {
         case fileOffer(transferID: UUID, length: UInt64, sha256: Data)
         case captureOffer(AudioStreamingPCMFormat)
+        case systemCaptureOffer(AudioStreamingPCMFormat)
         case accept(receiveWindowBytes: UInt32)
         case pcmData(byteOffset: UInt64, bytes: Data)
         case credit(retiredBytes: UInt64)
         case end(totalBytes: UInt64, sha256: Data)
         case contentVerified(totalBytes: UInt64, sha256: Data)
         case outputReady(AudioStreamingPCMFormat)
+        case systemOutputReady(AudioStreamingPCMFormat)
         case playbackComplete(sourceFrames: UInt64, trailingPaddingFrames: UInt32)
         /// Negotiated native output progress, never completion, flow credit or authorization.
         case fileOutputProgress(sourceFrames: UInt64)
@@ -133,6 +151,8 @@ public struct AudioStreamingMessage: Equatable, Sendable {
             case .usbFileRoute: 17
             case .bufferedOpusFileOffer: 18
             case .fileOutputProgress: 19
+            case .systemCaptureOffer: 20
+            case .systemOutputReady: 21
             }
         }
     }
@@ -161,6 +181,7 @@ public enum AudioStreamingWire {
     public static let fileOutputProgressReportCapability = "audio_file_output_progress_report_v1"
     public static let fileOutputProgressReceiveCapability = "audio_file_output_progress_receive_v1"
     public static let captureReceiveCapability = "audio_capture_receive_v1"
+    public static let systemPCMReceiveCapability = "audio_system_pcm_receive_v1"
     // Codec availability alone never permits advertising a receive role.
     public static let opusReceiveCapability = "audio_opus_bluetooth_receive_v1"
     public static let bluetoothAttachmentCapability = "audio_bluetooth_attachment_v1"
@@ -179,7 +200,8 @@ public enum AudioStreamingWire {
         var body = Writer()
         switch message.body {
         case let .fileOffer(id, length, digest): body.uuid(id); body.u64(length); body.data(digest)
-        case let .captureOffer(format), let .outputReady(format): body.format(format)
+        case let .captureOffer(format), let .outputReady(format),
+             let .systemCaptureOffer(format), let .systemOutputReady(format): body.format(format)
         case let .accept(window): body.u32(window)
         case let .pcmData(offset, bytes): body.u64(offset); body.data(bytes)
         case let .credit(retired): body.u64(retired)
@@ -224,6 +246,8 @@ public enum AudioStreamingWire {
         switch opcode {
         case 1: body = .fileOffer(transferID: try reader.uuid(), length: try reader.u64(), sha256: try reader.data(32))
         case 2: body = .captureOffer(try reader.format())
+        case 20: body = .systemCaptureOffer(try reader.format())
+        case 21: body = .systemOutputReady(try reader.format())
         case 3: body = .accept(receiveWindowBytes: try reader.u32())
         case 4:
             let offset = try reader.u64()
@@ -286,7 +310,8 @@ public enum AudioStreamingWire {
             guard !isZero(id) else { throw AudioStreamingWireError.invalidIdentifier }
             guard length > 0, length <= maximumFileBytes else { throw AudioStreamingWireError.invalidRange }
             try hash(digest)
-        case .captureOffer, .outputReady, .stop, .opusOffer, .bufferedOpusFileOffer, .opusOutputReady, .bluetoothRoute: break // Validated immutable types.
+        case .captureOffer, .outputReady, .systemCaptureOffer, .systemOutputReady,
+             .stop, .opusOffer, .bufferedOpusFileOffer, .opusOutputReady, .bluetoothRoute: break // Validated immutable types.
         case .usbFileRoute(let port):
             guard port > 0 else { throw AudioStreamingWireError.invalidRange }
         case let .accept(window):

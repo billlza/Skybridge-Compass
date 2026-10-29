@@ -40,6 +40,50 @@ final class AudioCaptureReceiveSessionTests: XCTestCase {
         XCTAssertFalse(fixture.sent.withLock { $0.contains { if case .playbackComplete = $0.body { true } else { false } } })
     }
 
+    func testSystemPCMRequiresAnInstalledOutputAndBindsPermissionToItsMode() async throws {
+        let unsupported = try ReceiverFixture(); unsupported.playbackMode = .system
+        let rejected = Task { try await unsupported.session().run() }
+        try unsupported.mailbox.receive(unsupported.offer)
+        do { _ = try await rejected.value; XCTFail("System PCM entered strict output") }
+        catch let failure as AudioPlaybackReceiveFailure { XCTAssertEqual(failure.reason, .unsupportedSource) }
+        XCTAssertEqual(unsupported.output.state.withLock { $0.prepares }, 0)
+
+        let f = try ReceiverFixture(autoApprove: false); f.playbackMode = .system
+        let bytes = Data([0, 0, 128, 1, 2, 3, 255, 255, 127, 4, 5, 6])
+        f.respondOnReady = [f.data(bytes), f.end(bytes)]
+        let output = f.output
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let session = f.session(systemOutputFactory: { _, authorization in
+            calls.withLock { $0 += 1 }; output.authorization.withLock { $0 = authorization }; return output
+        })
+        let task = Task { try await session.run() }
+        try f.mailbox.receive(f.offer)
+        try await wait { f.approvals.pendingRequest != nil }
+        let request = try XCTUnwrap(f.approvals.pendingRequest)
+        XCTAssertEqual(request.source, .systemCapturedPCM(f.format))
+        XCTAssertNotEqual(request.source, .capturedPCM(f.format))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+        XCTAssertTrue(f.approvals.resolve(request, allowOnce: true))
+        let receipt = try await task.value
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+        XCTAssertEqual(receipt.sha256, Data(SHA256.hash(data: bytes)))
+        XCTAssertEqual(output.state.withLock { $0.bytes }, bytes)
+        XCTAssertTrue(f.sent.withLock { $0.contains { $0.body == .systemOutputReady(f.format) } })
+        XCTAssertFalse(f.sent.withLock { $0.contains { $0.body == .outputReady(f.format) } })
+    }
+
+    func testStrictFailureNeverCallsSystemOutputFactory() async throws {
+        let f = try ReceiverFixture()
+        let calls = OSAllocatedUnfairLock(initialState: 0), output = f.output
+        f.output.state.withLock { $0.prepareFailure = CoreAudioExactPcmError.mixableVirtualFormat }
+        let session = f.session(systemOutputFactory: { _, _ in calls.withLock { $0 += 1 }; return output })
+        let task = Task { try await session.run() }
+        try f.mailbox.receive(f.offer)
+        do { _ = try await task.value; XCTFail("Strict output silently became system output") }
+        catch let failure as AudioPlaybackReceiveFailure { XCTAssertEqual(failure.outputIssue, .mixingRequired) }
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+    }
+
     func testActualChannelConsumerVerifiesExactBytesAndWaitsForNativeCompletion() async throws {
         let fixture = try ReceiverFixture()
         fixture.output.state.withLock { $0.allowCompletion = false }
@@ -83,7 +127,8 @@ final class AudioCaptureReceiveSessionTests: XCTestCase {
             .opusOffer(source: .systemCapture, format: try .init(channels: 2, bitrate: 192000)),
             .opusConfiguration(preSkipFrames: 312), .opusData(sequence: 0, bytes: Data(repeating: 0, count: 480)),
             .opusEnd(sourceFrames: 1, packetCount: 1, totalEncodedBytes: 480, sha256: Data(repeating: 0, count: 32)),
-            .opusOutputReady
+            .opusOutputReady,
+            .systemCaptureOffer(try .init(sampleRate: 48_000, channels: 2, encoding: .float32, declaredValidBits: 32, waveChannelMask: 3))
         ]
         for body in bodies {
             let fixture = try ReceiverFixture()
@@ -1572,10 +1617,11 @@ private final class ReceiverFixture {
     private var incoming: (@Sendable (P2PAudioChannel) -> Void)?
     var failOutputSelection = false
     var failAccountLookup = false
+    var playbackMode: AudioStreamingPCMPlaybackMode = .strict
     var offer: AudioStreamingMessage {
         if let fileData { return .init(streamID: id, body: .fileOffer(transferID: fileTransferID,
             length: UInt64(fileData.count), sha256: Data(SHA256.hash(data: fileData)))) }
-        return .init(streamID: id, body: .captureOffer(format))
+        return .init(streamID: id, body: playbackMode.offer(format))
     }
     var acceptedFile: Bool { sent.withLock { $0.contains { $0.body == .accept(receiveWindowBytes: 0) } } }
     var outputProgressMessages: [UInt64] { progressSends.withLock { $0.map(\.frames) } }
@@ -1628,8 +1674,10 @@ private final class ReceiverFixture {
                 if case .stop = message.body, failStopDelivery.withLock({ $0 }) { throw URLError(.networkConnectionLost) }
                 if case .fileOutputProgress(let frames) = message.body { progressSends.withLock { $0.append((frames, .now)) } }
                 sent.withLock { $0.append(message) }
-                if case .outputReady = message.body {
+                switch message.body {
+                case .outputReady, .systemOutputReady:
                     for response in responses.withLock({ $0 }) { try mailbox.receive(response) }
+                default: break
                 }
             }, close: { mailbox.finish(.closed) })
         lease = try AudioMembershipLease(evidence: evidence, ownerID: channel.ownerID, account: account,
@@ -1648,7 +1696,8 @@ private final class ReceiverFixture {
     func session(fileReceiveCleanupTimeout: Duration = .seconds(5),
                  receiveOriginalFile: @escaping AudioOriginalFileUSBReceiver.Receive = AudioOriginalFileUSBReceiver.receiveUsingFileManager,
                  renewMembership: AudioPlaybackReceiveSession.MembershipRenewal? = nil,
-                 reportFileOutputProgress: Bool = false) -> AudioPlaybackReceiveSession {
+                 reportFileOutputProgress: Bool = false,
+                 systemOutputFactory: AudioPlaybackReceiveSession.OutputFactory? = nil) -> AudioPlaybackReceiveSession {
         let lease = lease, output = output, failOutputSelection = failOutputSelection, failAccountLookup = failAccountLookup, phases = phases
         return AudioPlaybackReceiveSession(channel: channel, selectOutput: {
                 if failOutputSelection { throw CoreAudioExactPcmError.endpointUnavailable }; return "test-output"
@@ -1657,6 +1706,7 @@ private final class ReceiverFixture {
                 return lease
             }, approvals: approvals,
             outputFactory: { _, authorization in output.authorization.withLock { $0 = authorization }; return output },
+            systemOutputFactory: systemOutputFactory,
             fileTransfers: fileData == nil ? nil : fileTransfers,
             reportFileOutputProgress: reportFileOutputProgress,
             fileReceiveCleanupTimeout: fileReceiveCleanupTimeout, receiveOriginalFile: receiveOriginalFile,

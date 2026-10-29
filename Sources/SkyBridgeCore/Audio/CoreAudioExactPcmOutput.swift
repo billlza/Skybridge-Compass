@@ -127,6 +127,7 @@ public final class CoreAudioExactPcmOutput: @unchecked Sendable {
     public let ownerID: UUID
     private let lock = NSLock()
     private let hardware: any CoreAudioOutputHardware
+    private let playbackMode: AudioStreamingPCMPlaybackMode
     private let isAuthorizationCurrent: @Sendable () -> Bool
     private let now: @Sendable () -> TimeInterval
     private let sleep: @Sendable (TimeInterval) -> Void
@@ -163,13 +164,24 @@ public final class CoreAudioExactPcmOutput: @unchecked Sendable {
             now: { ProcessInfo.processInfo.systemUptime }, sleep: { Thread.sleep(forTimeInterval: $0) })
     }
 
+    /// Reuses the byte-preserving native queue and drain accounting. Only the
+    /// explicit system contract omits the exclusive lease and global mutations.
+    convenience init(ownerID: UUID, playbackMode: AudioStreamingPCMPlaybackMode,
+                     isAuthorizationCurrent: @escaping @Sendable () -> Bool) throws {
+        try self.init(ownerID: ownerID, isAuthorizationCurrent: isAuthorizationCurrent,
+            hardware: playbackMode == .strict ? CoreAudioOutputNativeHardware.shared : CoreAudioOutputNativeHardware.systemPlayback,
+            automaticMonitoring: true, playbackMode: playbackMode)
+    }
+
     init(ownerID: UUID, isAuthorizationCurrent: @escaping @Sendable () -> Bool,
          hardware: any CoreAudioOutputHardware, automaticMonitoring: Bool,
+         playbackMode: AudioStreamingPCMPlaybackMode = .strict,
          now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          sleep: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) throws {
         guard ownerID != UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)) else { throw CoreAudioExactPcmOutputError.invalidOwner }
         self.ownerID = ownerID; self.hardware = hardware; self.isAuthorizationCurrent = isAuthorizationCurrent
         self.automaticMonitoring = automaticMonitoring; self.now = now; self.sleep = sleep
+        self.playbackMode = playbackMode
     }
 
     public func prepare(endpointUID: String, format: AudioStreamingPCMFormat, capacityBytes: Int = 1_048_576) throws -> CoreAudioExactPcmPreparedOutput {
@@ -182,10 +194,13 @@ public final class CoreAudioExactPcmOutput: @unchecked Sendable {
             try authorized()
             let endpoint = try hardware.resolve(uid: endpointUID); self.endpoint = endpoint
             try authorized()
-            hogReleaseRequired = true // Includes a setter that succeeded before its readback failed.
-            try hardware.acquireHog(endpoint, owner: ownerID)
+            if playbackMode == .strict {
+                hogReleaseRequired = true // Includes a setter that succeeded before its readback failed.
+                try hardware.acquireHog(endpoint, owner: ownerID)
+            }
             try authorized()
             let plan = try hardware.plan(endpoint, format: format); self.plan = plan
+            guard playbackMode == .strict || plan.mutations.isEmpty else { throw CoreAudioExactPcmOutputError.invalidState }
             // Track all target properties before the first setter: setting one can change the others.
             // Restore the physical stream first: its rate change may itself restore the nominal
             // rate/virtual format. Their later equality checks then avoid redundant setters.
@@ -366,6 +381,14 @@ public final class CoreAudioExactPcmOutput: @unchecked Sendable {
         guard try hardware.timing(plan) == timing else { throw CoreAudioExactPcmOutputError.deviceChanged }
         native = try ring.snapshot()
         guard native.fault == 0 else { throw CoreAudioExactPcmOutputError.nativeFault(native.fault) }
+        // AudioDeviceStart can return before the first IOProc resets the HAL sample clock.
+        // Only a source-bearing callback establishes this stream's clock epoch. Deadline,
+        // authorization and native faults above still apply while waiting for that callback.
+        guard native.submitted > 0 else { return }
+        guard native.sourceTimelineValid, native.lastSourceEndSampleTime.isFinite,
+              abs(native.lastSourceEndSampleTime) <= 9_007_199_254_740_991 - Double(timing.latencyFrames) else {
+            throw CoreAudioExactPcmOutputError.invalidTimeline
+        }
         let deviceTime = try hardware.currentTime(plan)
         guard deviceTime.sampleTime.isFinite, abs(deviceTime.sampleTime) <= 9_007_199_254_740_991 else {
             throw CoreAudioExactPcmOutputError.invalidTimeline
@@ -378,10 +401,6 @@ public final class CoreAudioExactPcmOutput: @unchecked Sendable {
         lastDeviceTime = deviceTime
         try authorized()
         guard native.submitted == expectedSourceFrames else { return }
-        guard native.sourceTimelineValid, native.lastSourceEndSampleTime.isFinite,
-              abs(native.lastSourceEndSampleTime) <= 9_007_199_254_740_991 - Double(timing.latencyFrames) else {
-            throw CoreAudioExactPcmOutputError.invalidTimeline
-        }
         // IOProc inOutputTime already identifies the first frame's hardware handoff. Do not add
         // buffer frames or safety offset again; Apple's total device latency is device + stream.
         if deviceTime.sampleTime >= native.lastSourceEndSampleTime + Double(timing.latencyFrames) {

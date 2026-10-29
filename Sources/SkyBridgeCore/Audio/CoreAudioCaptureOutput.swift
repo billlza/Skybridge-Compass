@@ -3,11 +3,11 @@ import Foundation
 import SkyBridgeProtocolCore
 
 /// Adapter used by the actual captured-PCM session. It neither converts samples
-/// nor substitutes a different output endpoint when strict preparation fails.
+/// nor substitutes a different output endpoint or playback contract on failure.
 final class CoreAudioCaptureOutput: AudioCaptureOutput {
     private let native: CoreAudioExactPcmOutput
-    init(ownerID: UUID, authorization: @escaping @Sendable () -> Bool) throws {
-        native = try CoreAudioExactPcmOutput(ownerID: ownerID, isAuthorizationCurrent: authorization)
+    init(ownerID: UUID, mode: AudioStreamingPCMPlaybackMode = .strict, authorization: @escaping @Sendable () -> Bool) throws {
+        native = try CoreAudioExactPcmOutput(ownerID: ownerID, playbackMode: mode, isAuthorizationCurrent: authorization)
     }
     func prepare(endpointUID: String, format: AudioStreamingPCMFormat) throws -> CoreAudioExactPcmPreparedOutput {
         try native.prepare(endpointUID: endpointUID, format: format)

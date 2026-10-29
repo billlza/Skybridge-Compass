@@ -7,6 +7,40 @@ import SkyBridgeProtocolCore
 @testable import SkyBridgeCore
 
 final class CoreAudioExactPcmPreflightTests: XCTestCase {
+    func testExplicitSystemFormatAcceptsMixableFloatWithoutWeakeningStrictValidation() throws {
+        let offered = try format(.float32), mixable = description(offered, nonmixable: false)
+        XCTAssertNoThrow(try CoreAudioExactPcmPolicy.validateSystemFormat(offered, virtual: mixable, nominalSampleRate: 44_100))
+        XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateFormat(offered, virtual: mixable,
+            physical: mixable, nominalSampleRate: 44_100)) {
+            XCTAssertEqual($0 as? CoreAudioExactPcmError, .mixableVirtualFormat)
+        }
+        var changed = mixable; changed.mSampleRate = 48_000
+        XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateSystemFormat(offered, virtual: changed, nominalSampleRate: 48_000))
+        changed = mixable; changed.mFormatFlags |= kAudioFormatFlagIsNonInterleaved
+        XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateSystemFormat(offered, virtual: changed, nominalSampleRate: 44_100))
+        let integer = try format(.signed24)
+        XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateSystemFormat(integer,
+            virtual: description(integer, nonmixable: false), nominalSampleRate: 44_100))
+    }
+
+    func testOptionalVariableBufferPropertyIsNotABoolean() throws {
+        XCTAssertNoThrow(try CoreAudioExactPcmPolicy.validateFixedBufferSize(variableBufferMaximum: nil))
+        for maximum in [UInt32(0), 1, 512, 1024] {
+            XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateFixedBufferSize(variableBufferMaximum: maximum)) {
+                XCTAssertEqual($0 as? CoreAudioExactPcmError, .variableBufferSize)
+            }
+        }
+    }
+
+    func testSystemStereoUsesExplicitHALLeftRightOrderAndRejectsUnknownOrReversedOrder() throws {
+        XCTAssertNoThrow(try CoreAudioExactPcmPolicy.validateSystemStereoChannels([1, 2]))
+        let invalid: [[UInt32]] = [[], [1], [2, 1], [0, 1], [1, 1], [1, 2, 3]]
+        for channels in invalid {
+            XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateSystemStereoChannels(channels))
+        }
+        XCTAssertThrowsError(try CoreAudioExactPcmPolicy.validateLayout(format(.float32), channelLabels: [UInt32.max, UInt32.max]))
+    }
+
     func testMatchingFloat32WithOnlyMixableHALFormatsReportsMixingRequirement() throws {
         let offered = try AudioStreamingPCMFormat(sampleRate: 48_000, channels: 2,
             encoding: .float32, declaredValidBits: 32, waveChannelMask: 3)

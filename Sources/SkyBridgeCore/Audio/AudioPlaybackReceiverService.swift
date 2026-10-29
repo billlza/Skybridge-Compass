@@ -60,6 +60,7 @@ public final class AudioPlaybackReceiverService: ObservableObject {
         let authorize: @Sendable (P2PAudioChannel) async throws -> AudioMembershipLease
         let renewMembership: AudioPlaybackReceiveSession.MembershipRenewal?
         let makeOutput: AudioPlaybackReceiveSession.OutputFactory
+        let makeSystemOutput: AudioPlaybackReceiveSession.OutputFactory?
         let fileTransfers: AudioOriginalFileTransferRegistry?
         let bluetooth: AudioBluetoothPlaybackDependencies?
         let reportsFileOutputProgress: Bool
@@ -69,12 +70,14 @@ public final class AudioPlaybackReceiverService: ObservableObject {
              authorize: @escaping @Sendable (P2PAudioChannel) async throws -> AudioMembershipLease,
              renewMembership: AudioPlaybackReceiveSession.MembershipRenewal?,
              makeOutput: @escaping AudioPlaybackReceiveSession.OutputFactory,
+             makeSystemOutput: AudioPlaybackReceiveSession.OutputFactory? = nil,
              fileTransfers: AudioOriginalFileTransferRegistry? = nil,
              bluetooth: AudioBluetoothPlaybackDependencies? = nil,
              reportsFileOutputProgress: Bool = false) {
             self.installHandler = installHandler; self.removeHandler = removeHandler
             self.authorize = authorize; self.makeOutput = makeOutput; self.fileTransfers = fileTransfers
             self.renewMembership = renewMembership
+            self.makeSystemOutput = makeSystemOutput
             self.bluetooth = bluetooth
             self.reportsFileOutputProgress = reportsFileOutputProgress
         }
@@ -86,7 +89,7 @@ public final class AudioPlaybackReceiverService: ObservableObject {
             .init(installHandler: { handler in
                 try P2PDiscoveryService.shared.installIncomingAudioChannelHandler(advertiseCapture: true,
                     originalFileSupport: .waveFlacAndAlac, advertiseBluetoothOpus: bluetooth != nil,
-                    advertiseFileOutputProgress: true, handler)
+                    advertiseFileOutputProgress: true, advertiseSystemPCM: true, handler)
             }, removeHandler: { id in
                 P2PDiscoveryService.shared.removeIncomingAudioChannelHandler(ifOwnedBy: id)
             }, authorize: { channel in
@@ -95,6 +98,8 @@ public final class AudioPlaybackReceiverService: ObservableObject {
                 _ = try await AudioAccountMembershipProvider.shared.renew(for: channel, continuing: lease)
             }, makeOutput: { owner, authorization in
                 try CoreAudioCaptureOutput(ownerID: owner, authorization: authorization)
+            }, makeSystemOutput: { owner, authorization in
+                try CoreAudioCaptureOutput(ownerID: owner, mode: .system, authorization: authorization)
             }, fileTransfers: .shared, bluetooth: bluetooth, reportsFileOutputProgress: true)
         }
     }
@@ -209,6 +214,7 @@ public final class AudioPlaybackReceiverService: ObservableObject {
                 guard let self else { throw AudioPlaybackApprovalError.ownerReplaced }
                 return try await self.claimAndAuthorize(channel)
             }, approvals: approvals, outputFactory: dependencies.makeOutput,
+            systemOutputFactory: dependencies.makeSystemOutput,
             fileTransfers: dependencies.fileTransfers, reportFileOutputProgress: dependencies.reportsFileOutputProgress,
             bluetooth: dependencies.bluetooth,
             renewMembership: renewal, onAuthorizationUpdate: { [weak self] update in

@@ -1368,3 +1368,13 @@
 
 /* Reconnect the current USB accessory through a fresh authenticated session. */
 "connection.usb.retryTimeout" = "USB 连接超时。请在手机上打开 SkyBridge，然后重试连接。";
+
+/* Explicit PCM output contract */
+"audio.pcm.mode" = "PCM 播放模式";
+"audio.pcm.strict" = "严格原样输出";
+"audio.pcm.system" = "PCM 系统播放";
+"audio.pcm.strict.detail" = "保持接收的 PCM 格式，要求独占且禁止混音；不支持时停止，不自动切换模式。";
+"audio.pcm.system.detail" = "PCM 原样传输，不增加有损编码或音效；使用当前匹配格式的系统输出，系统混音、音量和设备处理可能改变最终样本。";
+"audio.pcm.system.approval" = "仅允许这一次 PCM 系统播放。传输不增加有损编码，输出允许系统混音；不承诺从音乐原文件到扬声器逐样本一致。";
+"audio.pcm.system.playing" = "正在原样接收 PCM，并由系统播放。系统混音、音量和设备处理仍可能改变最终样本。关闭此窗口会停止播放。";
+"audio.pcm.system.format_mismatch" = "当前输出格式与收到的 PCM 不匹配。请在“音频 MIDI 设置”中选择匹配的采样率和声道，或更换输出设备后重新开始。";

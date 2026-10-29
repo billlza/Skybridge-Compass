@@ -39,6 +39,33 @@ final class P2PAudioChannelTests: XCTestCase {
         return .init(connection: connection, keys: keys, generation: generation, local: local, peer: peer, binding: binding)
     }
 
+    func testSystemPCMRequiresItsOwnInstalledConsumerAndRetiresWithIt() async throws {
+        let registry = P2PAudioIncomingChannelRegistry(), fixture = try outboundFixture(registry)
+        let received = OSAllocatedUnfairLock<[P2PAudioChannel]>(initialState: [])
+        let format = try AudioStreamingPCMFormat(sampleRate: 48_000, channels: 2,
+            encoding: .float32, declaredValidBits: 32, waveChannelMask: 3)
+        let message = AudioStreamingMessage(streamID: UUID(), body: .systemCaptureOffer(format))
+        let strictOnly = try registry.install(advertiseCapture: true) { _ in XCTFail("Unsupported mode delivered") }
+        XCTAssertFalse(fixture.connection.currentAudioReceiveCapabilities().contains(AudioStreamingWire.systemPCMReceiveCapability))
+        let refused = try await fixture.connection.routeAuthenticatedAudio(AudioStreamingLANEnvelope.encode(message),
+            keys: fixture.keys, connectionGeneration: fixture.generation)
+        XCTAssertTrue(refused, "Audio remains owned by the audio dispatcher")
+        registry.remove(ifOwnedBy: strictOnly)
+        let systemOnly = try registry.install(advertiseSystemPCM: true) { channel in received.withLock { $0.append(channel) } }
+        XCTAssertEqual(fixture.connection.currentAudioReceiveCapabilities(), [AudioStreamingWire.systemPCMReceiveCapability])
+        let handled = try await fixture.connection.routeAuthenticatedAudio(AudioStreamingLANEnvelope.encode(message),
+            keys: fixture.keys, connectionGeneration: fixture.generation)
+        XCTAssertTrue(handled)
+        XCTAssertEqual(received.withLock { $0.count }, 1)
+        let channel = try XCTUnwrap(received.withLock { $0.first })
+        var iterator = channel.messages.makeAsyncIterator()
+        let delivered = try await iterator.next()
+        XCTAssertEqual(delivered, message)
+        registry.remove(ifOwnedBy: systemOnly)
+        XCTAssertTrue(fixture.connection.currentAudioReceiveCapabilities().isEmpty)
+        XCTAssertThrowsError(try channel.requireCurrent())
+    }
+
     func testOutboundAdvertisementRequiresInstalledConsumerAndUsableFileRoute() throws {
         let registry = P2PAudioIncomingChannelRegistry()
         let network = try outboundFixture(registry), usb = try outboundFixture(registry, transport: .usb)

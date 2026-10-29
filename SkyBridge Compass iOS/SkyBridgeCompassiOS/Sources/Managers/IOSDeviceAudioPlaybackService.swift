@@ -2,7 +2,7 @@ import Foundation
 import Combine
 import SkyBridgeProtocolCore
 
-enum IOSAudioPlaybackSource: Hashable, Sendable { case originalFile, systemCapture, bluetoothFile }
+enum IOSAudioPlaybackSource: Hashable, Sendable { case originalFile, systemCapture, systemPCM, bluetoothFile }
 
 struct IOSAudioPlaybackTarget: Equatable {
     let deviceID: String
@@ -20,6 +20,7 @@ extension IOSAudioPlaybackTarget {
             ? peer.capabilities.contains("classic_approval_v1") : (peer.filePort.map { $0 > 0 } ?? false)
         if peer.capabilities.contains(AudioStreamingWire.fileReceiveCapability), fileRouteReady { sources.insert(.originalFile) }
         if peer.capabilities.contains(AudioStreamingWire.captureReceiveCapability) { sources.insert(.systemCapture) }
+        if peer.capabilities.contains(AudioStreamingWire.systemPCMReceiveCapability) { sources.insert(.systemPCM) }
         if peer.capabilities.contains(AudioStreamingWire.opusReceiveCapability),
            peer.capabilities.contains(AudioStreamingWire.bluetoothAttachmentCapability) { sources.insert(.bluetoothFile) }
         guard !sources.isEmpty else { return nil }
@@ -59,7 +60,7 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
     }
     private let makeSession: @MainActor (IOSPreparedAudioFile, IOSAudioChannel) -> IOSOriginalFileSendSession
     private let makeBackgroundExecution: @MainActor () throws -> IOSAudioBackgroundExecution?
-    private let makeCaptureSession: @MainActor (IOSAudioCaptureSource, IOSAudioChannel) -> IOSCaptureSendSession
+    private let makeCaptureSession: @MainActor (IOSAudioCaptureSource, IOSAudioChannel, AudioStreamingPCMPlaybackMode) -> IOSCaptureSendSession
     private let makeBluetoothSession: @MainActor (URL, IOSAudioChannel) throws -> IOSOpusFileSendSession
 
     init(captureSources: IOSAudioCaptureSourceOwner = IOSAudioCaptureSourceOwner(),
@@ -71,8 +72,8 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
              try IOSOpusFileSendSession(url: $0, channel: $1,
                  renewMembership: IOSAudioAccountMembershipProvider.shared.renew(for:continuing:))
          },
-         makeCaptureSession: @escaping @MainActor (IOSAudioCaptureSource, IOSAudioChannel) -> IOSCaptureSendSession = {
-             IOSCaptureSendSession(renewMembership: IOSAudioAccountMembershipProvider.shared.renew(for:continuing:), source: $0, channel: $1)
+         makeCaptureSession: @escaping @MainActor (IOSAudioCaptureSource, IOSAudioChannel, AudioStreamingPCMPlaybackMode) -> IOSCaptureSendSession = {
+             IOSCaptureSendSession(renewMembership: IOSAudioAccountMembershipProvider.shared.renew(for:continuing:), source: $0, channel: $1, playbackMode: $2)
          },
          makeSession: @escaping @MainActor (IOSPreparedAudioFile, IOSAudioChannel) -> IOSOriginalFileSendSession = {
         IOSOriginalFileSendSession(renewMembership: IOSAudioAccountMembershipProvider.shared.renew(for:continuing:), source: $0, channel: $1)
@@ -199,13 +200,13 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
         return source
     }
 
-    func startSystemCapture(target: IOSAudioPlaybackTarget,
+    func startSystemCapture(target: IOSAudioPlaybackTarget, playbackMode: AudioStreamingPCMPlaybackMode = .strict,
                             openChannel: @MainActor () throws -> IOSAudioChannel) throws {
         guard !isPresentationLocked else { throw IOSDeviceAudioPlaybackError.busy }
-        guard target.sources.contains(.systemCapture) else { throw IOSDeviceAudioPlaybackError.unsupportedSource }
+        guard target.sources.contains(playbackMode == .strict ? .systemCapture : .systemPCM) else { throw IOSDeviceAudioPlaybackError.unsupportedSource }
         let profile = try IOSScreenCaptureAudioProfile(sampleRate: 48_000, channels: 2)
         let source = try makeCaptureSource(profile: profile)
-        do { try startCapture(source: source, target: target, openChannel: openChannel) }
+        do { try startCapture(source: source, target: target, playbackMode: playbackMode, openChannel: openChannel) }
         catch {
             recordCaptureStartFailure(error, source: source)
             throw error
@@ -213,6 +214,7 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
     }
 
     func startCapture(source: IOSAudioCaptureSource, target: IOSAudioPlaybackTarget,
+                      playbackMode: AudioStreamingPCMPlaybackMode = .strict,
                       openChannel: @MainActor () throws -> IOSAudioChannel) throws {
         guard !isRunning, !isClosing else { throw IOSDeviceAudioPlaybackError.busy }
         guard !cleanupPending else { throw IOSDeviceAudioPlaybackError.cleanupPending }
@@ -220,7 +222,7 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
             throw IOSDeviceAudioPlaybackError.targetChanged
         }
         try source.requireUnclaimedForSending()
-        guard target.sources.contains(.systemCapture) else { throw IOSDeviceAudioPlaybackError.unsupportedSource }
+        guard target.sources.contains(playbackMode == .strict ? .systemCapture : .systemPCM) else { throw IOSDeviceAudioPlaybackError.unsupportedSource }
         let channel: IOSAudioChannel
         do { channel = try openChannel() }
         catch { recordCaptureStartFailure(error, source: source); throw error }
@@ -228,7 +230,7 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
             try channel.requireCurrent()
             guard channel.remoteIdentity == target.identity else { throw IOSDeviceAudioPlaybackError.targetChanged }
         } catch { channel.close(); recordCaptureStartFailure(error, source: source); throw error }
-        let operation = makeCaptureSession(source, channel)
+        let operation = makeCaptureSession(source, channel, playbackMode)
         self.operation = nil; bluetoothOperation = nil; captureOperation = operation; self.target = target; fileName = nil
         lastError = nil; isRunning = true
         captureObservation = operation.objectWillChange.sink { [weak self, weak operation] in

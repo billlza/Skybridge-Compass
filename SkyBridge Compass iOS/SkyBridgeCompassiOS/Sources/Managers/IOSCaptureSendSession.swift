@@ -65,6 +65,7 @@ final class IOSCaptureSendSession: ObservableObject {
     private(set) var lastAuthorizationRenewalFailure: (any Error)?
     var cleanupPending: Bool { ownsSource && source.cleanupPending }
     let streamID: UUID
+    let playbackMode: AudioStreamingPCMPlaybackMode
     private let source: IOSAudioCaptureSource
     private let channel: IOSAudioChannel
     private let authorize: @MainActor (IOSAudioChannel) async throws -> AudioMembershipLease
@@ -101,11 +102,13 @@ final class IOSCaptureSendSession: ObservableObject {
 
     init(renewMembership: IOSAudioMembershipRenewal?,
          source: IOSAudioCaptureSource, channel: IOSAudioChannel, streamID: UUID = UUID(),
+         playbackMode: AudioStreamingPCMPlaybackMode = .strict,
          options: Options = Options(), now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          authorize: @escaping @MainActor (IOSAudioChannel) async throws -> AudioMembershipLease = {
              try await IOSAudioAccountMembershipProvider.shared.lease(for: $0)
          }) {
         self.source = source; self.channel = channel; self.streamID = streamID
+        self.playbackMode = playbackMode
         self.options = options; self.now = now; self.authorize = authorize
         self.renewMembership = renewMembership
         sourceObservation = source.objectWillChange.sink { [weak self] in
@@ -184,7 +187,7 @@ final class IOSCaptureSendSession: ObservableObject {
             throw IOSCaptureSendError.invalidSourceState
         }
         try requireCurrent()
-        guard channel.peerCapabilities.contains(AudioStreamingWire.captureReceiveCapability) else {
+        guard channel.peerCapabilities.contains(playbackMode.receiveCapability) else {
             throw AudioStreamingChannelError.unsupportedPeer
         }
         changePhase(.authorizing)
@@ -207,7 +210,7 @@ final class IOSCaptureSendSession: ObservableObject {
         format = observed
         reader = Task { await readMessages() }
         changePhase(.awaitingAcceptance); offerAttempted = true
-        try await channel.send(.init(streamID: streamID, body: .captureOffer(observed)),
+        try await channel.send(.init(streamID: streamID, body: playbackMode.offer(observed)),
                                requireEffectAuthorization: { [self] in try requireEffect() })
         while acceptedWindow == nil || !outputReady {
             try requireCurrent(); await withCheckedContinuation { wake = $0 }
@@ -247,8 +250,9 @@ final class IOSCaptureSendSession: ObservableObject {
             guard acceptedWindow == nil, window > 0, window <= AudioStreamingWire.maximumReceiveWindowBytes,
                   UInt64(window) % frameBytes == 0 else { throw IOSCaptureSendError.invalidWindow }
             acceptedWindow = UInt64(window)
-        case .outputReady(let actual):
-            guard acceptedWindow != nil, !outputReady, actual == format else { throw IOSCaptureSendError.unexpectedControl }
+        case .outputReady(let actual), .systemOutputReady(let actual):
+            guard message.body == playbackMode.outputReady(format),
+                  acceptedWindow != nil, !outputReady, actual == format else { throw IOSCaptureSendError.unexpectedControl }
             outputReady = true
         case .credit(let bytes):
             guard outputReady, bytes >= retiredBytes, bytes <= attemptedBytes, bytes % frameBytes == 0 else {

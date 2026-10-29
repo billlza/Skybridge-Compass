@@ -90,6 +90,7 @@ actor AudioPlaybackReceiveSession {
     private let onAuthorizationUpdate: @Sendable (AudioMembershipRenewalUpdate) async -> Void
     private let approvals: AudioPlaybackApprovalService
     private let outputFactory: OutputFactory
+    private let systemOutputFactory: OutputFactory?
     private let bluetooth: AudioBluetoothPlaybackDependencies?
     private let fileTransfers: AudioOriginalFileTransferRegistry?
     private let reportFileOutputProgress: Bool
@@ -147,6 +148,7 @@ actor AudioPlaybackReceiveSession {
     init(channel: P2PAudioChannel, selectOutput: @escaping @Sendable () async throws -> String,
          authorize: @escaping @Sendable (P2PAudioChannel) async throws -> AudioMembershipLease,
          approvals: AudioPlaybackApprovalService, outputFactory: @escaping OutputFactory,
+         systemOutputFactory: OutputFactory? = nil,
          fileTransfers: AudioOriginalFileTransferRegistry? = nil,
          reportFileOutputProgress: Bool = false,
          bluetooth: AudioBluetoothPlaybackDependencies? = nil,
@@ -159,6 +161,7 @@ actor AudioPlaybackReceiveSession {
          onPhase: @escaping @Sendable (Phase) -> Void) {
         self.channel = channel; self.selectOutput = selectOutput; self.authorize = authorize
         self.approvals = approvals; self.outputFactory = outputFactory; self.onPhase = onPhase
+        self.systemOutputFactory = systemOutputFactory
         self.fileTransfers = fileTransfers; self.onFormat = onFormat
         self.reportFileOutputProgress = reportFileOutputProgress
         self.bluetooth = bluetooth; self.onSource = onSource
@@ -340,6 +343,7 @@ actor AudioPlaybackReceiveSession {
             let supported: Bool
             switch message.body {
             case .captureOffer: supported = true
+            case .systemCaptureOffer: supported = systemOutputFactory != nil
             case .fileOffer: supported = fileTransfers != nil
             case .opusOffer, .bufferedOpusFileOffer: supported = bluetooth != nil
             default: supported = false
@@ -414,7 +418,7 @@ actor AudioPlaybackReceiveSession {
     private func admit(_ message: AudioStreamingMessage) async {
         do {
             let source = try AudioPlaybackSource(offer: message)
-            if case .capturedPCM(let format) = source,
+            if let format = source.capturedFormat,
                Int(format.bytesPerFrame) > AudioStreamingWire.maximumPCMDataBytes {
                 throw AudioCaptureReceiveError.partialFrame
             }
@@ -422,7 +426,7 @@ actor AudioPlaybackReceiveSession {
             try requirePending(message)
             self.membership = membership
             onSource(source)
-            if case .capturedPCM(let format) = source { publishSourceFormat(format) }
+            if let format = source.capturedFormat { publishSourceFormat(format) }
             let endpoint: String
             do { endpoint = try await selectOutput() }
             catch {
@@ -448,7 +452,7 @@ actor AudioPlaybackReceiveSession {
             let format: AudioStreamingPCMFormat
             var fileInput: FileInput?
             switch source {
-            case .capturedPCM(let captured):
+            case .capturedPCM(let captured), .systemCapturedPCM(let captured):
                 format = captured
                 try startMembershipRenewal(membership)
             case .originalFile:
@@ -508,7 +512,12 @@ actor AudioPlaybackReceiveSession {
             }
             publishSourceFormat(format)
             changePhase(.preparing)
-            let output = try outputFactory(owner, {
+            let selectedFactory: OutputFactory
+            if source.pcmPlaybackMode == .system {
+                guard let systemOutputFactory else { throw AudioCaptureReceiveError.invalidState }
+                selectedFactory = systemOutputFactory
+            } else { selectedFactory = outputFactory }
+            let output = try selectedFactory(owner, {
                 membership.isCurrent && permission.approves(ownerID: owner, streamID: message.streamID,
                                                             source: source, outputEndpointUID: endpoint)
             })
@@ -560,7 +569,8 @@ actor AudioPlaybackReceiveSession {
             prefillFrames = min(UInt64(window / frameBytes), max(UInt64(prepared.minimumPrefillFrames), UInt64(format.sampleRate) / 10))
             changePhase(.buffering); lastActivity = .now
             enqueue(.init(streamID: message.streamID, body: .accept(receiveWindowBytes: UInt32(window))))
-            enqueue(.init(streamID: message.streamID, body: .outputReady(format)))
+            guard let mode = source.pcmPlaybackMode else { throw AudioCaptureReceiveError.invalidState }
+            enqueue(.init(streamID: message.streamID, body: mode.outputReady(format)))
         } catch { if terminal == nil { record(error) } }
     }
 

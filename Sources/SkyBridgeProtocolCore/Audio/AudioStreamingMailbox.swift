@@ -58,6 +58,10 @@ public final class AudioStreamingMailbox: Sendable {
             guard peerCapabilities.contains(AudioStreamingWire.captureReceiveCapability) else {
                 throw AudioStreamingChannelError.unsupportedPeer
             }
+        case .systemCaptureOffer:
+            guard peerCapabilities.contains(AudioStreamingWire.systemPCMReceiveCapability) else {
+                throw AudioStreamingChannelError.unsupportedPeer
+            }
         case .opusOffer:
             guard peerCapabilities.contains(AudioStreamingWire.opusReceiveCapability),
                   peerCapabilities.contains(AudioStreamingWire.bluetoothAttachmentCapability) else {
@@ -161,7 +165,7 @@ public final class AudioStreamingMailbox: Sendable {
             guard message.streamID == streamID else { throw AudioStreamingChannelError.unexpectedStream }
         } else {
             switch message.body {
-            case .fileOffer, .captureOffer: state.streamID = message.streamID
+            case .fileOffer, .captureOffer, .systemCaptureOffer: state.streamID = message.streamID
             case .opusOffer, .bufferedOpusFileOffer:
                 state.streamID = message.streamID
                 state.bluetooth = .init(role: incoming ? .sink : .source, streamID: message.streamID)

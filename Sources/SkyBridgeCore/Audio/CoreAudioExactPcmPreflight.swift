@@ -58,6 +58,29 @@ public enum CoreAudioExactPcmPolicy {
         }
     }
 
+    /// System playback writes exactly this PCM representation into the current
+    /// HAL stream. It does not change global formats or promise a bit-exact DAC path.
+    static func validateSystemFormat(_ offered: AudioStreamingPCMFormat,
+                                     virtual: AudioStreamBasicDescription,
+                                     nominalSampleRate: Double) throws {
+        guard offered.encoding == .float32, (1...2).contains(offered.channels),
+              nominalSampleRate == Double(offered.sampleRate),
+              matches(offered, description: virtual) else { throw CoreAudioExactPcmError.formatMismatch }
+    }
+
+    static func validateSystemStereoChannels(_ channels: [UInt32]) throws {
+        // The HAL preference explicitly identifies left then right (1-based).
+        // No channel remapping is performed by the byte-preserving output ring.
+        guard channels == [1, 2] else { throw CoreAudioExactPcmError.unsupportedLayout }
+    }
+
+    static func validateFixedBufferSize(variableBufferMaximum: UInt32?) throws {
+        // AudioHardware.h: implementing UsesVariableBufferFrameSizes advertises
+        // variable IOProc buffers; its value is the maximum frame count, not a Boolean.
+        // Absence explicitly means this optional variable-buffer capability is not present.
+        guard variableBufferMaximum == nil else { throw CoreAudioExactPcmError.variableBufferSize }
+    }
+
     public static func validateBuffers(_ offered: AudioStreamingPCMFormat, channels: [UInt32]) throws {
         guard channels == [UInt32(offered.channels)] else { throw CoreAudioExactPcmError.unsupportedTopology }
     }
@@ -112,6 +135,15 @@ public enum CoreAudioExactPcmEndpointInspector {
     /// Selects this exact local endpoint UID; never substitutes the default output device.
     public static func inspect(deviceUID: String, format: AudioStreamingPCMFormat,
                                expectedHogOwnerPID: Int32 = -1) throws -> CoreAudioExactPcmEndpointInspection {
+        try inspect(deviceUID: deviceUID, format: format, expectedHogOwnerPID: expectedHogOwnerPID, mode: .strict)
+    }
+
+    static func inspectSystemPCM(deviceUID: String, format: AudioStreamingPCMFormat) throws -> CoreAudioExactPcmEndpointInspection {
+        try inspect(deviceUID: deviceUID, format: format, expectedHogOwnerPID: -1, mode: .system)
+    }
+
+    private static func inspect(deviceUID: String, format: AudioStreamingPCMFormat,
+                                expectedHogOwnerPID: Int32, mode: AudioStreamingPCMPlaybackMode) throws -> CoreAudioExactPcmEndpointInspection {
         guard !deviceUID.isEmpty, deviceUID.utf8.count <= 4096 else { throw CoreAudioExactPcmError.invalidEndpoint }
         guard format.channels <= 64 else { throw CoreAudioExactPcmError.unsupportedTopology }
         let device = try resolve(deviceUID)
@@ -128,15 +160,29 @@ public enum CoreAudioExactPcmEndpointInspector {
         let virtual = try scalar(stream, kAudioStreamPropertyVirtualFormat, initial: AudioStreamBasicDescription())
         let physical = try scalar(stream, kAudioStreamPropertyPhysicalFormat, initial: AudioStreamBasicDescription())
         let rate = try scalar(device, kAudioDevicePropertyNominalSampleRate, initial: Double(0))
-        try CoreAudioExactPcmPolicy.validateFormat(format, virtual: virtual, physical: physical, nominalSampleRate: rate)
-        try CoreAudioExactPcmPolicy.validateBuffers(format, channels: bufferChannels(device))
-        let labels: [UInt32]?
-        if format.waveChannelMask == 0 { labels = nil }
-        else { labels = try channelLabels(device) }
-        try CoreAudioExactPcmPolicy.validateLayout(format, channelLabels: labels)
-        guard try scalar(device, kAudioDevicePropertyUsesVariableBufferFrameSizes, initial: UInt32(0)) == 0 else {
-            throw CoreAudioExactPcmError.variableBufferSize
+        if mode == .strict {
+            try CoreAudioExactPcmPolicy.validateFormat(format, virtual: virtual, physical: physical, nominalSampleRate: rate)
+        } else {
+            try CoreAudioExactPcmPolicy.validateSystemFormat(format, virtual: virtual, nominalSampleRate: rate)
         }
+        try CoreAudioExactPcmPolicy.validateBuffers(format, channels: bufferChannels(device))
+        if mode == .system, format.channels == 2, format.waveChannelMask == 3 {
+            let raw = try bytes(device, kAudioDevicePropertyPreferredChannelsForStereo, scope: kAudioDevicePropertyScopeOutput)
+            guard raw.count == 2 * MemoryLayout<UInt32>.size else {
+                throw CoreAudioExactPcmError.malformedProperty(kAudioDevicePropertyPreferredChannelsForStereo)
+            }
+            let channels = raw.withUnsafeBytes { [$0.loadUnaligned(as: UInt32.self), $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)] }
+            try CoreAudioExactPcmPolicy.validateSystemStereoChannels(channels)
+        } else {
+            let labels: [UInt32]?
+            if format.waveChannelMask == 0 { labels = nil }
+            else { labels = try channelLabels(device) }
+            try CoreAudioExactPcmPolicy.validateLayout(format, channelLabels: labels)
+        }
+        var variableBufferAddress = address(kAudioDevicePropertyUsesVariableBufferFrameSizes)
+        let variableBufferMaximum: UInt32? = AudioObjectHasProperty(device, &variableBufferAddress)
+            ? try scalar(device, kAudioDevicePropertyUsesVariableBufferFrameSizes, initial: UInt32(0)) : nil
+        try CoreAudioExactPcmPolicy.validateFixedBufferSize(variableBufferMaximum: variableBufferMaximum)
         let bufferFrames = try scalar(device, kAudioDevicePropertyBufferFrameSize, initial: UInt32(0))
         guard bufferFrames > 0, UInt64(bufferFrames) * UInt64(format.bytesPerFrame) <= 1_048_576 else {
             throw CoreAudioExactPcmError.unsupportedTopology
@@ -144,10 +190,12 @@ public enum CoreAudioExactPcmEndpointInspector {
         let hogOwner = try scalar(device, kAudioDevicePropertyHogMode, initial: Int32(-1))
         // The native controller supplies its PID only after obtaining its exact local lease.
         guard hogOwner == expectedHogOwnerPID else { throw CoreAudioExactPcmError.deviceBusy }
-        guard try scalar(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyMixStereoToMono, initial: UInt32(0)) == 0 else {
-            throw CoreAudioExactPcmError.gainOrMuteActive
+        if mode == .strict {
+            guard try scalar(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyMixStereoToMono, initial: UInt32(0)) == 0 else {
+                throw CoreAudioExactPcmError.gainOrMuteActive
+            }
+            try checkControls(device, channels: UInt32(format.channels))
         }
-        try checkControls(device, channels: UInt32(format.channels))
         return .init(deviceUID: deviceUID, deviceID: device, streamID: stream, format: format,
                      bufferFrames: bufferFrames, hogOwnerPID: hogOwner)
     }

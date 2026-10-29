@@ -19,6 +19,7 @@ struct DeviceAudioPlaybackView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectingFile = false
     @State private var bluetoothFile = false
+    @State private var pcmPlaybackMode: AudioStreamingPCMPlaybackMode = .strict
     @State private var errorText: String?
 
     var body: some View {
@@ -43,6 +44,8 @@ struct DeviceAudioPlaybackView: View {
                 if let operation = service.captureOperation {
                     Section(RuntimeLocalization.string("当前播放")) {
                         if let active = service.target { LabeledContent(RuntimeLocalization.string("设备"), value: active.name) }
+                        LabeledContent(RuntimeLocalization.string("audio.pcm.mode"),
+                            value: RuntimeLocalization.string(operation.playbackMode == .strict ? "audio.pcm.strict" : "audio.pcm.system"))
                         AudioCapturePlaybackStatus(operation: operation)
                     }
                 }
@@ -85,15 +88,23 @@ struct DeviceAudioPlaybackView: View {
                         }
                     }
                     Section {
+                        Picker(RuntimeLocalization.string("audio.pcm.mode"), selection: $pcmPlaybackMode) {
+                            Text(RuntimeLocalization.string("audio.pcm.strict")).tag(AudioStreamingPCMPlaybackMode.strict)
+                            if target.sources.contains(.systemPCM) {
+                                Text(RuntimeLocalization.string("audio.pcm.system")).tag(AudioStreamingPCMPlaybackMode.system)
+                            }
+                        }
+                        Text(RuntimeLocalization.string(pcmPlaybackMode == .strict ? "audio.pcm.strict.detail" : "audio.pcm.system.detail"))
+                            .font(.footnote).foregroundStyle(.secondary)
                         Button {
-                            do { try service.startSystemCapture(target: target, openChannel: openChannel) }
+                            do { try service.startSystemCapture(target: target, playbackMode: pcmPlaybackMode, openChannel: openChannel) }
                             catch IOSAudioCaptureError.unavailable {
                                 errorText = RuntimeLocalization.string("当前设备暂时无法使用系统音频采集。可继续使用原文件播放。")
                             }
                             catch { errorText = RuntimeLocalization.string("无法开始系统音频传送。请确认设备仍已连接、账户有效，且系统支持音频采集。") }
                         } label: { Label(RuntimeLocalization.string("传送系统音频"), systemImage: "waveform") }
-                            .disabled(service.isPresentationLocked || currentCaptureAvailability != .available || !target.sources.contains(.systemCapture))
-                        if !target.sources.contains(.systemCapture) {
+                            .disabled(service.isPresentationLocked || currentCaptureAvailability != .available || !target.sources.contains(pcmPlaybackMode == .strict ? .systemCapture : .systemPCM))
+                        if !target.sources.contains(pcmPlaybackMode == .strict ? .systemCapture : .systemPCM) {
                             Text(RuntimeLocalization.string("这台电脑尚未提供系统音频接收能力。"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else if currentCaptureAvailability == .requiresNewerSystem {
@@ -298,6 +309,10 @@ private struct AudioCapturePlaybackStatus: View {
 
     var body: some View {
         Text(RuntimeLocalization.string(status))
+        LabeledContent(RuntimeLocalization.string("audio.pcm.mode"),
+                       value: RuntimeLocalization.string(operation.playbackMode == .strict ? "audio.pcm.strict" : "audio.pcm.system"))
+        Text(RuntimeLocalization.string(operation.playbackMode == .strict ? "audio.pcm.strict.detail" : "audio.pcm.system.detail"))
+            .font(.footnote).foregroundStyle(.secondary)
         if operation.phase != .completed, operation.phase != .failed, operation.phase != .stopping {
             AudioAuthorizationStatus(expiry: operation.authorizationExpiresAt, state: operation.authorizationRenewalState)
         }

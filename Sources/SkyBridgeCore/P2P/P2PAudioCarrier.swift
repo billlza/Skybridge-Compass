@@ -234,7 +234,7 @@ final class P2PAudioCarrier: Sendable {
     /// consumer. A retired offer is ignored and can never create another mailbox.
     func openIncomingOffer(_ message: AudioStreamingMessage, keys: SessionKeys) throws -> P2PAudioChannel? {
         switch message.body {
-        case .fileOffer, .captureOffer, .opusOffer, .bufferedOpusFileOffer: break
+        case .fileOffer, .captureOffer, .systemCaptureOffer, .opusOffer, .bufferedOpusFileOffer: break
         default: throw P2PAudioTransportError.offerRequired
         }
         return try register(fingerprint: nil, firstOffer: (message, keys)).map(makeChannel)
@@ -337,7 +337,7 @@ final class P2PAudioCarrier: Sendable {
             guard let peer = value.peer else { return .unavailable }
             guard let mailbox = value.mailbox else {
                 switch message.body {
-                case .fileOffer, .captureOffer, .opusOffer, .bufferedOpusFileOffer: return .offerNeedsChannel(message)
+                case .fileOffer, .captureOffer, .systemCaptureOffer, .opusOffer, .bufferedOpusFileOffer: return .offerNeedsChannel(message)
                 default: return .unavailable
                 }
             }
@@ -461,7 +461,7 @@ final class P2PAudioIncomingChannelRegistry {
         init(_ value: P2PAudioChannel) { self.value = value }
     }
     private var handler: (id: UUID, captureReady: Bool, fileSupport: OriginalFileSupport, bluetoothReady: Bool,
-                          fileOutputProgressReady: Bool, receive: @Sendable (P2PAudioChannel) -> Void)?
+                          fileOutputProgressReady: Bool, systemPCMReady: Bool, receive: @Sendable (P2PAudioChannel) -> Void)?
     private var delivered: [UUID: WeakChannel] = [:]
     private let publicationGeneration = OSAllocatedUnfairLock(initialState: UUID())
 
@@ -484,6 +484,7 @@ final class P2PAudioIncomingChannelRegistry {
         guard let handler else { return [] }
         var capabilities: [String] = []
         if handler.captureReady { capabilities.append(AudioStreamingWire.captureReceiveCapability) }
+        if handler.systemPCMReady { capabilities.append(AudioStreamingWire.systemPCMReceiveCapability) }
         if originalFileRouteReady, handler.fileSupport != .unavailable { capabilities.append(AudioStreamingWire.fileReceiveCapability) }
         if originalFileRouteReady, handler.fileSupport.flac { capabilities.append(AudioStreamingWire.flacFileReceiveCapability) }
         if originalFileRouteReady, handler.fileSupport.alac { capabilities.append(AudioStreamingWire.alacFileReceiveCapability) }
@@ -505,12 +506,12 @@ final class P2PAudioIncomingChannelRegistry {
 
     func install(advertiseCapture: Bool = false, originalFileSupport: OriginalFileSupport = .unavailable,
                  advertiseBluetoothOpus: Bool = false,
-                 advertiseFileOutputProgress: Bool = false,
+                 advertiseFileOutputProgress: Bool = false, advertiseSystemPCM: Bool = false,
                  _ receive: @escaping @Sendable (P2PAudioChannel) -> Void) throws -> UUID {
         guard handler == nil else { throw P2PAudioTransportError.alreadyRegistered }
         let id = UUID()
         publicationGeneration.withLock { $0 = id }
-        handler = (id, advertiseCapture, originalFileSupport, advertiseBluetoothOpus, advertiseFileOutputProgress, receive)
+        handler = (id, advertiseCapture, originalFileSupport, advertiseBluetoothOpus, advertiseFileOutputProgress, advertiseSystemPCM, receive)
         return id
     }
 
@@ -531,6 +532,7 @@ final class P2PAudioIncomingChannelRegistry {
         guard let handler, carrier.hasCommittedPeer else { return false }
         if case .fileOffer = message.body, !originalFileRouteReady { return false }
         if message.body.opusOfferParameters != nil, !handler.bluetoothReady { return false }
+        if case .systemCaptureOffer = message.body, !handler.systemPCMReady { return false }
         if let channel = try carrier.openIncomingOffer(message, keys: keys) {
             try deliver(channel, to: handler.receive)
         }

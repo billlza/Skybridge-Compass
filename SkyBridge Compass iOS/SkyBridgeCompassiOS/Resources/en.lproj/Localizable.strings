@@ -525,3 +525,13 @@
 
 "系统已结束后台播放，正在停止。" = "The system ended background playback. Stopping.";
 "后台播放未能继续，正在结束任务。" = "Background playback could not continue. Finishing the task.";
+
+/* Explicit PCM output contract */
+"audio.pcm.mode" = "PCM playback mode";
+"audio.pcm.strict" = "Strict original output";
+"audio.pcm.system" = "PCM system playback";
+"audio.pcm.strict.detail" = "Preserves the received PCM format and requires exclusive, nonmixable output. Stops if unsupported; never switches modes automatically.";
+"audio.pcm.system.detail" = "Transmits PCM unchanged, without additional lossy encoding or effects. Uses the current matching system output format; system mixing, volume and device processing may alter final samples.";
+"audio.pcm.system.approval" = "Allow this PCM system playback only. Transport adds no lossy encoding; output permits system mixing. This does not promise sample identity from the original music file to the speakers.";
+"audio.pcm.system.playing" = "Receiving unchanged PCM for system playback. System mixing, volume and device processing may still alter final samples. Closing this window stops playback.";
+"audio.pcm.system.format_mismatch" = "The current output format does not match the received PCM. Select a matching sample rate and channel configuration in Audio MIDI Setup, or choose another output and start again.";

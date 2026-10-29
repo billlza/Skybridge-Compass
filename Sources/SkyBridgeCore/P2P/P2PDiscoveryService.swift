@@ -516,11 +516,11 @@ public class P2PDiscoveryService: BaseManager {
     func installIncomingAudioChannelHandler(advertiseCapture: Bool = false,
         originalFileSupport: P2PAudioIncomingChannelRegistry.OriginalFileSupport = .unavailable,
         advertiseBluetoothOpus: Bool = false,
-        advertiseFileOutputProgress: Bool = false,
+        advertiseFileOutputProgress: Bool = false, advertiseSystemPCM: Bool = false,
         _ handler: @escaping @Sendable (P2PAudioChannel) -> Void) throws -> UUID {
         let id = try incomingAudioChannelRegistry.install(advertiseCapture: advertiseCapture,
             originalFileSupport: originalFileSupport, advertiseBluetoothOpus: advertiseBluetoothOpus,
-            advertiseFileOutputProgress: advertiseFileOutputProgress, handler)
+            advertiseFileOutputProgress: advertiseFileOutputProgress, advertiseSystemPCM: advertiseSystemPCM, handler)
         for session in inboundControlSessions.values { deliverIncomingAudioChannel(session.audioCarrier) }
         requestAudioReceiveCapabilityRefresh()
         return id

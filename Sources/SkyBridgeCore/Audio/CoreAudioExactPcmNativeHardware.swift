@@ -8,12 +8,14 @@ import SkyBridgeProtocolCore
 /// Process-wide lease serialization is required because HAL hog ownership is a PID, not a stream ID.
 /// The registry retains uncertain acquisitions until the same owner can resolve/release them.
 final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked Sendable {
-    static let shared = CoreAudioOutputNativeHardware()
+    static let shared = CoreAudioOutputNativeHardware(mode: .strict)
+    static let systemPlayback = CoreAudioOutputNativeHardware(mode: .system)
+    private let mode: AudioStreamingPCMPlaybackMode
     private typealias Access = CoreAudioExactPcmEndpointInspector
     private let leaseLock = NSLock()
     private var leases: [AudioDeviceID: (owner: UUID, uid: String)] = [:]
     private let processID = Int32(getpid())
-    private init() {}
+    private init(mode: AudioStreamingPCMPlaybackMode) { self.mode = mode }
 
     func resolve(uid: String) throws -> CoreAudioOutputEndpoint {
         guard !uid.isEmpty, uid.utf8.count <= 4096 else { throw CoreAudioExactPcmError.invalidEndpoint }
@@ -22,6 +24,7 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
     }
 
     func acquireHog(_ endpoint: CoreAudioOutputEndpoint, owner: UUID) throws {
+        guard mode == .strict else { throw CoreAudioExactPcmOutputError.invalidState }
         leaseLock.lock(); defer { leaseLock.unlock() }
         try requireIdentity(endpoint)
         guard leases[endpoint.device] == nil,
@@ -36,6 +39,7 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
     }
 
     func releaseHog(_ endpoint: CoreAudioOutputEndpoint, owner: UUID) throws {
+        guard mode == .strict else { throw CoreAudioExactPcmOutputError.invalidState }
         leaseLock.lock(); defer { leaseLock.unlock() }
         guard let lease = leases[endpoint.device], lease.owner == owner else { return }
         guard lease.uid == endpoint.uid else { throw CoreAudioExactPcmError.invalidEndpoint }
@@ -54,6 +58,11 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
 
     func plan(_ endpoint: CoreAudioOutputEndpoint, format: AudioStreamingPCMFormat) throws -> CoreAudioOutputPlan {
         try requireLease(endpoint)
+        if mode == .system {
+            let snapshot = try Access.inspectSystemPCM(deviceUID: endpoint.uid, format: format)
+            guard snapshot.deviceID == endpoint.device else { throw CoreAudioExactPcmOutputError.deviceChanged }
+            return .init(endpoint: endpoint, stream: snapshot.streamID, mutations: [])
+        }
         guard format.channels <= 64, format.waveChannelMask != nil else { throw CoreAudioExactPcmError.unsupportedLayout }
         let streams = try Access.identifiers(endpoint.device, kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput)
         guard streams.count == 1, let stream = streams.first else { throw CoreAudioExactPcmError.unsupportedTopology }
@@ -89,6 +98,7 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
     }
 
     func write(_ property: CoreAudioOutputProperty, value: CoreAudioOutputValue, plan: CoreAudioOutputPlan) throws {
+        guard mode == .strict else { throw CoreAudioExactPcmOutputError.invalidState }
         try requireLease(plan.endpoint)
         switch (property, value) {
         case let (.nominalRate, .rate(rate)): try set(plan.endpoint.device, kAudioDevicePropertyNominalSampleRate, value: rate)
@@ -100,7 +110,9 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
 
     func verify(_ plan: CoreAudioOutputPlan, format: AudioStreamingPCMFormat) throws -> UInt32 {
         try requireLease(plan.endpoint)
-        let snapshot = try Access.inspect(deviceUID: plan.endpoint.uid, format: format, expectedHogOwnerPID: processID)
+        let snapshot = try mode == .strict
+            ? Access.inspect(deviceUID: plan.endpoint.uid, format: format, expectedHogOwnerPID: processID)
+            : Access.inspectSystemPCM(deviceUID: plan.endpoint.uid, format: format)
         guard snapshot.deviceID == plan.endpoint.device, snapshot.streamID == plan.stream else { throw CoreAudioExactPcmOutputError.deviceChanged }
         return snapshot.bufferFrames
     }
@@ -113,13 +125,20 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
         let device = plan.endpoint.device
         let global: [AudioObjectPropertySelector] = [kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyDeviceUID,
             kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyHogMode, kAudioDevicePropertyBufferFrameSize,
-            kAudioDevicePropertyUsesVariableBufferFrameSizes, kAudioDevicePropertyClockDomain]
+            kAudioDevicePropertyClockDomain]
         for selector in global { try ring.watch(object: device, address: Access.address(selector)) }
+        var variableBufferAddress = Access.address(kAudioDevicePropertyUsesVariableBufferFrameSizes)
+        if AudioObjectHasProperty(device, &variableBufferAddress) {
+            try ring.watch(object: device, address: variableBufferAddress)
+        }
         for selector in [kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset] {
             try ring.watch(object: device, address: Access.address(selector, scope: kAudioDevicePropertyScopeOutput))
         }
         var clockSource = Access.address(kAudioDevicePropertyClockSource, scope: kAudioDevicePropertyScopeOutput)
         if AudioObjectHasProperty(device, &clockSource) { try ring.watch(object: device, address: clockSource) }
+        if mode == .system, format.channels == 2, format.waveChannelMask == 3 {
+            try ring.watch(object: device, address: Access.address(kAudioDevicePropertyPreferredChannelsForStereo, scope: kAudioDevicePropertyScopeOutput))
+        }
         for selector in [kAudioDevicePropertyStreams, kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyPreferredChannelLayout] {
             var address = Access.address(selector, scope: kAudioDevicePropertyScopeOutput)
             if AudioObjectHasProperty(device, &address) { try ring.watch(object: device, address: address) }
@@ -128,6 +147,8 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
                          kAudioStreamPropertyDirection, kAudioStreamPropertyLatency] {
             try ring.watch(object: plan.stream, address: Access.address(selector))
         }
+        // System playback intentionally follows the user's volume/mixer controls.
+        guard mode == .strict else { return }
         try ring.watch(object: AudioObjectID(kAudioObjectSystemObject), address: Access.address(kAudioHardwarePropertyMixStereoToMono))
         for channel in 0...UInt32(format.channels) {
             for selector in [kAudioDevicePropertyVolumeDecibels, kAudioDevicePropertyVolumeScalar,
@@ -173,7 +194,7 @@ final class CoreAudioOutputNativeHardware: CoreAudioOutputHardware, @unchecked S
     }
     private func requireLease(_ endpoint: CoreAudioOutputEndpoint) throws {
         try requireIdentity(endpoint)
-        guard try hogPID(endpoint) == processID else { throw CoreAudioExactPcmError.deviceBusy }
+        guard try hogPID(endpoint) == (mode == .strict ? processID : -1) else { throw CoreAudioExactPcmError.deviceBusy }
     }
     private func hogPID(_ endpoint: CoreAudioOutputEndpoint) throws -> Int32 {
         try Access.scalar(endpoint.device, kAudioDevicePropertyHogMode, initial: Int32(-1))

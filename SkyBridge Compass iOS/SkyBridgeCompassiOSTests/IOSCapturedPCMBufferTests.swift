@@ -900,6 +900,50 @@ final class IOSCapturePreparationTests: XCTestCase {
 
 @MainActor
 final class IOSCaptureSendSessionTests: XCTestCase {
+    func testSystemPCMRequiresNewCapabilityBeforeAccountOrCapture() async throws {
+        let f = try CaptureSenderFixture()
+        _ = f.start(playbackMode: .system)
+        try await f.expectFailure(.unsupportedOutput)
+        XCTAssertEqual(f.authorizationCalls, 0); XCTAssertEqual(f.backend.prepareCalls, 0)
+        XCTAssertTrue(f.transport.messages.isEmpty)
+        try await f.close()
+    }
+
+    func testReadyCannotSubstituteTheOtherPCMMode() async throws {
+        for mode in AudioStreamingPCMPlaybackMode.allCases {
+            let f = try CaptureSenderFixture(capabilities: [mode.receiveCapability])
+            let sender = f.start(playbackMode: mode)
+            try await f.offer()
+            let format = try XCTUnwrap(sender.format)
+            try f.reply(.accept(receiveWindowBytes: 64))
+            try f.reply((mode == .strict ? AudioStreamingPCMPlaybackMode.system : .strict).outputReady(format))
+            try await f.expectFailure(.protocolViolation)
+            XCTAssertTrue(f.dataMessages.isEmpty)
+            try await f.close()
+        }
+    }
+
+    func testSystemPCMTransmitsExactFloatBitsAndRequiresFinalReceipts() async throws {
+        let f = try CaptureSenderFixture(capabilities: [AudioStreamingWire.systemPCMReceiveCapability])
+        let sender = f.start(playbackMode: .system)
+        try await f.offer()
+        XCTAssertEqual(f.transport.messages.first?.body, .systemCaptureOffer(try XCTUnwrap(sender.format)))
+        try await f.approve(window: 64)
+        f.automaticCreditAndReceipts()
+        let words: [UInt64] = [0x80000000, 1, 0x3f000000, 0xbf000000]
+        let expected = pcmBytes(words, width: 4)
+        try f.feed(frame: 100_000, words: words)
+        try await f.until { f.dataMessages.reduce(0) { $0 + $1.bytes.count } == expected.count }
+        sender.finishCapture()
+        let result = try await f.result()
+        XCTAssertEqual(result.sha256, Data(SHA256.hash(data: expected)))
+        XCTAssertEqual(result.sourceFrames, 2)
+        XCTAssertEqual(f.dataMessages.reduce(Data()) { $0 + $1.bytes }, expected)
+        XCTAssertEqual(sender.phase, .completed)
+        XCTAssertFalse(sender.cleanupPending)
+        try await f.close()
+    }
+
     func testTerminalRenewalFailureStopsCaptureWithoutTransmittingNewSamples() async throws {
         let f = try CaptureSenderFixture()
         let membership = try IOSPlaybackMembershipFixture(channel: f.channel, authorization: f.authorization)
@@ -1285,7 +1329,7 @@ final class IOSCaptureSendSessionTests: XCTestCase {
 
     func testProductOwnerRemainsBusyWhileClosedSourceStillAwaitsPeerCompletion() async throws {
         let f = try CaptureSenderFixture()
-        let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel in
+        let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel, _ in
             IOSCaptureSendSession(renewMembership: nil, source: source, channel: channel, authorize: {
                 try makeControlledAudioMembershipLease(channel: $0, authorization: f.authorization)
             })
@@ -1312,7 +1356,7 @@ final class IOSCaptureSendSessionTests: XCTestCase {
 
     func testBackgroundCaptureKeepsSendingButForegroundPresentationRemovalCancels() async throws {
         let f = try CaptureSenderFixture()
-        let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel in
+        let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel, _ in
             IOSCaptureSendSession(renewMembership: nil, source: source, channel: channel, authorize: {
                 try makeControlledAudioMembershipLease(channel: $0, authorization: f.authorization)
             })
@@ -1338,7 +1382,7 @@ final class IOSCaptureSendSessionTests: XCTestCase {
     func testCaptureStreamingAndReceiptProduceNativePresentationSnapshots() async throws {
         let f = try CaptureSenderFixture()
         let membership = try IOSPlaybackMembershipFixture(channel: f.channel, authorization: f.authorization)
-        let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel in
+        let service = IOSDeviceAudioPlaybackService(captureSources: f.owner, makeCaptureSession: { source, channel, _ in
             IOSCaptureSendSession(renewMembership: membership.renew, source: source, channel: channel,
                 authorize: membership.authorize)
         })
@@ -1483,13 +1527,13 @@ private final class CaptureSenderFixture {
             cancelTransport: { XCTFail("Capture closed the shared MAIN transport") })
         channel = try session.open(requiringFingerprint: peer.identity.fingerprint)
     }
-    func start(options: IOSCaptureSendSession.Options = .init()) -> IOSCaptureSendSession {
+    func start(options: IOSCaptureSendSession.Options = .init(), playbackMode: AudioStreamingPCMPlaybackMode = .strict) -> IOSCaptureSendSession {
         let renewal: IOSAudioMembershipRenewal?
         if let membership {
             renewal = { channel, lease in try await membership.renew(channel, lease) }
         } else { renewal = nil }
         let sender = IOSCaptureSendSession(renewMembership: renewal,
-            source: source, channel: channel, options: options, authorize: { [weak self] channel in
+            source: source, channel: channel, playbackMode: playbackMode, options: options, authorize: { [weak self] channel in
             guard let self else { throw CancellationError() }
             authorizationCalls += 1
             if let membership { return try await membership.authorize(channel) }
@@ -1528,11 +1572,13 @@ private final class CaptureSenderFixture {
     func offer(width: Int = 4, bits: Int? = nil, floating: Bool = true) async throws {
         try await until { self.backend.startCalls == 1 }
         try feed(frame: 0, words: [0, 0], width: width, bits: bits, floating: floating)
-        try await until { self.transport.messages.contains { if case .captureOffer = $0.body { return true }; return false } }
+        try await until { self.transport.messages.contains { message in
+            switch message.body { case .captureOffer, .systemCaptureOffer: true; default: false }
+        } }
     }
     func approve(window: UInt32) async throws {
         let sender = try XCTUnwrap(sender), format = try XCTUnwrap(sender.format)
-        try reply(.accept(receiveWindowBytes: window)); try reply(.outputReady(format))
+        try reply(.accept(receiveWindowBytes: window)); try reply(sender.playbackMode.outputReady(format))
         try await until { sender.phase == .streaming }
     }
     func reply(_ body: AudioStreamingMessage.Body) throws {

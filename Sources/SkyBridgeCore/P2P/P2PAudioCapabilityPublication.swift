@@ -163,7 +163,7 @@ extension AppMessage.PairingIdentityExchangePayload {
     func replacingAudioReceiveCapabilities(_ current: [String]) -> Self {
         let owned: Set<String> = [AudioStreamingWire.fileReceiveCapability,
             AudioStreamingWire.flacFileReceiveCapability, AudioStreamingWire.alacFileReceiveCapability,
-            AudioStreamingWire.captureReceiveCapability,
+            AudioStreamingWire.captureReceiveCapability, AudioStreamingWire.systemPCMReceiveCapability,
             AudioStreamingWire.opusReceiveCapability, AudioStreamingWire.bluetoothAttachmentCapability,
             AudioStreamingWire.bufferedOpusFileReceiveCapability,
             AudioStreamingWire.usbFileReceiveCapability]

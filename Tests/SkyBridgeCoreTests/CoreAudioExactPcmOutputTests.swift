@@ -90,6 +90,7 @@ final class CoreAudioExactPcmOutputTests: XCTestCase {
         var writes: [CoreAudioOutputProperty] = []
         var failPlan = false, failListeners = false, ignoreWrites = false, releaseFails = false
         var callbackFrames: UInt32 = 2
+        var systemPlan = false
         var ring: Ring?
         var afterWrite: (() -> Void)?
         var duringVerify: (@Sendable () -> Void)?
@@ -118,6 +119,7 @@ final class CoreAudioExactPcmOutputTests: XCTestCase {
         }
         func plan(_ endpoint: CoreAudioOutputEndpoint, format: AudioStreamingPCMFormat) throws -> CoreAudioOutputPlan {
             if failPlan { throw CoreAudioExactPcmError.formatMismatch }
+            if systemPlan { return .init(endpoint: endpoint, stream: 72, mutations: []) }
             let target = AudioStreamBasicDescription(mSampleRate: Double(format.sampleRate), mFormatID: kAudioFormatLinearPCM,
                 mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonMixable,
                 mBytesPerPacket: format.bytesPerFrame, mFramesPerPacket: 1, mBytesPerFrame: format.bytesPerFrame,
@@ -136,7 +138,7 @@ final class CoreAudioExactPcmOutputTests: XCTestCase {
         }
         func verify(_ plan: CoreAudioOutputPlan, format: AudioStreamingPCMFormat) throws -> UInt32 {
             verified += 1; duringVerify?()
-            guard hogOwner != nil, plan.mutations.allSatisfy({ values[$0.property] == $0.applied }) else {
+            guard (systemPlan ? hogOwner == nil : hogOwner != nil), plan.mutations.allSatisfy({ values[$0.property] == $0.applied }) else {
                 throw CoreAudioExactPcmError.formatMismatch
             }
             return callbackFrames
@@ -175,6 +177,70 @@ final class CoreAudioExactPcmOutputTests: XCTestCase {
         ring.counters.submitted = sourceFrames; ring.counters.queued = ring.counters.accepted - sourceFrames
         ring.counters.sourceTimelineValid = true; ring.counters.lastSourceEndSampleTime = end
         ring.counters.trailingPaddingFrames = padding
+    }
+
+    func testSystemPlaybackPreservesBytesAndDrainWithoutHogOrGlobalWrites() throws {
+        let hardware = Hardware(); hardware.systemPlan = true
+        let grant = Grant()
+        let output = try CoreAudioExactPcmOutput(ownerID: UUID(), isAuthorizationCurrent: { grant.current() },
+            hardware: hardware, automaticMonitoring: false, playbackMode: .system)
+        let format = try AudioStreamingPCMFormat(sampleRate: 48_000, channels: 2, encoding: .float32,
+            declaredValidBits: 32, waveChannelMask: 3)
+        _ = try output.prepare(endpointUID: "test-endpoint", format: format, capacityBytes: 64)
+        let bytes = Data([0, 0, 0, 128, 1, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 191])
+        _ = try output.enqueue(bytes, ownerID: output.ownerID)
+        XCTAssertEqual(hardware.ring?.received, bytes)
+        try output.finishInput(ownerID: output.ownerID, expectedSourceFrames: 2)
+        try submit(hardware, sourceFrames: 2, end: 100)
+        hardware.deviceTime = .init(sampleTime: 107, hostTime: 2)
+        output.service()
+        XCTAssertNotEqual(output.snapshot().drainStatus, .completed)
+        hardware.deviceTime = .init(sampleTime: 108, hostTime: 3)
+        output.service()
+        XCTAssertEqual(output.snapshot().drainStatus, .completed)
+        XCTAssertEqual(output.snapshot().submittedFrames, 2)
+        XCTAssertTrue(output.snapshot().finalCountersVerified)
+        XCTAssertEqual(hardware.acquired, 0); XCTAssertEqual(hardware.released, 0)
+        XCTAssertTrue(hardware.writes.isEmpty)
+    }
+
+    func testSystemModeRejectsAnyGlobalMutationPlanBeforeWriting() throws {
+        let hardware = Hardware()
+        let output = try CoreAudioExactPcmOutput(ownerID: UUID(), isAuthorizationCurrent: { true },
+            hardware: hardware, automaticMonitoring: false, playbackMode: .system)
+        XCTAssertThrowsError(try prepare(output)) {
+            XCTAssertEqual($0 as? CoreAudioExactPcmOutputError, .invalidState)
+        }
+        XCTAssertTrue(hardware.writes.isEmpty)
+        XCTAssertEqual(hardware.acquired, 0); XCTAssertEqual(hardware.released, 0)
+        XCTAssertEqual(hardware.makeCalls, 0)
+    }
+
+    func testDrainEstablishesDeviceClockOnlyAfterThisIOProcHasSubmittedSource() throws {
+        let hardware = Hardware(), output = try output(hardware); try prepare(output)
+        _ = try output.enqueue(Data(repeating: 1, count: 12), ownerID: output.ownerID)
+        // Real HAL may report its previous epoch immediately after Start, before the first IOProc.
+        hardware.deviceTime = .init(sampleTime: 4_015_073_220, hostTime: 1)
+        try output.finishInput(ownerID: output.ownerID, expectedSourceFrames: 2)
+        XCTAssertEqual(hardware.currentTimeCalls, 0)
+        try submit(hardware, sourceFrames: 1, end: 100)
+        hardware.deviceTime = .init(sampleTime: 50, hostTime: 2); output.service()
+        XCTAssertEqual(output.snapshot().drainStatus, .pending)
+        XCTAssertNil(output.snapshot().failure)
+        try submit(hardware, sourceFrames: 2, end: 101)
+        hardware.deviceTime = .init(sampleTime: 109, hostTime: 3); output.service()
+        XCTAssertEqual(output.snapshot().drainStatus, .completed)
+        XCTAssertTrue(output.snapshot().finalCountersVerified)
+    }
+
+    func testMissingFirstIOProcCannotBecomePlaybackCompletion() throws {
+        let clock = Clock(), hardware = Hardware(), output = try output(hardware, clock: clock); try prepare(output)
+        _ = try output.enqueue(Data(repeating: 1, count: 6), ownerID: output.ownerID)
+        try output.finishInput(ownerID: output.ownerID, expectedSourceFrames: 1)
+        clock.advance(3); output.service()
+        XCTAssertEqual(output.snapshot().drainStatus, .failed)
+        XCTAssertEqual(output.snapshot().failure, "drainTimedOut")
+        XCTAssertEqual(hardware.ring?.cleanStops, 0)
     }
 
     func testShortFiniteInputStartsAndCompletesOnlyAfterDeviceProgressAndCleanup() throws {
@@ -266,6 +332,8 @@ final class CoreAudioExactPcmOutputTests: XCTestCase {
             hardware.deviceTime = .init(sampleTime: 50, hostTime: 50)
             try output.finishInput(ownerID: output.ownerID, expectedSourceFrames: 1)
             try submit(hardware, sourceFrames: 1, end: 100)
+            output.service() // Establish the current epoch after a real source-bearing callback.
+            XCTAssertEqual(output.snapshot().drainStatus, .pending)
             if kind == 0 { hardware.deviceTime = .init(sampleTime: 49, hostTime: 51) }
             if kind == 1 { hardware.deviceTime = .init(sampleTime: 51, hostTime: 49) }
             if kind == 2 { hardware.currentTimeFailure = CoreAudioExactPcmOutputError.invalidTimeline }

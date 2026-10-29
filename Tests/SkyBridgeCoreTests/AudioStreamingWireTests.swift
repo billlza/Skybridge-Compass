@@ -35,6 +35,43 @@ final class AudioStreamingWireTests: XCTestCase {
         try .init(sampleRate: 44100, channels: 2, encoding: .signed24, declaredValidBits: 24, waveChannelMask: 3)
     }
 
+    func testSystemPCMHasDistinctCanonicalOfferAndReadyAndStrictBytesStayUnchanged() throws {
+        let id = try XCTUnwrap(UUID(uuidString: "00112233-4455-6677-8899-aabbccddeeff"))
+        let format = try AudioStreamingPCMFormat(sampleRate: 48_000, channels: 2, encoding: .float32,
+            declaredValidBits: 32, waveChannelMask: 3)
+        let payload = "0000bb80000206200100000000000003"
+        for (opcode, body) in [("14", AudioStreamingMessage.Body.systemCaptureOffer(format)),
+                               ("15", .systemOutputReady(format)), ("02", .captureOffer(format)), ("08", .outputReady(format))] {
+            let expected = try hex("5342415501" + opcode + "000000112233445566778899aabbccddeeff00000010" + payload)
+            let message = AudioStreamingMessage(streamID: id, body: body)
+            XCTAssertEqual(try AudioStreamingWire.encode(message), expected)
+            XCTAssertEqual(try AudioStreamingWire.decode(expected), message)
+            for count in 0..<expected.count { XCTAssertThrowsError(try AudioStreamingWire.decode(expected.prefix(count))) }
+            XCTAssertThrowsError(try AudioStreamingWire.decode(expected + Data([0])))
+            var reserved = expected; reserved[37] = 1
+            XCTAssertThrowsError(try AudioStreamingWire.decode(reserved))
+        }
+        XCTAssertNotEqual(try AudioPlaybackSource(offer: .init(streamID: id, body: .captureOffer(format))),
+                          try AudioPlaybackSource(offer: .init(streamID: id, body: .systemCaptureOffer(format))))
+    }
+
+    func testSystemPCMRequiresItsOwnAuthenticatedReceiverCapability() throws {
+        let message = AudioStreamingMessage(streamID: UUID(), body: .systemCaptureOffer(try sampleFormat()))
+        let unsupported: [Set<String>] = [[], [AudioStreamingWire.captureReceiveCapability], [AudioStreamingWire.opusReceiveCapability]]
+        for capabilities in unsupported {
+            let mailbox = AudioStreamingMailbox()
+            XCTAssertThrowsError(try mailbox.prepareSend(message, peerCapabilities: capabilities,
+                completion: AudioStreamingSendCompletion())) {
+                XCTAssertEqual($0 as? AudioStreamingChannelError, .unsupportedPeer)
+            }
+            XCTAssertNil(mailbox.streamID)
+        }
+        let mailbox = AudioStreamingMailbox()
+        try mailbox.prepareSend(message, peerCapabilities: [AudioStreamingWire.systemPCMReceiveCapability],
+            completion: AudioStreamingSendCompletion())
+        XCTAssertEqual(mailbox.streamID, message.streamID)
+    }
+
     func testOptionalFilePlaybackProgressRoundTripsIndependentBytes() throws {
         let prefix = "534241550113000000112233445566778899aabbccddeeff00000008"
         let id = try XCTUnwrap(UUID(uuidString: "00112233-4455-6677-8899-aabbccddeeff"))
@@ -98,7 +135,7 @@ final class AudioStreamingWireTests: XCTestCase {
                 XCTAssertEqual(vector.opcode, 9); XCTAssertEqual(frames, try number(expected.sourceFrames))
                 XCTAssertEqual(padding, expected.trailingPaddingFrames)
             case let .stop(reason): XCTAssertEqual(vector.opcode, 10); XCTAssertEqual(reason.rawValue, expected.reason)
-            case .opusOffer, .bufferedOpusFileOffer, .opusConfiguration, .opusData, .opusEnd, .opusOutputReady, .bluetoothRoute, .usbFileRoute, .fileOutputProgress:
+            case .systemCaptureOffer, .systemOutputReady, .opusOffer, .bufferedOpusFileOffer, .opusConfiguration, .opusData, .opusEnd, .opusOutputReady, .bluetoothRoute, .usbFileRoute, .fileOutputProgress:
                 XCTFail("Base PCM/file vector was decoded as an optional transport message")
             }
         }

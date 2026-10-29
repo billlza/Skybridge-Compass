@@ -208,6 +208,40 @@ Common header (28 bytes):
 | 9 playbackComplete | sourceFrames(8), trailingPaddingFrames(4) | Receiver confirmed final device progress |
 | 10 stop | reason(2), reserved(2)=0 | Terminal cancellation/failure, never completion |
 
+### Explicit system PCM output extension (2026-10-29)
+
+The manually selected system PCM mode requires the authenticated receiver capability
+`audio_system_pcm_receive_v1`. Strict capture remains the sender default. A strict
+preparation failure never retries in system mode, and old peers must not receive the
+new offers. Original-file and Bluetooth contracts are unchanged.
+
+| Opcode | Body | Meaning |
+| --- | --- | --- |
+| 20 systemCaptureOffer | PCM format(16) | Capture-boundary samples, with explicitly permitted system mixing/output processing |
+| 21 systemOutputReady | PCM format(16) | Selected system PCM output opened with the offered representation |
+
+Opcodes 1–19 retain their byte encodings. The new bodies use the same exact 16-byte
+format representation, header, bounds and corruption checks. Readiness must match
+both the format and the offered mode: opcode 8 cannot acknowledge opcode 20, nor
+opcode 21 acknowledge opcode 2. The selected mode is part of the local playback
+permission's source identity, not a mutable preference on an active stream.
+
+PCM data, bounded credits, offsets, end digest, authenticated content/playback
+receipts, membership renewal and cancellation retain the existing capture-session
+checks. Receiver advertisement requires the corresponding installed native consumer.
+Apple implements this extension; Android/Windows do not advertise it merely because
+the older capture mode is supported.
+
+The initial Mac system consumer reuses the native byte-preserving ring and bounded
+HAL timeline drain. It accepts current interleaved Float32 mono/stereo at the offered
+rate without acquiring hog ownership, changing global formats, applying gain or
+encoding. Stereo requires the HAL's explicit left/right channel order (1, 2), and
+changes to that preference terminate the stream. The endpoint format must already
+match; unsupported topology/format or underrun fails instead of inserting a converter.
+The operating system's mixer, volume and device processing remain outside the
+sample-preservation claim. Native completion reports device-timeline progress and
+resource cleanup, not a measurement of DAC bits or audible fidelity.
+
 ### Explicit Opus Bluetooth extension
 
 This is a lossy compatible mode for an actual authenticated Bluetooth carrier, gated by

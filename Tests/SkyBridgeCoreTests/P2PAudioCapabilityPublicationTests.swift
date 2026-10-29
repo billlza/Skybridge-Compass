@@ -134,6 +134,7 @@ final class P2PAudioCapabilityPublicationTests: XCTestCase {
         ], deviceName: "Capability fixture", modelName: "Fixture model", platform: "macos",
            osVersion: "27.0", chip: "fixture", accountDisplayName: "test account", nebulaId: "test-nebula",
            remoteVideoFormats: ["h264"], capabilities: ["file_transfer", AudioStreamingWire.captureReceiveCapability,
+                                                     AudioStreamingWire.systemPCMReceiveCapability,
                                                      "remote_control", AudioStreamingWire.opusReceiveCapability,
                                                      AudioStreamingWire.bufferedOpusFileReceiveCapability,
                                                      AudioStreamingWire.alacFileReceiveCapability],

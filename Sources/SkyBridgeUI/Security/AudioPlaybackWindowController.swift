@@ -223,11 +223,17 @@ private struct AudioPlaybackPanel: View {
             if let output = receiver.selectedOutput {
                 LabeledContent("本次输出", value: output.name)
             }
-            if let request = presentation.request, case let .capturedPCM(format) = request.source {
+            if let format = displayedSource?.capturedFormat {
                 LabeledContent("来源", value: "手机应用声音 · 系统捕获")
                 LabeledContent("捕获格式", value: formatDescription(format))
                 LabeledContent("PCM 数据率", value: "\(UInt64(format.sampleRate) * UInt64(format.bytesPerFrame) * 8) bit/s")
                 Text("保留系统交付的 PCM 样本。此格式不代表音乐文件的原始编码或精度。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let mode = displayedSource?.pcmPlaybackMode {
+                LabeledContent(LocalizationManager.shared.localizedString("audio.pcm.mode"),
+                    value: LocalizationManager.shared.localizedString(mode == .strict ? "audio.pcm.strict" : "audio.pcm.system"))
+                Text(LocalizationManager.shared.localizedString(mode == .strict ? "audio.pcm.strict.detail" : "audio.pcm.system.detail"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let request = presentation.request, case let .originalFile(_, length, _) = request.source {
@@ -258,7 +264,8 @@ private struct AudioPlaybackPanel: View {
 
             Divider()
             if let pending = approvals.pendingRequest {
-                Text(isBluetooth ? "仅允许这一次蓝牙播放。音频将经过有损压缩，并通过所选输出设备的系统混音播放。"
+                Text(isSystemPCM ? LocalizationManager.shared.localizedString("audio.pcm.system.approval")
+                    : isBluetooth ? "仅允许这一次蓝牙播放。音频将经过有损压缩，并通过所选输出设备的系统混音播放。"
                     : "仅允许这一次播放。将尝试以相同格式独占所选输出；不支持时会明确停止。其他应用可能暂时无法使用该输出。")
                     .font(.callout)
                 HStack {
@@ -325,7 +332,7 @@ private struct AudioPlaybackPanel: View {
         case .connectingBluetooth: "正在与已认证设备建立加密蓝牙音频通道。"
         case .preparing: isBluetooth ? "正在准备蓝牙兼容音频输出。" : "正在检查输出是否支持相同的采样率、声道与 PCM 表示。"
         case .buffering: isBluetooth ? "兼容输出已就绪，正在缓冲压缩音频。" : "输出已按相同格式打开，正在等待足够的样本。"
-        case .playing: isBluetooth ? "通过蓝牙接收压缩音频，并由系统混音播放。关闭此窗口也会停止播放。"
+        case .playing: isSystemPCM ? LocalizationManager.shared.localizedString("audio.pcm.system.playing") : isBluetooth ? "通过蓝牙接收压缩音频，并由系统混音播放。关闭此窗口也会停止播放。"
             : "按接收格式播放，未做重采样或有损压缩。关闭此窗口也会停止播放。"
         case .finishing: "音源已结束输入，正在确认最后的样本进度与完成回执。"
         case .completed:
@@ -335,6 +342,9 @@ private struct AudioPlaybackPanel: View {
     }
 
     private var failureDescription: String {
+        if isSystemPCM, receiver.outputIssue == .formatMismatch {
+            return LocalizationManager.shared.localizedString("audio.pcm.system.format_mismatch")
+        }
         if !isBluetooth, let issue = receiver.outputIssue,
            receiver.failureReason == .unsupportedOutput || receiver.failureReason == .outputLost {
             return LocalizationManager.shared.localizedString("audio." + issue.rawValue)
@@ -375,6 +385,7 @@ private struct AudioPlaybackPanel: View {
     }
 
     private var displayedSource: AudioPlaybackSource? { presentation.request?.source ?? receiver.playbackSource }
+    private var isSystemPCM: Bool { displayedSource?.pcmPlaybackMode == .system }
     private var isBluetooth: Bool {
         if case .opus? = displayedSource { return true }
         return false

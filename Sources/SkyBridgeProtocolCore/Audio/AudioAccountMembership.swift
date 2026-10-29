@@ -166,6 +166,7 @@ public struct AudioAccountMembership: Equatable, Sendable {
 public enum AudioPlaybackSource: Equatable, Sendable {
     case originalFile(transferID: UUID, length: UInt64, sha256: Data)
     case capturedPCM(AudioStreamingPCMFormat)
+    case systemCapturedPCM(AudioStreamingPCMFormat)
     case opus(source: AudioStreamingOpusSource, format: AudioStreamingOpusFormat)
 
     public init(offer: AudioStreamingMessage) throws {
@@ -173,9 +174,24 @@ public enum AudioPlaybackSource: Equatable, Sendable {
         switch offer.body {
         case let .fileOffer(id, length, digest): self = .originalFile(transferID: id, length: length, sha256: digest)
         case let .captureOffer(format): self = .capturedPCM(format)
+        case let .systemCaptureOffer(format): self = .systemCapturedPCM(format)
         case let .opusOffer(source, format): self = .opus(source: source, format: format)
         case let .bufferedOpusFileOffer(format): self = .opus(source: .originalFile, format: format)
         default: throw AudioStreamingWireError.malformed
+        }
+    }
+
+    public var capturedFormat: AudioStreamingPCMFormat? {
+        switch self {
+        case .capturedPCM(let format), .systemCapturedPCM(let format): format
+        default: nil
+        }
+    }
+    public var pcmPlaybackMode: AudioStreamingPCMPlaybackMode? {
+        switch self {
+        case .capturedPCM, .originalFile: .strict
+        case .systemCapturedPCM: .system
+        case .opus: nil
         }
     }
 }
