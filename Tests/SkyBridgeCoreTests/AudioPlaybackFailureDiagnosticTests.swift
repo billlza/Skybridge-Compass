@@ -44,6 +44,7 @@ final class AudioPlaybackFailureDiagnosticTests: XCTestCase {
 
     #if os(macOS)
     func testPCMOutputFailuresRetainOnlyClosedCausesAndNativeNumbers() {
+        XCTAssertEqual(AudioPlaybackOutputIssue(error: CoreAudioExactPcmOutputError.invalidCapacity), .bufferCapacity)
         let cases: [(CoreAudioExactPcmOutputError, String)] = [
             (.invalidOwner, "invalid_owner"), (.wrongOwner, "wrong_owner"), (.busy, "busy"),
             (.invalidState, "invalid_state"), (.invalidCapacity, "invalid_capacity"),

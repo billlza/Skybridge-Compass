@@ -70,8 +70,13 @@ public enum AudioPlaybackOutputIssue: String, Equatable, Sendable {
     case deviceBusy = "output.device_busy"
     case variableBufferSize = "output.variable_buffer_size"
     case propertyUnavailable = "output.property_unavailable"
+    case bufferCapacity = "output.buffer_capacity"
 
     init?(error: Error) {
+        if error as? CoreAudioExactPcmOutputError == .invalidCapacity {
+            self = .bufferCapacity
+            return
+        }
         guard let native = error as? CoreAudioExactPcmError else { return nil }
         switch native {
         case .invalidEndpoint, .endpointUnavailable: self = .endpointUnavailable

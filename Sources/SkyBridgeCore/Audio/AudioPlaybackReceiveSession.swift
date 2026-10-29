@@ -558,18 +558,13 @@ actor AudioPlaybackReceiveSession {
                     trailingPaddingFrames: receipt.trailingPaddingFrames)), completes: receipt)
                 return
             }
-            let frameBytes = Int(format.bytesPerFrame)
-            let limit = min(prepared.receiveCapacityBytes, 6 * AudioStreamingWire.maximumPCMDataBytes)
-            let window = limit - limit % frameBytes
-            guard window > 0, prepared.minimumPrefillFrames > 0,
-                  UInt64(window / frameBytes) >= UInt64(prepared.minimumPrefillFrames) else {
-                throw AudioCaptureReceiveError.invalidWindow
-            }
-            flow = try AudioCaptureReceiveFlow(streamID: message.streamID, format: format, windowBytes: UInt32(window))
-            prefillFrames = min(UInt64(window / frameBytes), max(UInt64(prepared.minimumPrefillFrames), UInt64(format.sampleRate) / 10))
-            changePhase(.buffering); lastActivity = .now
-            enqueue(.init(streamID: message.streamID, body: .accept(receiveWindowBytes: UInt32(window))))
             guard let mode = source.pcmPlaybackMode else { throw AudioCaptureReceiveError.invalidState }
+            let buffering = try AudioCaptureBufferPolicy(mode: mode, format: format,
+                receiveCapacityBytes: prepared.receiveCapacityBytes, minimumPrefillFrames: prepared.minimumPrefillFrames)
+            flow = try AudioCaptureReceiveFlow(streamID: message.streamID, format: format, windowBytes: buffering.windowBytes)
+            prefillFrames = buffering.prefillFrames
+            changePhase(.buffering); lastActivity = .now
+            enqueue(.init(streamID: message.streamID, body: .accept(receiveWindowBytes: buffering.windowBytes)))
             enqueue(.init(streamID: message.streamID, body: mode.outputReady(format)))
         } catch { if terminal == nil { record(error) } }
     }

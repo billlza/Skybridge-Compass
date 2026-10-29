@@ -48,7 +48,7 @@ final class AudioCaptureReceiveSessionTests: XCTestCase {
         catch let failure as AudioPlaybackReceiveFailure { XCTAssertEqual(failure.reason, .unsupportedSource) }
         XCTAssertEqual(unsupported.output.state.withLock { $0.prepares }, 0)
 
-        let f = try ReceiverFixture(autoApprove: false); f.playbackMode = .system
+        let f = try ReceiverFixture(autoApprove: false, outputCapacityBytes: 1_048_576); f.playbackMode = .system
         let bytes = Data([0, 0, 128, 1, 2, 3, 255, 255, 127, 4, 5, 6])
         f.respondOnReady = [f.data(bytes), f.end(bytes)]
         let output = f.output
@@ -82,6 +82,65 @@ final class AudioCaptureReceiveSessionTests: XCTestCase {
         do { _ = try await task.value; XCTFail("Strict output silently became system output") }
         catch let failure as AudioPlaybackReceiveFailure { XCTAssertEqual(failure.outputIssue, .mixingRequired) }
         XCTAssertEqual(calls.withLock { $0 }, 0)
+    }
+
+    func testSystemPCMReservesPlaybackAndFeedbackTimeBeforeStarting() async throws {
+        let f = try ReceiverFixture(outputCapacityBytes: 1_048_576); f.playbackMode = .system
+        let output = f.output
+        output.state.withLock { $0.maximumSubmittedFrames = 0 }
+        let session = f.session(systemOutputFactory: { _, authorization in
+            output.authorization.withLock { $0 = authorization }; return output
+        })
+        let task = Task { try await session.run() }
+        defer { task.cancel() }
+        try f.mailbox.receive(f.offer)
+        try await wait { f.sent.withLock { $0.contains { $0.body == .systemOutputReady(f.format) } } }
+        let window = try XCTUnwrap(f.sent.withLock { $0.compactMap { message -> UInt32? in
+            if case .accept(let bytes) = message.body { return bytes }; return nil
+        }.first })
+        XCTAssertEqual(window, f.format.sampleRate * f.format.bytesPerFrame * 2,
+                       "Credit must cover both initial playout and feedback in flight")
+
+        let oneSecond = Int(f.format.sampleRate * f.format.bytesPerFrame)
+        let frameBytes = Int(f.format.bytesPerFrame)
+        let packetBytes = AudioStreamingWire.maximumPCMDataBytes / frameBytes * frameBytes
+        var sent = 0
+        while sent < oneSecond - frameBytes {
+            let count = min(packetBytes, oneSecond - frameBytes - sent)
+            try f.mailbox.receive(.init(streamID: f.id, body: .pcmData(byteOffset: UInt64(sent),
+                bytes: Data(repeating: 1, count: count))))
+            sent += count
+            let expected = sent
+            try await wait { output.state.withLock { $0.bytes.count == expected } }
+        }
+        XCTAssertEqual(output.state.withLock { $0.starts }, 0, "Do not start with the old 100ms reserve")
+        try f.mailbox.receive(.init(streamID: f.id, body: .pcmData(byteOffset: UInt64(sent),
+            bytes: Data(repeating: 1, count: frameBytes))))
+        try await wait { output.state.withLock { $0.starts == 1 } }
+        XCTAssertFalse(f.sent.withLock { $0.contains { if case .credit = $0.body { true } else { false } } },
+                       "Prebuffered bytes are not consumed-frame credit")
+        await session.stop()
+        do { _ = try await task.value; XCTFail("Stopping a live stream is not a playback receipt") }
+        catch let failure as AudioPlaybackReceiveFailure { XCTAssertEqual(failure.reason, .userStopped) }
+        XCTAssertEqual(output.state.withLock { $0.closes }, 1)
+    }
+
+    func testSystemPCMRejectsInsufficientCapacityBeforeAcceptingMedia() async throws {
+        let f = try ReceiverFixture(outputCapacityBytes: 96); f.playbackMode = .system
+        let output = f.output
+        let session = f.session(systemOutputFactory: { _, authorization in
+            output.authorization.withLock { $0 = authorization }; return output
+        })
+        let task = Task { try await session.run() }
+        try f.mailbox.receive(f.offer)
+        do { _ = try await task.value; XCTFail("An insufficient window was silently admitted") }
+        catch let failure as AudioPlaybackReceiveFailure {
+            XCTAssertEqual(failure.reason, .unsupportedOutput)
+            XCTAssertEqual(failure.outputIssue, .bufferCapacity)
+        }
+        XCTAssertEqual(f.sent.withLock { $0.map(\.body) }, [.stop(.unsupportedOutput)])
+        XCTAssertEqual(output.state.withLock { $0.starts }, 0)
+        XCTAssertEqual(output.state.withLock { $0.closes }, 1)
     }
 
     func testActualChannelConsumerVerifiesExactBytesAndWaitsForNativeCompletion() async throws {
