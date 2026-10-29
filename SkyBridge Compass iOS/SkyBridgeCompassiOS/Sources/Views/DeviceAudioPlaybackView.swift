@@ -44,8 +44,6 @@ struct DeviceAudioPlaybackView: View {
                 if let operation = service.captureOperation {
                     Section(RuntimeLocalization.string("当前播放")) {
                         if let active = service.target { LabeledContent(RuntimeLocalization.string("设备"), value: active.name) }
-                        LabeledContent(RuntimeLocalization.string("audio.pcm.mode"),
-                            value: RuntimeLocalization.string(operation.playbackMode == .strict ? "audio.pcm.strict" : "audio.pcm.system"))
                         AudioCapturePlaybackStatus(operation: operation)
                     }
                 }

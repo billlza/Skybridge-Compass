@@ -190,10 +190,12 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
         }
     }
 
-    func makeCaptureSource(profile: IOSScreenCaptureAudioProfile) throws -> IOSAudioCaptureSource {
+    func makeCaptureSource(profile: IOSScreenCaptureAudioProfile,
+                           playbackMode: AudioStreamingPCMPlaybackMode = .strict) throws -> IOSAudioCaptureSource {
         guard !isRunning, !isClosing else { throw IOSDeviceAudioPlaybackError.busy }
         guard !cleanupPending else { throw IOSDeviceAudioPlaybackError.cleanupPending }
-        let source = try captureSources.makeScreenCapture(profile: profile)
+        let source = try captureSources.makeScreenCapture(profile: profile,
+            clockPolicy: playbackMode == .system ? .systemCapture : .fixedSampleClock)
         captureObservation = nil
         operation = nil; captureOperation = nil; bluetoothOperation = nil; target = nil; fileName = nil; lastError = nil
         observeSource(source)
@@ -205,7 +207,7 @@ final class IOSDeviceAudioPlaybackService: ObservableObject {
         guard !isPresentationLocked else { throw IOSDeviceAudioPlaybackError.busy }
         guard target.sources.contains(playbackMode == .strict ? .systemCapture : .systemPCM) else { throw IOSDeviceAudioPlaybackError.unsupportedSource }
         let profile = try IOSScreenCaptureAudioProfile(sampleRate: 48_000, channels: 2)
-        let source = try makeCaptureSource(profile: profile)
+        let source = try makeCaptureSource(profile: profile, playbackMode: playbackMode)
         do { try startCapture(source: source, target: target, playbackMode: playbackMode, openChannel: openChannel) }
         catch {
             recordCaptureStartFailure(error, source: source)

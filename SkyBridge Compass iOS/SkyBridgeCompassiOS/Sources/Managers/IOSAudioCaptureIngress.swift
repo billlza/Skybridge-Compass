@@ -67,15 +67,18 @@ final class IOSAudioCaptureIngress: Sendable {
     private let limits: Limits
     private let profile: IOSScreenCaptureAudioProfile
     private let maximumTimestampDeviation: CMTime
+    let clockPolicy: IOSCapturedPCMClockPolicy
 
     init(profile: IOSScreenCaptureAudioProfile, admission: Admission,
          maximumTimestampDeviation: CMTime = .zero,
+         clockPolicy: IOSCapturedPCMClockPolicy = .fixedSampleClock,
          limits: Limits = Limits()) throws {
         try limits.validate()
         self.limits = limits; self.profile = profile
         self.maximumTimestampDeviation = maximumTimestampDeviation
+        self.clockPolicy = clockPolicy
         state = OSAllocatedUnfairLock(initialState: State(sequence: .init(profile: profile,
-            maximumTimestampDeviation: maximumTimestampDeviation), transmitting: admission == .streamFromFirstBuffer))
+            maximumTimestampDeviation: maximumTimestampDeviation, clockPolicy: clockPolicy), transmitting: admission == .streamFromFirstBuffer))
     }
 
     var snapshot: Snapshot {

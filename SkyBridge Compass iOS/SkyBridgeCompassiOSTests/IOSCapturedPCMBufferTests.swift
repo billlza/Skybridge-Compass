@@ -199,6 +199,95 @@ final class IOSCapturedPCMBufferTests: XCTestCase {
         XCTAssertEqual(sequence.frames, 21)
     }
 
+    func testSystemCaptureAcceptsObservedNativePTSWithoutChangingPCM() throws {
+        // Actual iPadOS 27.2 callback metadata: 960 frames, nominal 48 kHz,
+        // successive nanosecond PTS differ by 20,000,500 ns. This is not a
+        // fixed sample clock and must never be admitted by the strict policy.
+        let origin: Int64 = 95_386_003_800_208
+        let bytes = pcmBytes(Array(repeating: [UInt64(0x80000000), 0x3f800001], count: 960).flatMap { $0 }, width: 4)
+        var strict = IOSCapturedPCMSequence()
+        var system = IOSCapturedPCMSequence(clockPolicy: .systemCapture)
+        for index in 0..<200 {
+            let buffer = try makeSample(asbd: pcmDescription(floating: true), planes: [bytes],
+                pts: CMTime(value: origin + Int64(index) * 20_000_500, timescale: 1_000_000_000))
+            let chunk = try system.consume(buffer)
+            XCTAssertEqual(chunk.frameOffset, UInt64(index * 960))
+            XCTAssertEqual(chunk.block.bytes, bytes)
+            if index == 0 { _ = try strict.consume(buffer) }
+            if index == 1 {
+                XCTAssertThrowsError(try strict.consume(buffer)) {
+                    XCTAssertEqual($0 as? IOSCapturedPCMError, .discontinuity)
+                }
+            }
+        }
+        XCTAssertEqual(system.frames, 192_000)
+    }
+
+    func testSystemCaptureRejectsMissingRepeatedFramesAndHalfFrameAmbiguity() throws {
+        // The half-frame endpoints themselves are ambiguous, so both fail.
+        for interval in [CMTime.zero, CMTime(value: 959, timescale: 48_000),
+                         CMTime(value: 961, timescale: 48_000),
+                         CMTime(value: 1919, timescale: 96_000), CMTime(value: 1921, timescale: 96_000),
+                         CMTime(value: 19_979_667, timescale: 1_000_000_000),
+                         CMTime(value: 20_021_333, timescale: 1_000_000_000)] {
+            var sequence = IOSCapturedPCMSequence(clockPolicy: .systemCapture)
+            let bytes = Data(repeating: 0, count: 960 * 8)
+            _ = try sequence.consume(makeSample(asbd: pcmDescription(), planes: [bytes], pts: .zero))
+            XCTAssertThrowsError(try sequence.consume(makeSample(asbd: pcmDescription(), planes: [bytes], pts: interval))) {
+                XCTAssertEqual($0 as? IOSCapturedPCMError, .discontinuity)
+            }
+            XCTAssertThrowsError(try sequence.consume(makeSample(asbd: pcmDescription(), planes: [bytes],
+                pts: CMTime(value: 960, timescale: 48_000)))) {
+                XCTAssertEqual($0 as? IOSCapturedPCMError, .discontinuity)
+            }
+            XCTAssertEqual(sequence.frames, 960)
+        }
+    }
+
+    func testSystemCaptureSupportsVariableBlocksWithoutRewritingTheirTiming() throws {
+        var sequence = IOSCapturedPCMSequence(clockPolicy: .systemCapture)
+        var offset: Int64 = 0
+        for frames in [1, 17, 960, IOSCapturedPCMBlock.maximumFrames, 3] {
+            let pts = CMTime(value: offset, timescale: 48_000)
+            let chunk = try sequence.consume(makeSample(asbd: pcmDescription(),
+                planes: [Data(repeating: 0, count: frames * 8)], pts: pts))
+            XCTAssertEqual(chunk.frameOffset, UInt64(offset))
+            XCTAssertEqual(chunk.block.presentationTime, pts)
+            offset += Int64(frames)
+        }
+        XCTAssertEqual(sequence.frames, UInt64(offset))
+    }
+
+    func testSystemCaptureRejectsClockFaultsAndCannotCombineAnExtraTolerance() throws {
+        for pts in [CMTime.invalid, CMTime.positiveInfinity,
+                    CMTime(value: 960, timescale: 48_000, flags: [.valid, .hasBeenRounded], epoch: 0),
+                    CMTime(value: 960, timescale: 48_000, flags: .valid, epoch: 1),
+                    CMTime(value: -960, timescale: 48_000)] {
+            XCTAssertThrowsError(try IOSCapturedPCMTimeline.validateCaptureInterval(pts,
+                previous: .zero, previousFrames: 960, sampleRate: 48_000))
+        }
+        var sequence = IOSCapturedPCMSequence(maximumTimestampDeviation: CMTime(value: 1, timescale: 1_000_000_000),
+                                              clockPolicy: .systemCapture)
+        XCTAssertThrowsError(try sequence.consume(makeSample(asbd: pcmDescription(), planes: [Data(repeating: 0, count: 8)]))) {
+            XCTAssertEqual($0 as? IOSCapturedPCMError, .invalidTiming)
+        }
+    }
+
+    func testNativeDroppedFrameReportFailsBothClockPolicies() throws {
+        for policy in [IOSCapturedPCMClockPolicy.fixedSampleClock, .systemCapture] {
+            for key in [kCMSampleBufferAttachmentKey_DroppedFrameReason, kCMSampleBufferAttachmentKey_DroppedFrameReasonInfo] {
+                var sequence = IOSCapturedPCMSequence(clockPolicy: policy)
+                let sample = try makeSample(asbd: pcmDescription(), planes: [Data(repeating: 0, count: 8)])
+                CMSetAttachment(sample, key: key, value: kCMSampleBufferDroppedFrameReason_Discontinuity,
+                                attachmentMode: kCMAttachmentMode_ShouldPropagate)
+                XCTAssertThrowsError(try sequence.consume(sample)) {
+                    XCTAssertEqual($0 as? IOSCapturedPCMError, .unsupportedPresentation)
+                }
+                XCTAssertEqual(sequence.frames, 0)
+            }
+        }
+    }
+
     func testNanosecondTimestampRoundingDoesNotRequireResampling() throws {
         var sequence = IOSCapturedPCMSequence(maximumTimestampDeviation: CMTime(value: 3, timescale: 1_000_000_000))
         for block in 0..<50 {
@@ -811,8 +900,10 @@ private final class CaptureBackendFixture: IOSAudioCaptureBackend {
     var startCompletions: [@MainActor (Result<Void, Error>) -> Void] = []
     var stopCompletions: [@MainActor (Result<Void, Error>) -> Void] = []
     init(limits: IOSAudioCaptureIngress.Limits = .init(),
-         admission: IOSAudioCaptureIngress.Admission = .streamFromFirstBuffer) throws {
-        ingress = try IOSAudioCaptureIngress(profile: .init(sampleRate: 48_000, channels: 2), admission: admission, limits: limits)
+         admission: IOSAudioCaptureIngress.Admission = .streamFromFirstBuffer,
+         clockPolicy: IOSCapturedPCMClockPolicy = .fixedSampleClock) throws {
+        ingress = try IOSAudioCaptureIngress(profile: .init(sampleRate: 48_000, channels: 2), admission: admission,
+            clockPolicy: clockPolicy, limits: limits)
         try ingress.bind(ObjectIdentifier(self))
     }
     func prepare(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
@@ -900,6 +991,15 @@ final class IOSCapturePreparationTests: XCTestCase {
 
 @MainActor
 final class IOSCaptureSendSessionTests: XCTestCase {
+    func testSystemCaptureClockCannotEnterStrictSessionBeforeAccountOrCapture() async throws {
+        let f = try CaptureSenderFixture(clockPolicy: .systemCapture)
+        _ = f.start()
+        try await f.expectFailure(.sourceFailed)
+        XCTAssertEqual(f.authorizationCalls, 0); XCTAssertEqual(f.backend.prepareCalls, 0)
+        XCTAssertTrue(f.transport.messages.isEmpty)
+        XCTAssertFalse(f.source.cleanupPending)
+        try await f.close()
+    }
     func testSystemPCMRequiresNewCapabilityBeforeAccountOrCapture() async throws {
         let f = try CaptureSenderFixture()
         _ = f.start(playbackMode: .system)
@@ -924,7 +1024,7 @@ final class IOSCaptureSendSessionTests: XCTestCase {
     }
 
     func testSystemPCMTransmitsExactFloatBitsAndRequiresFinalReceipts() async throws {
-        let f = try CaptureSenderFixture(capabilities: [AudioStreamingWire.systemPCMReceiveCapability])
+        let f = try CaptureSenderFixture(capabilities: [AudioStreamingWire.systemPCMReceiveCapability], clockPolicy: .systemCapture)
         let sender = f.start(playbackMode: .system)
         try await f.offer()
         XCTAssertEqual(f.transport.messages.first?.body, .systemCaptureOffer(try XCTUnwrap(sender.format)))
@@ -1507,8 +1607,8 @@ private final class CaptureSenderFixture {
         return nil
     }
     init(limits: IOSAudioCaptureIngress.Limits = .init(), capabilities: Set<String> = [AudioStreamingWire.captureReceiveCapability],
-         filePort: UInt16? = nil) throws {
-        backend = try CaptureBackendFixture(limits: limits, admission: .awaitingReceiver)
+         filePort: UInt16? = nil, clockPolicy: IOSCapturedPCMClockPolicy = .fixedSampleClock) throws {
+        backend = try CaptureBackendFixture(limits: limits, admission: .awaitingReceiver, clockPolicy: clockPolicy)
         owner = IOSAudioCaptureSourceOwner(); source = try owner.make(backend: backend)
         let local = try ProtocolIdentityBinding(deviceId: "capture-session-ios-local", protocolSigningAlgorithm: .ed25519,
             protocolPublicKeyBytes: Data(repeating: 0x19, count: 32))

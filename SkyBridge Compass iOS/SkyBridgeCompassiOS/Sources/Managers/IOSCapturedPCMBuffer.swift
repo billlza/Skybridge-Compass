@@ -10,6 +10,13 @@ enum IOSCapturedPCMError: Error, Equatable, Sendable {
     case discontinuity, formatChanged, counterOverflow
 }
 
+/// Strict capture audits one fixed sample clock. System playback preserves the
+/// delivered sample sequence but does not claim that capture PTS and the output
+/// device share that clock. This policy is selected before native capture starts.
+enum IOSCapturedPCMClockPolicy: Equatable, Sendable {
+    case fixedSampleClock, systemCapture
+}
+
 /// ScreenCaptureKit's documented capture configuration, never the source music
 /// file's format. Unsupported settings are rejected before the framework can
 /// substitute its default. A native driver must configure this same profile.
@@ -196,6 +203,13 @@ struct IOSCapturedPCMBlock: Sendable {
     }
 
     private static func validatePresentation(_ sample: CMSampleBuffer) throws {
+        // A native discontinuity report must not become ordinary, concatenated
+        // PCM, including when the caller explicitly permits a capture clock.
+        for key in [kCMSampleBufferAttachmentKey_DroppedFrameReason, kCMSampleBufferAttachmentKey_DroppedFrameReasonInfo] {
+            guard CMGetAttachment(sample, key: key, attachmentModeOut: nil) == nil else {
+                throw IOSCapturedPCMError.unsupportedPresentation
+            }
+        }
         for key in [kCMSampleBufferAttachmentKey_Reverse, kCMSampleBufferAttachmentKey_FillDiscontinuitiesWithSilence,
                     kCMSampleBufferAttachmentKey_EmptyMedia, kCMSampleBufferAttachmentKey_PermanentEmptyMedia] {
             if let value = CMGetAttachment(sample, key: key, attachmentModeOut: nil),
@@ -271,6 +285,35 @@ struct IOSCapturedPCMBlock: Sendable {
 /// inherited from an arbitrarily older conversion and cannot supply that bound.
 /// The exact default never invents a tolerance from a timestamp's denominator.
 enum IOSCapturedPCMTimeline {
+    /// System capture supplies a presentation clock, not a sample-position
+    /// counter. Admit an adjacent interval only when its UNIQUE nearest frame
+    /// count equals the preceding block's size. The open half-frame bounds are
+    /// derived from that uniqueness condition, not fitted to a device's drift.
+    /// No timestamp or PCM byte is rewritten. This does not prove continuity
+    /// upstream of the OS, nor synchronise the two devices' physical clocks.
+    static func validateCaptureInterval(_ actual: CMTime, previous: CMTime,
+                                        previousFrames: UInt64, sampleRate: UInt32) throws {
+        guard actual.isNumeric, previous.isNumeric, actual.epoch == previous.epoch,
+              actual.timescale > 0, previous.timescale > 0, sampleRate > 0,
+              sampleRate <= UInt32(Int32.max / 2), previousFrames > 0,
+              previousFrames <= UInt64(IOSCapturedPCMBlock.maximumFrames) else {
+            throw IOSCapturedPCMError.invalidTiming
+        }
+        guard !actual.flags.contains(.hasBeenRounded), !previous.flags.contains(.hasBeenRounded) else {
+            throw IOSCapturedPCMError.impreciseTiming
+        }
+        let interval = CMTimeSubtract(actual, previous)
+        guard interval.isNumeric, !interval.flags.contains(.hasBeenRounded) else {
+            throw IOSCapturedPCMError.impreciseTiming
+        }
+        let denominator = Int32(sampleRate * 2)
+        let lower = CMTime(value: Int64(previousFrames * 2 - 1), timescale: denominator)
+        let upper = CMTime(value: Int64(previousFrames * 2 + 1), timescale: denominator)
+        guard CMTimeCompare(interval, lower) > 0, CMTimeCompare(interval, upper) < 0 else {
+            throw IOSCapturedPCMError.discontinuity
+        }
+    }
+
     static func validate(_ actual: CMTime, origin: CMTime, frameOffset: UInt64, sampleRate: UInt32,
                          maximumDeviation: CMTime = .zero) throws {
         guard actual.isNumeric, origin.isNumeric, actual.epoch == origin.epoch,
@@ -315,29 +358,42 @@ struct IOSCapturedPCMSequence: Sendable {
     }
     private let profile: IOSScreenCaptureAudioProfile?
     private let maximumTimestampDeviation: CMTime
+    private let clockPolicy: IOSCapturedPCMClockPolicy
     private var format: AudioStreamingPCMFormat?
     private var origin: CMTime?
+    private var previous: (time: CMTime, frames: UInt64)?
     private(set) var frames: UInt64 = 0
     private var terminal: (any Error)?
 
-    init(profile: IOSScreenCaptureAudioProfile? = nil, maximumTimestampDeviation: CMTime = .zero) {
+    init(profile: IOSScreenCaptureAudioProfile? = nil, maximumTimestampDeviation: CMTime = .zero,
+         clockPolicy: IOSCapturedPCMClockPolicy = .fixedSampleClock) {
         self.profile = profile; self.maximumTimestampDeviation = maximumTimestampDeviation
+        self.clockPolicy = clockPolicy
     }
 
     mutating func consume(_ sample: CMSampleBuffer) throws -> Chunk {
         if let terminal { throw terminal }
         do {
+            guard clockPolicy != .systemCapture || CMTimeCompare(maximumTimestampDeviation, .zero) == 0 else {
+                throw IOSCapturedPCMError.invalidTiming
+            }
             let block = try IOSCapturedPCMBlock.copy(from: sample, profile: profile, maximumTimestampDeviation: maximumTimestampDeviation)
             if let format, format != block.format { throw IOSCapturedPCMError.formatChanged }
             let origin = self.origin ?? block.presentationTime
-            try IOSCapturedPCMTimeline.validate(block.presentationTime, origin: origin,
-                frameOffset: frames, sampleRate: block.format.sampleRate, maximumDeviation: maximumTimestampDeviation)
+            if clockPolicy == .systemCapture, let previous {
+                try IOSCapturedPCMTimeline.validateCaptureInterval(block.presentationTime, previous: previous.time,
+                    previousFrames: previous.frames, sampleRate: block.format.sampleRate)
+            } else {
+                try IOSCapturedPCMTimeline.validate(block.presentationTime, origin: origin,
+                    frameOffset: frames, sampleRate: block.format.sampleRate, maximumDeviation: maximumTimestampDeviation)
+            }
             let next = frames.addingReportingOverflow(block.frameCount)
             guard !next.overflow, next.partialValue <= AudioStreamingWire.maximumCounter / UInt64(block.format.bytesPerFrame) else {
                 throw IOSCapturedPCMError.counterOverflow
             }
             let chunk = Chunk(block: block, frameOffset: frames)
             self.origin = origin; format = block.format; frames = next.partialValue
+            previous = (block.presentationTime, block.frameCount)
             return chunk
         } catch { terminal = error; throw error }
     }

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CryptoKit
+import OSLog
 import SkyBridgeProtocolCore
 
 struct IOSCaptureSendReceipt: Sendable {
@@ -153,6 +154,12 @@ final class IOSCaptureSendSession: ObservableObject {
         membershipRenewal = nil
         finished = true; sentBytes = confirmedBytes
         if let primary {
+            if let error = primary.error as? IOSCapturedPCMError {
+                // This closed error type contains only validation cases/OSStatus,
+                // never samples, account identifiers or arbitrary native text.
+                Logger(subsystem: "com.skybridge.compass.ios", category: "AudioCapture")
+                    .error("PCM capture validation failed: \(String(describing: error), privacy: .public)")
+            }
             let value = IOSCaptureSendFailure(reason: primary.reason, underlying: primary.error, cleanupFailures: cleanup)
             failure = value; phase = .failed; throw value
         }
@@ -183,7 +190,8 @@ final class IOSCaptureSendSession: ObservableObject {
         try channel.claimOperation(operationID); ownsChannel = true
         try options.validate()
         guard streamID != UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
-              (source.phase == .idle || source.phase == .prepared), !source.ingress.snapshot.isTransmitting else {
+              (source.phase == .idle || source.phase == .prepared), !source.ingress.snapshot.isTransmitting,
+              playbackMode == .system || source.ingress.clockPolicy == .fixedSampleClock else {
             throw IOSCaptureSendError.invalidSourceState
         }
         try requireCurrent()

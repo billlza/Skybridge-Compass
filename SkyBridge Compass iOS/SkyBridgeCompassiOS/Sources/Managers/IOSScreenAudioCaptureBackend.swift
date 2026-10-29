@@ -21,9 +21,10 @@ final class IOSScreenAudioCaptureBackend: NSObject, IOSAudioCaptureBackend, SCCo
     private var closed = false
 
     init(profile: IOSScreenCaptureAudioProfile, maximumTimestampDeviation: CMTime = .zero,
+         clockPolicy: IOSCapturedPCMClockPolicy = .fixedSampleClock,
          limits: IOSAudioCaptureIngress.Limits = .init()) throws {
         let ingress = try IOSAudioCaptureIngress(profile: profile, admission: .awaitingReceiver,
-            maximumTimestampDeviation: maximumTimestampDeviation, limits: limits)
+            maximumTimestampDeviation: maximumTimestampDeviation, clockPolicy: clockPolicy, limits: limits)
         self.ingress = ingress
         native = IOSScreenAudioNativeOwner(profile: profile, ingress: ingress)
         pickerID = ObjectIdentifier(SCContentSharingPicker.shared)
@@ -254,7 +255,8 @@ extension IOSAudioCaptureSourceOwner {
     /// Explicitly unavailable without platform and runtime support. It does not ask
     /// permission or start recording until prepare/start are separately called.
     func makeScreenCapture(profile: IOSScreenCaptureAudioProfile,
-                           maximumTimestampDeviation: CMTime = .zero) throws -> IOSAudioCaptureSource {
+                           maximumTimestampDeviation: CMTime = .zero,
+                           clockPolicy: IOSCapturedPCMClockPolicy = .fixedSampleClock) throws -> IOSAudioCaptureSource {
         guard current == nil || current?.phase == .closed else { throw IOSAudioCaptureError.busy }
         // Recheck at the effect boundary, even if a displayed snapshot was
         // available. The backend checks again before presenting the system UI.
@@ -262,7 +264,7 @@ extension IOSAudioCaptureSourceOwner {
         #if canImport(ScreenCaptureKit) && os(iOS)
         if #available(iOS 27.0, *) {
             return try make(backend: IOSScreenAudioCaptureBackend(profile: profile,
-                maximumTimestampDeviation: maximumTimestampDeviation))
+                maximumTimestampDeviation: maximumTimestampDeviation, clockPolicy: clockPolicy))
         }
         #endif
         throw IOSAudioCaptureError.unavailable
