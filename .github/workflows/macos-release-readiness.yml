@@ -177,6 +177,9 @@ jobs:
       - name: Self-Test Real-Device Evidence Workflow Contract
         run: python3 -W error Scripts/test_real_device_release_workflow_contract.py
 
+      - name: Test physical Mac and iPad transfer evidence validation
+        run: python3 -W error Scripts/test_apple_upgrade_interop.py
+
       - name: Self-Test Real-Device Public Artifact Redaction
         run: bash Scripts/test_real_device_smoke_redaction.sh
 
