@@ -269,6 +269,12 @@ jobs:
             echo "MACOS_PUBLISH_EVIDENCE_ROOT=$evidence_root"
           } >> "$GITHUB_ENV"
 
+      - name: Verify six physical transfers for the signed Mac and iPad
+        run: |
+          python3 Scripts/check_current_apple_transfers.py \
+            --evidence-dir "$MACOS_PUBLISH_EVIDENCE_ROOT/connectivity" \
+            --candidate "$MACOS_PUBLISH_CANDIDATE_ROOT/macos-release-candidate.json"
+
       - name: Validate Full Readiness Against Candidate-Bound Evidence
         env:
           SKYBRIDGE_RELEASE_GATE_REQUIRE_NOTARIZATION: "1"
