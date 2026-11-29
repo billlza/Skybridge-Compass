@@ -452,6 +452,21 @@ xcrun stapler validate "dist/SkyBridge Compass Pro.app"
 xcrun stapler validate "dist/SkyBridgeCompassPro-1.0.2.dmg"
 ```
 
+## Physical Mac and iPad file transfers
+
+Place each endpoint's chronological transfer record in the protected
+`real-device-connectivity-matrix-public-redacted` directory as
+`mac-ipad-transfers-macos.json` and `mac-ipad-transfers-ipados.json`.
+Record two transfers per session for cold P2P, Mac-issued WebRTC and
+iPad-issued WebRTC. On cold P2P send from the iPad first. Each sender records
+the source bytes and verified receipt. Each receiver independently reads back
+the saved file. Both endpoints record the transfer ID, byte count, SHA-256,
+peer identity digest, signed images and negotiated suite.
+
+Staging and publication compare these records with the verified candidate
+CDHash and the release-testing IPA digest in the sealed iOS archive binding.
+Supply fresh endpoint evidence when either signed product changes.
+
 ## Do Not
 
 - Do not publish a bundle copied from `SkyBridgeCompassMac.app`.
