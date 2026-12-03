@@ -12,6 +12,13 @@ spec.loader.exec_module(operator)
 
 
 class OperatorContractTests(unittest.TestCase):
+    def test_unsupported_device_verb_is_rejected_before_spawning_xcode(self):
+        for action in ("rename", "unknown"):
+            with self.subTest(action=action), patch.object(operator, "run") as child:
+                with self.assertRaisesRegex(operator.OperatorError, "supported commands"):
+                    operator.devicectl(["device", action, "--device", "fixture"])
+                child.assert_not_called()
+
     def test_disconnected_inventory_does_not_block_a_successful_live_probe(self):
         device = {"device_id": "device", "udid": "udid", "connection": "disconnected"}
         with patch.object(operator, "physical_devices", return_value=[device]), patch.object(

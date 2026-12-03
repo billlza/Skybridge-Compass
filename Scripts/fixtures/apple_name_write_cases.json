@@ -1,0 +1,41 @@
+{
+  "writes": [
+    ["setup.sh", "/usr/bin/xcrun devicectl --timeout 10 device \\\n  rename --device \"$target\" --name \"test\""],
+    ["helper.py", "ctl('device',\n    'rename', '--name', label)"],
+    ["setup.sh", "scutil --set \"$preference\" \"$label\""],
+    ["task.swift", "process.arguments = [\"--set\",\n    \"ComputerName\", label]"],
+    ["step.yml", "run: /usr/sbin/systemsetup -setcomputername \"$NAME\""],
+    ["legacy.sh", "/usr/sbin/systemsetup -setlocalsubnetname Foo"],
+    ["helper.swift", "SCPreferencesSetLocalHostName(prefs, label)"],
+    ["native.m", "SCPreferencesSetComputerName(prefs, label, encoding);"],
+    ["native.c", "sethostname(label, length);"],
+    ["host.sh", "sudo /bin/hostname \"$new_name\""],
+    ["host.py", "subprocess.run([\"hostname\", label], check=True)"],
+    ["legacy.sh", "idevicename --udid \"$target\" 'Lab (7)'"],
+    ["legacy.py", "subprocess.run(['idevicename',\n    '-u', device, name])"],
+    ["mobile.sh", "pymobiledevice3 lockdown device-name \"$new_name\""],
+    ["mobile.sh", "pymobiledevice3 lockdown set 'new' '' DeviceName"],
+    ["mobile.py", "await client.set_value(name, key='DeviceName')"],
+    ["native.c", "lockdownd_set_value(client, NULL, \"DeviceName\", value);"],
+    ["native.m", "AMDeviceSetValue(device, nil, CFSTR(\"DeviceName\"), value);"],
+    ["control.swift", "let service = NWListener.Service(type: \"_test._tcp\")"],
+    ["xfer.swift", "let listener: NWListener; listener.service = .init(name: nil, type: type)"],
+    ["publish.swift", "let service = NWListener.Service(name: \"\", type: type)"],
+    ["advertise.c", "DNSServiceRegister(&ref, flags, interface, NULL, type, domain, host, port, 0, NULL, callback, NULL);"]
+  ],
+  "reads": [
+    ["identity.sh", "scutil --get ComputerName\nscutil --get LocalHostName\nhostname -s"],
+    ["identity.sh", "name=$(hostname)\nidevicename --udid \"$target\" 2>/dev/null"],
+    ["identity.py", "subprocess.run(['idevicename', '--udid', udid])"],
+    ["identity.sh", "pymobiledevice3 lockdown device-name"],
+    ["identity.py", "await client.get_value(key='DeviceName')"],
+    ["identity.swift", "SCDynamicStoreCopyComputerName(nil, nil)"],
+    ["fixture.sh", "xcrun simctl rename \"$owned_simulator\" 'QA (4)'\nxcrun devicectl device info details --device \"$physical\""],
+    ["server.swift", "let service = NWListener.Service(name: \"Lab (7)\", type: \"_example._tcp\")"],
+    ["files.rs", "// A later device rename must preserve the file identity.\nstd::fs::rename(old, new)?;"],
+    ["read.sh", "# For this test, do not run scutil --set ComputerName.\nscutil --get ComputerName"],
+    ["paths.py", "destination.rename(new_filename)"],
+    ["advertise.c", "DNSServiceRegister(&ref, flags, interface, label, type, domain, host, port, 0, NULL, callback, NULL);"],
+    ["model.swift", "model.service = .init(type: category)"]
+  ]
+}

@@ -5,6 +5,8 @@ GATE_NAME="source_quality"
 GATE_DOMAIN="source-quality"
 export GATE_NAME GATE_DOMAIN
 source "$(cd "$(dirname "$0")" && pwd)/_gate_common.sh"
+python3 "${ROOT_DIR}/Scripts/check_apple_name_writes.py" --root "${ROOT_DIR}"
+MAC_SYSTEM_NAMES_BEFORE="$(python3 "${ROOT_DIR}/Scripts/check_apple_device_names.py")"
 source "${ROOT_DIR}/Scripts/apple_pqc_sdk_probe.sh"
 
 XCODE_SWIFT_BIN="$(xcrun --find swift)"
@@ -272,5 +274,11 @@ run_check_strict_no_warnings \
   "code" \
   "source-quality" \
   bash "${IOS_TEST_LANE}"
+
+run_check_strict_no_warnings \
+  "mac-system-name-after-tests" \
+  "security" \
+  "source-quality" \
+  python3 "${ROOT_DIR}/Scripts/check_apple_device_names.py" --compare "${MAC_SYSTEM_NAMES_BEFORE}"
 
 finalize_gate_report

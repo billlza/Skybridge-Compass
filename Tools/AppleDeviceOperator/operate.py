@@ -17,6 +17,13 @@ class OperatorError(RuntimeError):
 
 
 ELEMENT_TYPES = {"button", "static_text", "text_field", "secure_text_field", "search_field", "text_view", "scroll_view", "other", "switch", "slider"}
+CORE_DEVICE_OPERATIONS = (
+    ("list", "devices"),
+    ("device", "info", "lockState"),
+    ("device", "info", "apps"),
+    ("device", "process", "launch"),
+    ("device", "capture", "screenshot"),
+)
 
 
 def run(argv, *, timeout=30, log=None):
@@ -47,6 +54,8 @@ def _run(argv, timeout, output):
 
 
 def devicectl(arguments):
+    if not any(tuple(arguments[:len(op)]) == op for op in CORE_DEVICE_OPERATIONS):
+        raise OperatorError("CoreDevice operation is outside the device operator's supported commands")
     with tempfile.TemporaryDirectory(prefix="skybridge-apple-device-") as directory:
         result = Path(directory) / "result.json"
         run(["xcrun", "devicectl", "--timeout", "20", "--quiet", "--json-output", str(result), *arguments])
