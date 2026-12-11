@@ -22,6 +22,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import check_apple_upgrade_interop as apple_interop
 from macos_release_candidate_identity import (
     CandidateIdentityError,
     canonical_bytes as canonical_candidate_bytes,
@@ -85,7 +86,8 @@ def _patterns(*values: str) -> tuple[re.Pattern[str], ...]:
 
 CONTRACTS: dict[str, Contract] = {
     kind: Contract(
-        exact=FORMAL_PRODUCT_FILES,
+        exact=(FORMAL_PRODUCT_FILES | frozenset(apple_interop.TRANSFER_FILES) if kind == "connectivity"
+               else FORMAL_PRODUCT_FILES),
         patterns=(),
         required_exact=FORMAL_PRODUCT_FILES,
     )
@@ -254,6 +256,15 @@ def _validate_fixed_product_artifacts(
 
 
 def _manifest(kind: str, files: dict[str, bytes]) -> bytes:
+    if kind == "connectivity" and any(name in files for name in apple_interop.TRANSFER_FILES):
+        try:
+            candidate = json.loads(files["macos-release-candidate.json"])
+            acceptance = json.loads(files["release-acceptance.json"], object_pairs_hook=apple_interop.unique_object)
+            binding = validate_archive_binding(acceptance["iosReleaseArchive"])
+            apple_interop.validate_current_transfers(files, current_mac=candidate["product"]["cdHash"],
+                                                    current_ipad=binding["releaseTestingIpaSha256"])
+        except (ValueError, KeyError, TypeError) as exc:
+            _fail(f"invalid current Mac/iPad transfers: {exc}")
     payload = {
         "schemaVersion": SCHEMA_VERSION,
         "artifactKind": kind,

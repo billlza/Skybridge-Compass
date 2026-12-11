@@ -117,6 +117,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 Scripts/test_apple_upgrade_interop.py
           python3 Scripts/test_macos_release_candidate_identity.py
           python3 Scripts/test_extract_macos_release_handoff.py
           python3 Scripts/test_verify_ios_distribution_product.py
@@ -302,6 +303,12 @@ jobs:
               --ios-archive-identity "$IOS_ARCHIVE_IDENTITY" \
               --release-testing-ipa "$IOS_RELEASE_TESTING_IPA"
           done
+
+      - name: Verify six physical transfers for the signed Mac and iPad
+        run: |
+          python3 Scripts/check_current_apple_transfers.py \
+            --evidence-dir "$RUNNER_TEMP/skybridge-release-evidence/real-device-connectivity-matrix-public-redacted" \
+            --candidate "$SKYBRIDGE_RELEASE_CANDIDATE_MANIFEST"
 
       - name: Archive and Revalidate Exact Evidence Bytes
         shell: bash

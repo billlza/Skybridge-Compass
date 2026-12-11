@@ -43,6 +43,12 @@ class ReleaseWorkflowTransactionTests(unittest.TestCase):
         cls.evidence = EVIDENCE_WORKFLOW.read_text(encoding="utf-8")
         cls.publish = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
 
+    def test_current_apple_transfers_are_checked_before_handoff_and_publication(self) -> None:
+        checkpoint = "python3 Scripts/check_current_apple_transfers.py"
+        self.assertIn("Scripts/test_apple_upgrade_interop.py", self.evidence)
+        self.assertLess(self.evidence.index(checkpoint), self.evidence.index("uses: actions/upload-artifact@"))
+        self.assertLess(self.publish.index(checkpoint), self.publish.index("bash Scripts/publish_macos_update_release.sh"))
+
     def test_candidate_workflow_builds_once_before_any_physical_evidence(self) -> None:
         self.assertIn("release_build_id:", self.candidate)
         self.assertIn("macos-signed-release-candidate:", self.candidate)
