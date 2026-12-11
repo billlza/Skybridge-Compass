@@ -566,6 +566,12 @@ payload = {
     "iosProductionProduct": True,
     "iosSwiftActiveCompilationConditions": ["HAS_APPLE_PQC_SDK"],
     "iosTestingCompilationCondition": False,
+    "macHostLaunchMode": "packaged",
+    "macRuntimeExecutable": "SkyBridgeCompassApp",
+    "macProductSurface": "production",
+    "macCandidateIdentityVerified": True,
+    "macDebugBuild": False,
+    "macTestingCompilationCondition": False,
     "preCleanupCandidate": True,
     "schemaVersion": 1,
     "transport": "webrtc",
@@ -608,6 +614,36 @@ CLEANUP_FUNCTIONS="$({
   sed -n '/^destroy_private_auth_session() {$/,/^}$/p' "$SMOKE_SCRIPT"
   sed -n '/^overwrite_ios_bootstrap_with_tombstone() {$/,/^}$/p' "$SMOKE_SCRIPT"
 })"
+SYSTEM_NAMES_BEFORE=""
+for main_status in 0 42; do
+  set +e
+  (
+    eval "$CLEANUP_FUNCTIONS"
+    IOS_CONSOLE_HANDLE_STARTED=0
+    ACCEPTANCE_CANDIDATE_READY=1
+    SYSTEM_NAMES_BEFORE="baseline"
+    SYSTEM_NAME_CHECK=(report_name_change)
+    report_name_change() {
+      [[ "$1" == "--compare" && "$2" == "baseline" ]] || exit 90
+      echo "device name changed"
+      return 1
+    }
+    copy_mac_media_diagnostics() { :; }
+    terminate_mac_host() { :; }
+    destroy_process_ownership_session() { :; }
+    overwrite_ios_bootstrap_with_tombstone() { :; }
+    destroy_private_auth_session() { :; }
+    finalize_release_acceptance_manifests_after_cleanup() { exit 91; }
+    trap cleanup EXIT
+    exit "$main_status"
+  ) >"$TMP_DIR/name-change.log" 2>&1
+  name_status=$?
+  set -e
+  expected_status=$main_status
+  if (( expected_status == 0 )); then expected_status=1; fi
+  [[ "$name_status" == "$expected_status" ]]
+  grep -Fxq "device name changed" "$TMP_DIR/name-change.log"
+done
 FAILED_CLEANUP_DIR_RECORD="$TMP_DIR/failed-cleanup-dir-record"
 set +e
 (

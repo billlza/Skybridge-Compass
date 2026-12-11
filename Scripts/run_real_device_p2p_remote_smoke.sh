@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 "$ROOT_DIR/Scripts/check_apple_name_writes.py" --root "$ROOT_DIR"
 source "$ROOT_DIR/Scripts/signing_entitlements_helpers.sh"
 source "$ROOT_DIR/Scripts/ios_distribution_signing_helpers.sh"
 source "$ROOT_DIR/Scripts/skybridge_core_resource_bundle_helpers.sh"
@@ -547,6 +548,11 @@ if [[ "$IDENTITY_AUDIT_ONLY" != "1" && "$MAC_HOST_ONLY" != "1" ]]; then
   IOS_PROVISIONING_DEVICE_ID="$(validate_real_ipad_device_id)"
 fi
 MAC_TARGET_NAME="${SKYBRIDGE_SMOKE_MAC_TARGET_NAME:-$(scutil --get ComputerName 2>/dev/null || hostname)}"
+SYSTEM_NAME_CHECK=(python3 "$ROOT_DIR/Scripts/check_apple_device_names.py")
+if [[ -n "$IOS_PROVISIONING_DEVICE_ID" ]]; then
+  SYSTEM_NAME_CHECK+=(--device "$IOS_PROVISIONING_DEVICE_ID")
+fi
+SYSTEM_NAMES_BEFORE=""
 HOST_STATUS_ARTIFACT="$ARTIFACT_DIR/mac.status.log"
 HOST_PQC_REPORT_ARTIFACT="$ARTIFACT_DIR/mac.pqc.json"
 HOST_STDOUT_ARTIFACT="$ARTIFACT_DIR/mac.stdout.log"
@@ -1404,6 +1410,9 @@ cleanup() {
     fi
   fi
 
+  if [[ -n "$SYSTEM_NAMES_BEFORE" ]] && ! "${SYSTEM_NAME_CHECK[@]}" --compare "$SYSTEM_NAMES_BEFORE"; then
+    cleanup_status=1
+  fi
   if (( original_status == 0 && cleanup_status == 0 )); then
     if [[ "$MAC_HOST_ONLY" != "1" && "$ACCEPTANCE_CANDIDATE_READY" != "1" ]]; then
       cleanup_status=1
@@ -7456,6 +7465,7 @@ launch_ios_remote_smoke_app() {
 }
 
 require_no_concurrent_smoke_scripts
+SYSTEM_NAMES_BEFORE="$("${SYSTEM_NAME_CHECK[@]}")"
 reset_smoke_artifacts
 initialize_ios_process_ownership_session
 

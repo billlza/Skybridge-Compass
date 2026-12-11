@@ -24,8 +24,11 @@ def _nested(value: object, *keys: str) -> object:
     return value
 
 
-def _device_type(device: dict) -> str:
-    hardware = _mapping(device.get("hardwareProperties"))
+def _properties(device: dict, current: str, legacy: str) -> dict:
+    return {**_mapping(device.get(legacy)), **_mapping(_nested(device, "properties", current))}
+
+
+def _device_type(hardware: dict) -> str:
     evidence = (
         hardware.get("deviceType"),
         hardware.get("productType"),
@@ -38,43 +41,57 @@ def _device_type(device: dict) -> str:
     )
 
 
-def is_connected_physical_ios_device(device: object) -> bool:
-    if not isinstance(device, dict):
-        return False
-    connection = _mapping(device.get("connectionProperties"))
-    tunnel_state = _string(connection.get("tunnelState")).lower()
+def _is_paired_physical_ios_device(device: dict) -> bool:
+    connection = _properties(device, "connection", "connectionProperties")
+    tunnel_state = _string(connection.get("state", connection.get("tunnelState"))).lower()
     pairing_state = _string(connection.get("pairingState")).lower()
     if tunnel_state != "connected" or pairing_state != "paired":
         return False
 
-    hardware_reality = _string(
-        _nested(device, "hardwareProperties", "reality")
-    ).lower()
-    properties_reality = _string(
-        _nested(device, "properties", "hardware", "reality")
-    ).lower()
+    hardware = _properties(device, "hardware", "hardwareProperties")
     visibility = _string(device.get("visibilityClass")).lower()
     provider = _string(_nested(device, "deviceProperties", "provider"))
     if (
-        "physical" not in {hardware_reality, properties_reality}
+        _string(hardware.get("reality")).lower() != "physical"
         or visibility == "simulators"
         or provider == SIMULATOR_PROVIDER
     ):
         return False
 
-    device_type = _device_type(device)
-    platform = _string(_nested(device, "hardwareProperties", "platform"))
-    if platform != "iOS" and not device_type.startswith(("ipad", "iphone")):
-        return False
+    return (
+        _string(hardware.get("platform")) == "iOS"
+        or _device_type(hardware).startswith(("ipad", "iphone"))
+    )
 
+
+def is_connected_physical_ios_device(device: object) -> bool:
+    if not isinstance(device, dict) or not _is_paired_physical_ios_device(device):
+        return False
     capabilities = device.get("capabilities")
-    if not isinstance(capabilities, list) or not any(
+    return isinstance(capabilities, list) and any(
         isinstance(capability, dict)
         and capability.get("featureIdentifier") == INSTALL_APPLICATION_CAPABILITY
         for capability in capabilities
-    ):
-        return False
-    return True
+    )
+
+
+def _hardware_udid(device: dict) -> str:
+    return _string(_properties(device, "hardware", "hardwareProperties").get("udid")) or _string(
+        _nested(device, "deviceProperties", "udid")
+    )
+
+
+def connected_ios_device_name(device: object, target: str) -> tuple[str, str]:
+    if not isinstance(device, dict) or not _is_paired_physical_ios_device(device):
+        raise ValueError("Cannot read a live name from the paired physical iOS device")
+    udid = _hardware_udid(device)
+    identifiers = (udid.casefold(), _string(device.get("identifier")).casefold())
+    if not udid or not target or target.casefold() not in identifiers:
+        raise ValueError("CoreDevice returned a different or missing hardware identity")
+    name = _properties(device, "state", "deviceProperties").get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("CoreDevice did not return the iOS device name")
+    return udid.casefold(), name
 
 
 def installable_physical_ios_profile_identifiers(
@@ -90,13 +107,12 @@ def installable_physical_ios_profile_identifiers(
         if not is_connected_physical_ios_device(device):
             continue
         assert isinstance(device, dict)
-        if requested and not _device_type(device).startswith(requested):
+        hardware = _properties(device, "hardware", "hardwareProperties")
+        if requested and not _device_type(hardware).startswith(requested):
             continue
         # Provisioning profiles contain hardware UDIDs, not CoreDevice's
         # transient `identifier`; bind only to explicit device UDID fields.
-        udid = _string(_nested(device, "hardwareProperties", "udid")) or _string(
-            _nested(device, "deviceProperties", "udid")
-        )
+        udid = _hardware_udid(device)
         if udid:
             identifiers.add(udid)
     return identifiers

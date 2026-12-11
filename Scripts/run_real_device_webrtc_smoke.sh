@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 "$ROOT_DIR/Scripts/check_apple_name_writes.py" --root "$ROOT_DIR"
 source "$ROOT_DIR/Scripts/apple_pqc_sdk_probe.sh"
 source "$ROOT_DIR/Scripts/signing_entitlements_helpers.sh"
 source "$ROOT_DIR/Scripts/ios_distribution_signing_helpers.sh"
@@ -134,6 +135,7 @@ PY
 }
 
 IOS_DEVICE_ID="${SKYBRIDGE_REAL_DEVICE_ID:-}"
+SYSTEM_NAMES_BEFORE=""
 MAC_DEVICE_ID="${SKYBRIDGE_SMOKE_MAC_DEVICE_ID:-real-webrtc-mac-${RUN_ID}}"
 IOS_LOGICAL_DEVICE_ID="${SKYBRIDGE_SMOKE_IOS_DEVICE_ID:-real-webrtc-ios-${RUN_ID}}"
 
@@ -243,6 +245,9 @@ cleanup() {
     echo "Failed to remove the private WebRTC auth-session directory; secret material may remain at: ${AUTH_PRIVATE_DIR:-<unknown>}" >&2
   fi
 
+  if [[ -n "$SYSTEM_NAMES_BEFORE" ]] && ! "${SYSTEM_NAME_CHECK[@]}" --compare "$SYSTEM_NAMES_BEFORE"; then
+    cleanup_status=1
+  fi
   if (( original_status == 0 && cleanup_status == 0 && ACCEPTANCE_CANDIDATE_READY == 1 )); then
     if ! finalize_release_acceptance_manifests_after_cleanup; then
       cleanup_status=1
@@ -2569,6 +2574,8 @@ if [[ -z "$IOS_DEVICE_ID" ]]; then
   IOS_DEVICE_ID="$(pick_real_device_id)"
 fi
 IOS_DEVICE_LABEL="$(skybridge_smoke_hash_label "$IOS_DEVICE_ID")"
+SYSTEM_NAME_CHECK=(python3 "$ROOT_DIR/Scripts/check_apple_device_names.py" --device "$IOS_DEVICE_ID")
+SYSTEM_NAMES_BEFORE="$("${SYSTEM_NAME_CHECK[@]}")"
 if [[ "$PRESERVE_INSTALL" != "1" && -z "${SKYBRIDGE_REAL_DEVICE_ID:-}" ]]; then
   echo "SKYBRIDGE_SMOKE_PRESERVE_INSTALL=0 requires explicit SKYBRIDGE_REAL_DEVICE_ID to avoid uninstalling from the wrong device." >&2
   exit 1
