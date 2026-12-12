@@ -426,6 +426,58 @@ impl NearbyConnectionResult {
     }
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AppFileRecipient {
+    pub device_ref: String,
+    pub name: String,
+    pub transport: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AppFileRecipients {
+    pub runtime_target: String,
+    pub recipients: Vec<AppFileRecipient>,
+}
+
+pub fn is_file_session_ref(reference: &str) -> bool {
+    reference.strip_prefix("file-").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+impl AppFileRecipients {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.runtime_target == "mac_app_runtime",
+            "invalid file recipient runtime"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for entry in &self.recipients {
+            anyhow::ensure!(
+                is_file_session_ref(&entry.device_ref)
+                    && seen.insert(&entry.device_ref)
+                    && !entry.name.trim().is_empty()
+                    && matches!(entry.transport.as_str(), "network" | "usb" | "webrtc"),
+                "invalid or ambiguous file recipient"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub async fn file_recipients() -> Result<AppFileRecipients> {
+    let method = "crossnet.file.recipients";
+    let path = default_socket_path()?;
+    preflight_app_method_at_path(&path, method).await?;
+    let result: AppFileRecipients =
+        parse_result(method, call_at_path(&path, method, json!({})).await?)?;
+    result.validate()?;
+    Ok(result)
+}
+
 pub async fn nearby(scan_seconds: u64) -> Result<NearbyDevicesResult> {
     if scan_seconds > 10 {
         bail!("scan_seconds must be 0..10");
@@ -544,7 +596,7 @@ impl AppFileTransferEvent {
         if self
             .transport
             .as_deref()
-            .is_some_and(|carrier| !matches!(carrier, "usb" | "network"))
+            .is_some_and(|carrier| !matches!(carrier, "usb" | "network" | "webrtc"))
         {
             bail!("file transfer event reported an invalid transport");
         }
@@ -655,7 +707,10 @@ pub async fn send_app_file(
     device_ref: &str,
     timeout_seconds: u64,
 ) -> Result<AppFileTransferWatch> {
-    uuid::Uuid::parse_str(device_ref).context("device_ref must come from crossnet nearby")?;
+    if !is_file_session_ref(device_ref) {
+        uuid::Uuid::parse_str(device_ref)
+            .context("select a current target from crossnet file recipients or crossnet nearby")?;
+    }
     if !(1..=3600).contains(&timeout_seconds) {
         bail!("timeout must be 1..3600 seconds");
     }
@@ -701,6 +756,28 @@ pub async fn send_app_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_catalog_requires_a_unique_current_session_ref_and_known_transport() {
+        let reference = format!("file-{}", "a".repeat(64));
+        let entry = |transport: &str| AppFileRecipient {
+            device_ref: reference.clone(),
+            name: "Phone".into(),
+            transport: transport.to_string(),
+        };
+        assert!(is_file_session_ref(&reference));
+        assert!(!is_file_session_ref(&reference.to_ascii_uppercase()));
+        assert!(!is_file_session_ref(&reference[..68]));
+        let mut catalog = AppFileRecipients {
+            runtime_target: "mac_app_runtime".into(),
+            recipients: vec![entry("webrtc")],
+        };
+        assert!(catalog.validate().is_ok());
+        catalog.recipients.push(entry("usb"));
+        assert!(catalog.validate().is_err());
+        catalog.recipients = vec![entry("unknown")];
+        assert!(catalog.validate().is_err());
+    }
 
     #[test]
     fn usb_pairing_catalog_requires_explicit_available_or_blocked_identity() {

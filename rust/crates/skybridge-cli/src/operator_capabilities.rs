@@ -274,6 +274,16 @@ fn operator_capabilities() -> &'static [OperatorCapability] {
             verification_gate: "live signed-app socket smoke + physical authenticated peer readback",
         },
         OperatorCapability {
+            id: "crossnet.file.recipients",
+            status: OperatorCapabilityStatus::ReadOnly,
+            runtime_target: OperatorRuntimeTarget::MacAppRuntime,
+            control_effect: OperatorControlEffect::ReadOnly,
+            command: "app-bound: skybridge crossnet file recipients [--json]",
+            owner_module: "Mac OperatorControlServer + FileTransferManager",
+            authority_boundary: "Lists file routes admitted by the native app for the current authenticated peer and session.",
+            verification_gate: "operator recipient epoch and identity binding + signed-app recipient readback",
+        },
+        OperatorCapability {
             id: "crossnet.file.send",
             status: OperatorCapabilityStatus::PendingLiveProof,
             runtime_target: OperatorRuntimeTarget::MacAppRuntime,

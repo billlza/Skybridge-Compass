@@ -117,6 +117,9 @@ pub(super) async fn dispatch(cli: Cli) -> Result<()> {
                 }
             },
             CrossnetSubcommand::File(args) => match args.command {
+                crate::CrossnetFileSubcommand::Recipients(output) => {
+                    crate::crossnet_commands::file_recipients(output.json).await
+                }
                 crate::CrossnetFileSubcommand::Approval(args) => {
                     crate::file_approval_commands::command(args).await
                 }

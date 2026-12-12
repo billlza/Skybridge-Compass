@@ -131,6 +131,7 @@ impl Cli {
                     CrossnetTrustSubcommand::Recover(args) => args.target.output.json,
                 },
                 CrossnetSubcommand::File(args) => match &args.command {
+                    CrossnetFileSubcommand::Recipients(output) => output.json,
                     CrossnetFileSubcommand::Send(args) => args.output.json,
                     CrossnetFileSubcommand::Approval(args) => args.output.json,
                 },

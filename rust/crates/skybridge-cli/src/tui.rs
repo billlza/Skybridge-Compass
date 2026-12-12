@@ -553,7 +553,7 @@ impl Session {
                 crate::crossnet_commands::send_file(crate::CrossnetFileSendArgs {
                     path: file_path(&path)?.into(),
                     to: device.device_ref,
-                    approval: crate::FileApprovalMode::Prompt,
+                    approval: Some(crate::FileApprovalMode::Prompt),
                     timeout_seconds: 300,
                     progress: crate::transfer_progress::ProgressMode::Auto,
                     output: crate::OutputOptions { json: false },

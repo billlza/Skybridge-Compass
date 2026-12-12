@@ -209,6 +209,8 @@ pub(crate) struct CrossnetFileArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CrossnetFileSubcommand {
+    /// List authenticated file recipients and their current transport.
+    Recipients(OutputOptions),
     Send(CrossnetFileSendArgs),
     /// Inspect or decide real receiver prompts, or manage the separate CLI permission.
     Approval(CrossnetFileApprovalArgs),
@@ -250,10 +252,10 @@ pub(crate) enum FileApprovalMode {
 #[derive(Debug, Args)]
 pub(crate) struct CrossnetFileSendArgs {
     pub(crate) path: std::path::PathBuf,
-    /// Prompt in the terminal, explicitly allow/deny this file, or handle on the device.
-    #[arg(long, value_enum, default_value = "prompt")]
-    pub(crate) approval: FileApprovalMode,
-    /// Authenticated device_ref from `crossnet nearby` / `connect-nearby`.
+    /// Session references use receiver-device approval. Nearby device references default to a terminal prompt.
+    #[arg(long, value_enum)]
+    pub(crate) approval: Option<FileApprovalMode>,
+    /// Current reference from `crossnet file recipients` or an authenticated `crossnet nearby` device.
     #[arg(long)]
     pub(crate) to: String,
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=3600))]

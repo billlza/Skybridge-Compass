@@ -318,11 +318,46 @@ pub(crate) async fn trust_recover(args: crate::CrossnetTrustRecoverArgs) -> Resu
     Ok(())
 }
 
+pub(crate) async fn file_recipients(as_json: bool) -> Result<()> {
+    let result = skybridge_crossnet_client::file_recipients().await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else if result.recipients.is_empty() {
+        println!("尚无可收件的安全会话。");
+    } else {
+        for entry in result.recipients {
+            println!(
+                "{}  {}  {}",
+                crate::handshake_commands::safe(&entry.name),
+                entry.transport,
+                entry.device_ref
+            );
+        }
+    }
+    Ok(())
+}
+
+fn file_send_approval(
+    target: &str,
+    requested: Option<crate::FileApprovalMode>,
+) -> Result<crate::FileApprovalMode> {
+    use crate::FileApprovalMode;
+    if !skybridge_crossnet_client::is_file_session_ref(target) {
+        return Ok(requested.unwrap_or(FileApprovalMode::Prompt));
+    }
+    match requested {
+        None | Some(FileApprovalMode::Device) => Ok(FileApprovalMode::Device),
+        Some(_) => {
+            bail!("this file session uses approval on the receiver; choose --approval device")
+        }
+    }
+}
+
 pub(crate) async fn send_file(args: crate::CrossnetFileSendArgs) -> Result<()> {
     use crate::transfer_progress::TransferProgress;
     use skybridge_crossnet_client::TransferPhase;
-    crate::file_approval_commands::ensure_permission(&args.to, args.approval, args.output.json)
-        .await?;
+    let approval = file_send_approval(&args.to, args.approval)?;
+    crate::file_approval_commands::ensure_permission(&args.to, approval, args.output.json).await?;
     let mut watch =
         skybridge_crossnet_client::send_app_file(&args.path, &args.to, args.timeout_seconds)
             .await?;
@@ -356,7 +391,7 @@ pub(crate) async fn send_file(args: crate::CrossnetFileSendArgs) -> Result<()> {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
     let mut transfer_id: Option<String> = None;
     let mut source: Option<(String, u64, Option<String>)> = None;
-    let mut approval_done = args.approval == crate::FileApprovalMode::Device;
+    let mut approval_done = approval == crate::FileApprovalMode::Device;
     loop {
         let next = tokio::select! {
             changed = rx.changed() => {
@@ -379,7 +414,7 @@ pub(crate) async fn send_file(args: crate::CrossnetFileSendArgs) -> Result<()> {
                         bail!("receiver approval metadata differs from this transfer");
                     }
                     progress.pause()?;
-                    let allowed = crate::file_approval_commands::decide(&args.to, prompt, args.approval).await?;
+                    let allowed = crate::file_approval_commands::decide(&args.to, prompt, approval).await?;
                     approval_done = true;
                     if !args.output.json { eprintln!("{}", if allowed { "对端已确认允许；等待传输与接收回执。" } else { "对端已确认拒绝，正在结束传输。" }); }
                 }
@@ -903,6 +938,20 @@ fn setting_value_display(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_session_requires_decision_on_the_receiver_and_preserves_nearby_defaults() {
+        use crate::FileApprovalMode::{Allow, Deny, Device, Prompt};
+        let session = format!("file-{}", "1b".repeat(32));
+        let nearby = "1a3cbef2-a101-47e7-96c1-42160cb7b73e";
+        assert_eq!(file_send_approval(&session, None).unwrap(), Device);
+        assert_eq!(file_send_approval(&session, Some(Device)).unwrap(), Device);
+        assert_eq!(file_send_approval(nearby, None).unwrap(), Prompt);
+        for mode in [Prompt, Allow, Deny] {
+            assert!(file_send_approval(&session, Some(mode)).is_err());
+            assert_eq!(file_send_approval(nearby, Some(mode)).unwrap(), mode);
+        }
+    }
 
     #[test]
     fn empty_and_unreported_app_methods_never_claim_ready() {
