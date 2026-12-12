@@ -277,7 +277,7 @@ extension CrossNetworkWebRTCManager {
                 failureOrigin: .controlReceiveLoop
             )
         case .metadata, .chunk, .complete, .cancel:
-            guard sessionKeys?.sessionId == sessionID else { return }
+            guard authenticatedSessionKeys(for: sessionID) != nil else { return }
             if !acceptsQueuedInboundFileTransferOperations,
                inboundFileTransferOperationWorkers.isEmpty,
                inboundFileTransfers.isEmpty,
@@ -476,10 +476,13 @@ extension CrossNetworkWebRTCManager {
         with keys: SessionKeys,
         packetType: WebRTCAppSecurePacketType = .appControl
     ) throws -> Data {
-        try sealWebRTCSecurePayload(
+        guard let sessionID = currentWebRTCFileTransferOperationOwner()?.sessionID else {
+            throw RemoteDesktopError.disconnected
+        }
+        return try sealWebRTCSecurePayload(
             plaintext,
             with: keys,
-            sessionId: keys.sessionId,
+            sessionId: sessionID,
             packetType: packetType
         )
     }
@@ -504,7 +507,7 @@ extension CrossNetworkWebRTCManager {
         try requireCurrentWebRTCFileTransferOperationOwner(owner)
         let padded = try TrafficPadding.wrapIfEnabled(encrypted, label: "tx/webrtc-file")
         try requireCurrentWebRTCFileTransferOperationOwner(owner)
-        try await sendFramed(padded, over: owner.session)
+        try await owner.session.sendFramedPayloadAsync(padded, isFileChunk: message.op == .chunk)
         try requireCurrentWebRTCFileTransferOperationOwner(owner)
     }
 
@@ -1764,7 +1767,7 @@ extension CrossNetworkWebRTCManager {
                 expectedOwner: st.progressOwner,
                 currentOwner: inboundFileTransfers[st.transferId]?.progressOwner,
                 activeLifecycleToken: inboundFileTransferLifecycleToken,
-                activeSessionID: sessionKeys?.sessionId
+                activeSessionID: currentWebRTCFileTransferOperationOwner()?.sessionID
             )
             guard progressResumeDecision == .resume else {
                 await discardStaleInboundIO(

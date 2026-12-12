@@ -43,6 +43,28 @@ class ReleaseWorkflowTransactionTests(unittest.TestCase):
         cls.evidence = EVIDENCE_WORKFLOW.read_text(encoding="utf-8")
         cls.publish = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
 
+    def test_major_version_interop_is_checked_on_both_sides_of_the_artifact_handoff(self) -> None:
+        gate = "bash Scripts/check_published_major_interop.sh"
+        checkpoint = "python3 Scripts/check_current_apple_transfers.py"
+        for workflow in (self.evidence, self.publish):
+            self.assertLess(workflow.index(checkpoint), workflow.index(gate))
+        self.assertIn("Scripts/test_major_release_interop.py", self.candidate)
+        self.assertIn('"$EVIDENCE_ROOT/approved-interop-products"', self.evidence)
+        self.assertLess(self.evidence.index(gate), self.evidence.index("uses: actions/upload-artifact@"))
+        self.assertLess(self.publish.index(gate), self.publish.index("bash Scripts/publish_macos_update_release.sh"))
+
+    def test_first_beta_is_explicit_and_bound_to_staging_and_evidence_reverification(self) -> None:
+        self.assertIn("default: 0.1.0-beta.1", self.evidence)
+        self.assertIn("QUALIFICATION_RELEASE: ${{ inputs.qualification_release }}", self.evidence)
+        stage = "python3 Scripts/stage_real_device_release_evidence.py "
+        invocations = self.evidence.split(stage)[1:]
+        self.assertEqual(len(invocations), 3)
+        for invocation in invocations:
+            self.assertIn('--qualification-release "$QUALIFICATION_RELEASE"', invocation.splitlines()[1])
+        check = self.evidence.split("bash Scripts/check_published_major_interop.sh", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('--qualification-release "$QUALIFICATION_RELEASE"', check)
+        self.assertNotIn("--qualification-release", self.publish)
+
     def test_candidate_workflow_builds_once_before_any_physical_evidence(self) -> None:
         self.assertIn("release_build_id:", self.candidate)
         self.assertIn("macos-signed-release-candidate:", self.candidate)

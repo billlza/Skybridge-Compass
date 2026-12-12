@@ -71,6 +71,7 @@ public struct CrossnetControlRuntime: Sendable {
     /// value and end when its consumer stops (client disconnect).
     public let statusEvents: (@Sendable () -> AsyncStream<CrossnetControlStatusResult>)?
     public let nearby: (@Sendable (Int) async throws -> OperatorNearbyResult)?
+    public let fileRecipients: (@Sendable () async throws -> OperatorFileRecipientsResult)?
     public let connectNearby: (@Sendable (String) async throws -> OperatorNearbyConnectResult)?
     public let sendFile: (@Sendable (OperatorFileSendRequest) async throws -> AsyncStream<OperatorFileTransferEvent>)?
     public let usbDevices: (@Sendable () async throws -> OperatorUSBDevicesResult)?
@@ -108,6 +109,7 @@ public struct CrossnetControlRuntime: Sendable {
             .unavailableConnectOnlineDevice,
         statusEvents: (@Sendable () -> AsyncStream<CrossnetControlStatusResult>)? = nil,
         nearby: (@Sendable (Int) async throws -> OperatorNearbyResult)? = nil,
+        fileRecipients: (@Sendable () async throws -> OperatorFileRecipientsResult)? = nil,
         connectNearby: (@Sendable (String) async throws -> OperatorNearbyConnectResult)? = nil,
         sendFile: (@Sendable (OperatorFileSendRequest) async throws -> AsyncStream<OperatorFileTransferEvent>)? = nil,
         usbDevices: (@Sendable () async throws -> OperatorUSBDevicesResult)? = nil,
@@ -134,6 +136,7 @@ public struct CrossnetControlRuntime: Sendable {
         self.connectOnlineDevice = connectOnlineDevice
         self.statusEvents = statusEvents
         self.nearby = nearby
+        self.fileRecipients = fileRecipients
         self.connectNearby = connectNearby
         self.sendFile = sendFile
         self.usbDevices = usbDevices
@@ -190,11 +193,45 @@ public struct CrossnetControlRuntime: Sendable {
         }
 }
 
+/// Each socket reader pulls frames from its own source iterator. The adapter adds no queue:
+/// backpressure and any deliberate coalescing belong to the native event source.
+public struct CrossnetControlFrames: AsyncSequence, Sendable {
+    public typealias Element = Data
+
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        fileprivate let pull: () async -> Data?
+        public mutating func next() async -> Data? { await pull() }
+    }
+
+    private let iterator: @Sendable () -> AsyncIterator
+
+    fileprivate init<Value: Sendable>(
+        _ source: AsyncStream<Value>, failureFrame: Data,
+        encode: @escaping @Sendable (Value) throws -> Data
+    ) {
+        iterator = {
+            var input = source.makeAsyncIterator()
+            var failed = false
+            return AsyncIterator {
+                guard !failed, !Task.isCancelled, let value = await input.next() else { return nil }
+                do {
+                    return try encode(value)
+                } catch {
+                    failed = true
+                    return failureFrame
+                }
+            }
+        }
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator { iterator() }
+}
+
 /// The result of routing one input line: a single response, or a live stream
 /// (an initial response frame followed by unsolicited event frames).
 public enum CrossnetControlLineOutcome: Sendable {
     case response(Data)
-    case stream(initial: Data, events: AsyncStream<Data>)
+    case stream(initial: Data, events: CrossnetControlFrames)
 }
 
 public struct CrossnetControlRouter: Sendable {
@@ -246,21 +283,11 @@ public struct CrossnetControlRouter: Sendable {
             )
         }
 
-        let events = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let bridge = Task {
-                for await snapshot in statusEvents() {
-                    if Task.isCancelled { break }
-                    guard
-                        let frame = try? CrossnetControlWire.eventData(
-                            event: "status",
-                            data: snapshot
-                        )
-                    else { continue }
-                    continuation.yield(frame)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in bridge.cancel() }
+        let events = CrossnetControlFrames(
+            statusEvents(),
+            failureFrame: CrossnetControlWire.failureData(id: request.id, failure: .internalError("invalid status event"))
+        ) { snapshot in
+            try CrossnetControlWire.eventData(event: "status", data: snapshot)
         }
         return .stream(initial: initial, events: events)
     }
@@ -275,28 +302,14 @@ public struct CrossnetControlRouter: Sendable {
                 id: request.id,
                 result: OperatorFileTransferEvent(request: send, status: .preparing)
             )
-            let events = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-                let bridge = Task {
-                    for await event in source {
-                        if Task.isCancelled { break }
-                        do {
-                            guard event.operation_id == send.operationID,
-                                  event.device_ref == send.deviceRef else {
-                                throw CrossnetControlFailure.internalError("transfer event binding mismatch")
-                            }
-                            continuation.yield(try CrossnetControlWire.eventData(
-                                event: "file_transfer", data: event.validated()
-                            ))
-                        } catch {
-                            continuation.yield(CrossnetControlWire.failureData(
-                                id: request.id, failure: .internalError("invalid transfer event")
-                            ))
-                            break
-                        }
-                    }
-                    continuation.finish()
+            let events = CrossnetControlFrames(
+                source,
+                failureFrame: CrossnetControlWire.failureData(id: request.id, failure: .internalError("invalid transfer event"))
+            ) { event in
+                guard event.operation_id == send.operationID, event.device_ref == send.deviceRef else {
+                    throw CrossnetControlFailure.internalError("transfer event binding mismatch")
                 }
-                continuation.onTermination = { _ in bridge.cancel() }
+                return try CrossnetControlWire.eventData(event: "file_transfer", data: event.validated())
             }
             return .stream(initial: initial, events: events)
         } catch let failure as CrossnetControlFailure {
@@ -449,13 +462,28 @@ public struct CrossnetControlRouter: Sendable {
                     throw CrossnetControlFailure.sessionRuntimeApplyFailed
                 }
                 return try CrossnetControlWire.successData(id: request.id, result: result)
+            case "crossnet.file.recipients":
+                try Self.requireAuthenticatedOperatorContext(await runtime.hello())
+                guard let fileRecipients = runtime.fileRecipients else { throw CrossnetControlFailure.methodNotEnabled }
+                return try await CrossnetControlWire.successData(id: request.id, result: fileRecipients())
             case "crossnet.nearby":
                 try Self.requireAuthenticatedOperatorContext(await runtime.hello())
                 guard let nearby = runtime.nearby else { throw CrossnetControlFailure.methodNotEnabled }
                 guard let seconds = request.params.int("scan_seconds"), (0...10).contains(seconds) else {
                     throw CrossnetControlFailure.malformedRequest("scan_seconds must be 0...10")
                 }
-                return try CrossnetControlWire.successData(id: request.id, result: await nearby(seconds))
+                let result: OperatorNearbyResult
+                do {
+                    result = try await nearby(seconds)
+                } catch let failure as CrossnetControlFailure {
+                    throw failure
+                } catch {
+                    SkyBridgeLogger.p2p.error(
+                        "Operator nearby discovery failed: \(SkyBridgeDiagnosticRedaction.errorSummary(error), privacy: .public)"
+                    )
+                    throw Self.nearbyConnectionFailure(error, defaultReason: "nearby_discovery_failed")
+                }
+                return try CrossnetControlWire.successData(id: request.id, result: result)
             case "crossnet.connect_nearby":
                 try Self.requireAuthenticatedOperatorContext(await runtime.hello())
                 guard let connect = runtime.connectNearby else { throw CrossnetControlFailure.methodNotEnabled }
@@ -610,7 +638,9 @@ public struct CrossnetControlRouter: Sendable {
 
     /// Runtime errors must not fall into the response-encoding failure boundary.
     /// Publish closed reason codes; peer-supplied descriptions stay out of IPC.
-    private static func nearbyConnectionFailure(_ error: Error) -> CrossnetControlFailure {
+    private static func nearbyConnectionFailure(
+        _ error: Error, defaultReason: String = "nearby_connection_failed"
+    ) -> CrossnetControlFailure {
         #if os(macOS)
         if let usb = error as? USBMultiplexError {
             if usb == .deviceUnavailable { return .usbDeviceUnavailable }
@@ -637,7 +667,7 @@ public struct CrossnetControlRouter: Sendable {
         } else if error is CancellationError {
             reason = "nearby_connection_cancelled"
         } else {
-            reason = "nearby_connection_failed"
+            reason = defaultReason
         }
         return .sessionMutationRejected(reason)
     }

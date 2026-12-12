@@ -47,14 +47,18 @@ public struct TopNavigationBarView: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
-        .background(themeConfiguration.cardBackgroundMaterial, in: Rectangle())
-        .overlay(
-            Rectangle()
-                .frame(height: 1)
-                .foregroundColor(themeConfiguration.borderColor),
-            alignment: .bottom
-        )
-        .weatherGlassSurface(cornerRadius: 0)
+        .background {
+            if #available(macOS 26, *), themeConfiguration.enableGlassEffect {
+                // The system draws each control on the weather. A full-width blur here
+                // would flatten their backdrop before Liquid Glass can sample it.
+                Color.clear
+            } else {
+                Rectangle().fill(themeConfiguration.cardBackgroundMaterial)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(themeConfiguration.borderColor).frame(height: 1)
+                    }
+            }
+        }
         .zIndex(1) // 顶部导航置前，避免被顶部提示覆盖
         .onAppear {
             updateNetworkStatusConsumerRegistration()
@@ -413,11 +417,7 @@ public struct TopNavigationBarView: View {
                 .font(.title3)
                 .foregroundColor(themeConfiguration.accentColor)
                 .padding(8)
-                .background(themeConfiguration.cardBackgroundColor, in: Circle())
-                .overlay(
-                    Circle()
-                        .stroke(themeConfiguration.borderColor, lineWidth: 1)
-                )
+                .dashboardToolbarButtonSurface()
         }
         .menuStyle(.borderlessButton)
         .fixedSize(horizontal: true, vertical: false)
@@ -444,15 +444,12 @@ private struct TopBarGlassPillModifier: ViewModifier {
     let horizontalPadding: CGFloat
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), themeConfiguration.enableGlassEffect {
             content
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, 6)
                 .glassEffect(.regular, in: .capsule)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                )
+                .weatherGlassSurface(cornerRadius: 18)
         } else {
             content
                 .padding(.horizontal, horizontalPadding)
@@ -463,6 +460,27 @@ private struct TopBarGlassPillModifier: ViewModifier {
                         .stroke(themeConfiguration.borderColor, lineWidth: 1)
                 )
         }
+    }
+}
+
+@available(macOS 14.0, *)
+private struct DashboardToolbarButtonSurface: ViewModifier {
+    @EnvironmentObject private var theme: ThemeConfiguration
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *), theme.enableGlassEffect {
+            content.glassEffect(.regular.interactive(), in: .circle)
+                .weatherGlassSurface(cornerRadius: 18)
+        } else {
+            content.background(theme.cardBackgroundMaterial, in: Circle())
+        }
+    }
+}
+
+@available(macOS 14.0, *)
+extension View {
+    func dashboardToolbarButtonSurface() -> some View {
+        modifier(DashboardToolbarButtonSurface())
     }
 }
 

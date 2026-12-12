@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import IOKit
+import OSLog
 import SkyBridgeAppleTransport
 
 struct AndroidUSBSessionCleanupFailure: Error, Sendable { let failures: [any Error] }
@@ -62,6 +63,45 @@ final class AndroidUSBConnectionRuntime: AndroidUSBSessionRuntime {
         return current
     }
 
+    static func waitForReenumeratedAccessory(
+        prepared: AndroidUSBPreparedAttachment,
+        deadline: ContinuousClock.Instant,
+        authority: AndroidUSBAttemptAuthority,
+        readDevices: () async throws -> [USBDeviceInfo]
+    ) async throws -> USBDeviceInfo {
+        let clock = ContinuousClock()
+        var lastInventoryFailure: USBDeviceInventoryError?
+        var inventoryRetries = 0
+        while clock.now < deadline {
+            try authority.requireCurrent()
+            do {
+                let devices = try await readDevices()
+                try authority.requireCurrent()
+                guard clock.now < deadline else { break }
+                if let selected = try Self.reenumeratedDevice(devices, prepared: prepared) {
+                    if inventoryRetries > 0 {
+                        SkyBridgeLogger.connection.info("Android USB inventory recovered after AOA switch (transient failures: \(inventoryRetries, privacy: .public))")
+                    }
+                    return selected
+                }
+                lastInventoryFailure = nil
+            } catch let failure as USBDeviceInventoryError {
+                switch failure {
+                case .unavailable, .enumerationChanged:
+                    try authority.requireCurrent()
+                    lastInventoryFailure = failure
+                    inventoryRetries += 1
+                default:
+                    throw failure
+                }
+            }
+            try await clock.sleep(until: min(clock.now.advanced(by: .milliseconds(200)), deadline))
+        }
+        try authority.requireCurrent()
+        if let lastInventoryFailure { throw lastInventoryFailure }
+        throw AndroidUSBConnectionError.reenumerationTimedOut
+    }
+
     private func prepareEndpoint() async throws -> (device: USBDeviceInfo, nonce: UUID) {
         if Self.isAccessory(source) {
             let devices = try await manager.readNativeAndroidUSBDevices()
@@ -74,18 +114,10 @@ final class AndroidUSBConnectionRuntime: AndroidUSBSessionRuntime {
         let prepared = try await manager.prepareAndroidUSB(source, attemptID: authority.id,
             requireAttemptCurrent: authority.requireCurrent)
         guard prepared.linkProfile == .epochV2 else { throw USBHostAccessoryError.profileMismatch }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while true {
-            try authority.requireCurrent()
-            guard ContinuousClock.now < deadline else { throw AndroidUSBConnectionError.reenumerationTimedOut }
-            let devices = try await manager.readNativeAndroidUSBDevices()
-            try authority.requireCurrent()
-            guard ContinuousClock.now < deadline else { throw AndroidUSBConnectionError.reenumerationTimedOut }
-            if let selected = try Self.reenumeratedDevice(devices, prepared: prepared) {
-                return (selected, prepared.attachmentNonce)
-            }
-            try await Task.sleep(for: .milliseconds(200))
-        }
+        let device = try await Self.waitForReenumeratedAccessory(
+            prepared: prepared, deadline: .now.advanced(by: .seconds(10)), authority: authority,
+            readDevices: manager.readNativeAndroidUSBDevices)
+        return (device, prepared.attachmentNonce)
     }
 
     func run(progress: @escaping @MainActor (AndroidUSBConnectionPhase) -> Void) async throws {

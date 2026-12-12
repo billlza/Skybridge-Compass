@@ -286,6 +286,61 @@ final class CurrentPathTrustedDeviceStoreTests: XCTestCase {
         )
     }
 
+    func testPIBApprovalAuthorizesOnlyTheSignedAndroidDeviceIDAfterDurableIndexing() throws {
+        let store = TrustedDeviceStore.shared
+        let wireID = "8b497709-3333-4111-8222-111122223333"
+        let key = protocolIdentityKey(.mlDSA65, seed: 0x84)
+        let fingerprint = protocolIdentityFingerprint(algorithm: .mlDSA65, key: key)
+        XCTAssertTrue(try store.recordApprovedProtocolIdentityBinding(
+            peerId: "bonjour:paired-phone@local.", deviceId: wireID,
+            aliases: ["bonjour:paired-phone@local."], displayName: "paired phone",
+            protocolSigningAlgorithm: ProtocolSigningAlgorithm.mlDSA65.rawValue,
+            protocolPublicKeyFingerprint: fingerprint, protocolPublicKeyBytes: key
+        ))
+        let receipt = try XCTUnwrap(store.exactActivePIBOperatorApproval(
+            forDeclaredDeviceId: wireID, algorithm: .mlDSA65))
+        XCTAssertEqual(receipt.declaredDeviceId, wireID)
+        XCTAssertEqual(receipt.protocolPublicKey, key)
+        XCTAssertEqual(receipt.protocolPublicKeyFingerprint, fingerprint)
+        try store.upsertCurrentPathAuthority(deviceId: "id:" + wireID, name: "paired phone",
+            protocolSigningAlgorithm: ProtocolSigningAlgorithm.mlDSA65.rawValue,
+            protocolPublicKeyFingerprint: fingerprint, protocolPublicKeyBytes: key)
+        XCTAssertEqual(store.exactActivePIBOperatorApproval(
+            forDeclaredDeviceId: wireID, algorithm: .mlDSA65)?.protocolPublicKey, key)
+        XCTAssertNil(store.exactActivePIBOperatorApproval(forDeclaredDeviceId: "id:" + wireID, algorithm: .mlDSA65))
+        XCTAssertNil(store.exactActivePIBOperatorApproval(forDeclaredDeviceId: "bonjour:paired-phone@local.", algorithm: .mlDSA65))
+        XCTAssertNil(store.exactActivePIBOperatorApproval(forDeclaredDeviceId: wireID, algorithm: .ed25519))
+    }
+
+    func testLegacyPIBReceiptKeepsItsExactIndexedSpellingAndHonorsRevocation() throws {
+        let store = TrustedDeviceStore.shared
+        let wireID = "78902666-3333-4444-8555-111122223333"
+        let indexedID = "id:" + wireID
+        let publicKey = protocolIdentityKey(.mlDSA65, seed: 0xA4)
+        let fingerprint = protocolIdentityFingerprint(algorithm: .mlDSA65, key: publicKey)
+        let legacyBinding = TrustedDeviceStore.TrustedDevice.ProtocolIdentityKeyBinding(
+            algorithm: ProtocolSigningAlgorithm.mlDSA65.rawValue,
+            fingerprint: fingerprint,
+            publicKeyBytes: publicKey,
+            source: "pib-1-operator-approval"
+        )
+        let encodedBinding = try JSONEncoder().encode(legacyBinding)
+        let legacyFields = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedBinding) as? [String: Any])
+        XCTAssertNil(legacyFields["pibApprovedDeclaredDeviceId"])
+        var record = TrustedDeviceStore.TrustedDevice(
+            id: indexedID, name: "Previously paired phone", platform: .unknown, ipAddress: nil,
+            protocolIdentityKeyBindings: [try JSONDecoder().decode(type(of: legacyBinding), from: encodedBinding)],
+            currentDeviceId: indexedID, knownDeviceIds: [wireID]
+        )
+        try store.replaceTrustedDevicesForTesting([record])
+        XCTAssertEqual(store.exactActivePIBOperatorApproval(
+            forDeclaredDeviceId: indexedID, algorithm: .mlDSA65)?.protocolPublicKey, publicKey)
+        XCTAssertNil(store.exactActivePIBOperatorApproval(forDeclaredDeviceId: wireID, algorithm: .mlDSA65))
+        record.currentPathLifecycleState = .revoked
+        try store.replaceTrustedDevicesForTesting([record])
+        XCTAssertNil(store.exactActivePIBOperatorApproval(forDeclaredDeviceId: indexedID, algorithm: .mlDSA65))
+    }
+
     func testWebRTCAuthorityBindingUsesAuthenticatedPinAndExpectedStableIdentity() throws {
         let expectedFingerprint = String(repeating: "a", count: 64)
         let authenticatedPublicKey = protocolIdentityKey(.mlDSA65, seed: 0xB1)
@@ -311,6 +366,8 @@ final class CurrentPathTrustedDeviceStoreTests: XCTestCase {
             authenticatedRemoteAuthority: authenticated
         )
 
+        // Exact wire identity authorizes pairing. The id:-prefixed ID indexes durable trust.
+        XCTAssertEqual(binding.declaredDeviceId, expected.deviceId)
         XCTAssertEqual(binding.stableDeviceId, canonical(expected.deviceId))
         XCTAssertEqual(binding.deviceName, "Verified Mac")
         XCTAssertEqual(binding.protocolSigningAlgorithm, ProtocolSigningAlgorithm.mlDSA65.rawValue)
@@ -364,6 +421,22 @@ final class CurrentPathTrustedDeviceStoreTests: XCTestCase {
         XCTAssertFalse(
             CrossNetworkWebRTCManager.shouldAllowAuthenticatedConnectionCodeRebind(for: .revokedIdentity)
         )
+    }
+
+    func testRememberedControlServiceDoesNotRedialTheCachedLoopbackRelay() throws {
+        let selected = DiscoveredDevice(id: "id:original-mac", name: "Mac", modelName: "Mac",
+            platform: .macOS, osVersion: "26")
+        let context = TrustedDeviceStore.TrustedDevice.ConnectableContext(
+            bonjourRoute: BonjourRouteTuple(name: "Mac", type: "_skybridge._tcp", domain: "local."),
+            services: ["_skybridge._tcp"], portMap: ["_skybridge._tcp": 9527], lastResolvedIPAddress: "127.0.0.1")
+        let persisted = TrustedDeviceStore.TrustedDevice(id: selected.id, name: "Mac", platform: .macOS,
+            ipAddress: nil, currentDeviceId: selected.id, knownDeviceIds: [selected.id], connectableContext: context)
+        let store = TrustedDeviceStore(testingLoad: { [persisted] }, testingSave: { _ in XCTFail("Resolving a route must not write trust") })
+        let resolved = try XCTUnwrap(store.resolvedConnectableDevice(for: selected))
+        XCTAssertEqual(resolved.id, selected.id)
+        XCTAssertEqual(resolved.bonjourServiceName, "Mac")
+        XCTAssertEqual(resolved.bonjourServiceType, "_skybridge._tcp")
+        XCTAssertNil(resolved.ipAddress)
     }
 
     func testCurrentPathTrustLookupUsesFingerprintAuthority() throws {

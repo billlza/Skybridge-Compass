@@ -150,9 +150,9 @@ final class AppleDesignAPISourceContractTests: XCTestCase {
     func testNativeGlassDesignAPIsStayBehindCompatibilityWrappers() throws {
         let allowedNativeGlassWrappers: Set<String> = [
             "Sources/SkyBridgeCompassApp/Dashboard/TopBar/TopNavigationBarView.swift",
-            "Sources/SkyBridgeCompassApp/RemoteDesktopView.swift",
             "Sources/SkyBridgeCompassApp/ThemeConfiguration.swift",
             "Sources/SkyBridgeUI/Views/SkyBridgeLiquidGlass.swift",
+            "Sources/SkyBridgeCore/Views/SkyBridgeContentGlass.swift",
             "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Utilities/LiquidGlass.swift"
         ]
         let nativeGlassTokens = [
@@ -184,6 +184,12 @@ final class AppleDesignAPISourceContractTests: XCTestCase {
         XCTAssertTrue(macWrapper.contains("fallbackMaterial"))
         XCTAssertTrue(macWrapper.contains("fallbackColor"))
 
+        let contentGlass = try readSource("Sources/SkyBridgeCore/Views/SkyBridgeContentGlass.swift")
+        XCTAssertTrue(macWrapper.contains("SkyBridgePanelGlass(cornerRadius:"))
+        XCTAssertTrue(contentGlass.contains("if #available(macOS 26.0, *)"))
+        XCTAssertTrue(contentGlass.contains("reduceTransparency || contrast == .increased ? .regular : .clear"))
+        XCTAssertTrue(contentGlass.contains("shape.fill(.ultraThinMaterial)"))
+
         let iOSWrapper = try readSource("SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Utilities/LiquidGlass.swift")
         XCTAssertTrue(iOSWrapper.contains("@available(iOS 17.0, macOS 14.0, *)"))
         XCTAssertTrue(iOSWrapper.contains("if #available(iOS 26.0, macOS 26.0, *)"))
@@ -201,8 +207,14 @@ final class AppleDesignAPISourceContractTests: XCTestCase {
         XCTAssertTrue(sidebar.contains("preferredResourceName: \"SidebarBrandIcon\""))
         XCTAssertTrue(sidebar.contains(".frame(width: 44, height: 44)"))
         XCTAssertTrue(sidebar.contains(".frame(width: isExpanded ? 280 : 80)"))
-        XCTAssertTrue(sidebar.contains("RoundedRectangle(cornerRadius: 0)"))
-        XCTAssertTrue(sidebar.contains(".frame(width: 1)"))
+        let sidebarBody = try XCTUnwrap(sidebar.range(of: "var body: some View {"))
+        let expansionAnimation = try XCTUnwrap(sidebar.range(of: ".animation(.spring(response: 0.6", range: sidebarBody.upperBound..<sidebar.endIndex))
+        let panel = sidebar[sidebarBody.upperBound..<expansionAnimation.lowerBound]
+        XCTAssertTrue(panel.contains("LiquidGlassUserArea("))
+        XCTAssertFalse(panel.contains(".background(") && panel.contains(".ultraThinMaterial"),
+                       "The system sidebar owns the glass. A second full-height material leaves square corners behind it.")
+        XCTAssertFalse(panel.contains("RoundedRectangle(") || panel.contains("Rectangle()"),
+                       "The sidebar content must not draw its own plate or full-height trailing edge.")
         XCTAssertTrue(sidebar.contains(".symbolRenderingMode(.hierarchical)"))
         XCTAssertTrue(sidebar.contains(".frame(maxWidth: .infinity, minHeight: 44, alignment: isExpanded ? .leading : .center)"))
         XCTAssertFalse(

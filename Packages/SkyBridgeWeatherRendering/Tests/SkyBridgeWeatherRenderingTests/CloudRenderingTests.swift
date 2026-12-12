@@ -174,9 +174,80 @@ struct CloudRenderingTests {
         #expect(p95 < 1.0 / 60.0, "The rain pass must fit within the configured 60 Hz frame interval")
     }
 
+    @Test func fogBackdropPreservesAlphaAndRespondsToPointerAndTime() throws {
+        let renderer = try AtmosphereRenderer(kind: .fogBackdrop)
+        let width = 160, height = 120
+        let first = try render(renderer, width: width, height: height, time: 0)
+        let later = try render(renderer, width: width, height: height, time: 5)
+        let clearing = FogBackdropAppearance(position: SIMD2(0.5, 0.5), active: true, radius: 0.25, strength: 2)
+        let cleared = try render(renderer, width: width, height: height, time: 0, fog: clearing)
+        let centerAlpha = ((height / 2) * width + width / 2) * 4 + 3
+        #expect(first[centerAlpha] > 30 && first[centerAlpha] < 255)
+        #expect(cleared[centerAlpha] < first[centerAlpha] / 3)
+        #expect(cleared[3] == first[3])
+        #expect(difference(luma(first), luma(later)) > 2)
+    }
+
+    @Test func fogDispersalIsRoundAndZeroStrengthLeavesTheBackdropIntact() throws {
+        let renderer = try AtmosphereRenderer(kind: .fogBackdrop)
+        let width = 320, height = 160
+        let base = try render(renderer, width: width, height: height, time: 0)
+        var clearing = FogBackdropAppearance(position: SIMD2(0.5, 0.5), active: true, radius: 0.2, strength: 0)
+        #expect(try render(renderer, width: width, height: height, time: 0, fog: clearing) == base)
+        clearing.strength = 1
+        let frame = try render(renderer, width: width, height: height, time: 0, fog: clearing)
+        // The radius is 64 physical pixels in both directions on this wide viewport.
+        for (dx, dy) in [(32, 0), (0, 32), (-32, 0), (0, -32), (23, 23)] {
+            let alpha = ((height / 2 + dy) * width + width / 2 + dx) * 4 + 3
+            let remaining = Double(frame[alpha]) / Double(base[alpha])
+            #expect((0.45...0.55).contains(remaining))
+        }
+    }
+
+    @Test func lightningOnlyBrightensStormFramesWhenFlashesAreAllowed() throws {
+        let renderer = try AtmosphereRenderer(kind: .rain)
+        let storm = RainAppearance(storm: true, allowsLightning: true)
+        let quiet = RainAppearance(storm: true, allowsLightning: false)
+        let peak: Float = 13 * 0.72
+        let lit = try render(renderer, width: 160, height: 120, time: peak, rain: storm)
+        let dark = try render(renderer, width: 160, height: 120, time: peak, rain: quiet)
+        #expect(average(luma(lit)) > average(luma(dark)) + 12)
+        let between = try render(renderer, width: 160, height: 120, time: 4, rain: storm)
+        let without = try render(renderer, width: 160, height: 120, time: 4, rain: quiet)
+        #expect(between == without)
+        let plain = try render(renderer, width: 160, height: 120, time: peak, rain: RainAppearance())
+        let plainWithFlashEnabled = try render(renderer, width: 160, height: 120, time: peak,
+                                               rain: RainAppearance(allowsLightning: true))
+        #expect(plain == plainWithFlashEnabled)
+    }
+
+    @Test func equalPointViewportsPreserveRainDensityAtTwoAndThreeTimesScale() throws {
+        let renderer = try AtmosphereRenderer(kind: .rain)
+        let scene = AtmosphereRenderPolicy.rainSceneSize(in: CGSize(width: 160, height: 120), quality: 1)
+        #expect(scene == CGSize(width: 320, height: 240))
+        let twice = try render(renderer, width: 320, height: 240, sceneSize: scene)
+        let thrice = try render(renderer, width: 480, height: 360, sceneSize: scene)
+        let first = luma(twice), second = luma(thrice)
+        #expect(abs(average(first) - average(second)) < 0.5)
+        #expect(try #require(first.max()) - #require(first.min()) > 30)
+    }
+
+    @Test func airQualityUsesTheSameScaleForReportedAndMissingMeasurements() {
+        #expect(DashboardAirQuality.index(pm25: 0) == 0)
+        #expect(DashboardAirQuality.index(pm25: 115) == 150)
+        #expect(DashboardAirQuality.index(pm25: Double.greatestFiniteMagnitude) == 500)
+        #expect(DashboardAirQuality.index(pm25: -1) == nil)
+        #expect(DashboardAirQuality.index(pm25: .nan) == nil)
+        #expect(DashboardAirQuality.visibilityEstimate(kilometers: nil) == nil)
+        #expect(DashboardAirQuality.visibilityEstimate(kilometers: 4) == 150)
+        #expect(DashboardWeatherCondition.hazeIntensity(aqi: 150) == 0.65)
+        #expect(DashboardWeatherCondition.hazeIntensity(aqi: nil) == 0.6)
+    }
+
     private func render(_ renderer: AtmosphereRenderer, width: Int, height: Int, time: Float = 12,
                         quality: Float = 1, intensity: Float = 0.68, rain: RainAppearance = RainAppearance(),
                         foregroundSize: CGSize? = nil, glassOnly: Bool = false,
+                        fog: FogBackdropAppearance = .init(), sceneSize: CGSize? = nil,
                         timing: (Double) -> Void = { _ in }) throws -> [UInt8] {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
         descriptor.usage = .renderTarget
@@ -186,15 +257,16 @@ struct CloudRenderingTests {
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, glassOnly ? 0 : 1)
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, glassOnly || renderer.kind == .fogBackdrop ? 0 : 1)
         let command = try #require(renderer.queue.makeCommandBuffer())
-        let uniforms = AtmosphereUniforms(resolution: SIMD2(Float(width), Float(height)), time: time,
+        let scene = sceneSize ?? CGSize(width: width, height: height)
+        let uniforms = AtmosphereUniforms(resolution: SIMD2(Float(scene.width), Float(scene.height)), time: time,
                                           quality: quality, intensity: intensity, wind: 0.25)
         if glassOnly {
             try renderer.encodeGlass(commandBuffer: command, pass: pass, uniforms: uniforms, rain: rain)
         } else {
             try renderer.encode(commandBuffer: command, pass: pass, uniforms: uniforms, rain: rain,
-                                compositeGlass: foregroundSize == nil)
+                                compositeGlass: foregroundSize == nil, fog: fog)
         }
         if let foregroundSize {
             let foregroundDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,

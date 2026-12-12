@@ -104,8 +104,8 @@ def compare_release(checkout, archive, lock):
             else:
                 raise ValueError('unreviewed release-only file: ' + relative)
     missing = sorted(tracked - seen)
-    if compared != 10115 or any(Path(name).name not in {'.gitignore', '.gitattributes'} for name in missing):
-        raise ValueError('release/Git inventory differs from the qualified 8.1.3 source')
+    if compared != 10398 or any(Path(name).name not in {'.gitignore', '.gitattributes'} for name in missing):
+        raise ValueError('release/Git inventory differs from the qualified 9.0.2 source')
     return {'comparedFiles': compared, 'gitOnly': missing, 'archiveOnlyGenerated': generated}
 
 
@@ -259,7 +259,7 @@ def main():
     for original in contract_paths + [SOURCE / source_lock['patch']['path'], SOURCE / source_lock['buildPatch']['path']]:
         destination = distribution / original.relative_to(ROOT)
         destination.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(original, destination)
-    (licenses / 'NOTICE.txt').write_text('SkyBridge ALAC decoder uses FFmpeg 8.1.3 with the source-locked strict-error and build patches.\n'
+    (licenses / 'NOTICE.txt').write_text('SkyBridge ALAC decoder uses FFmpeg 9.0.2 with the source-locked strict-error and build patches.\n'
         'Only ALAC decoding is enabled; GPL, nonfree and version-3 configurations are disabled.\n'
         'See COPYING.LGPLv2.1 and LICENSE.md. The exact upstream archive, patches, bridge sources and\n'
         'slice build scripts accompany this SDK under Sources/Vendor/NativeSources/alac.\n'

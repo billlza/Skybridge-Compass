@@ -5,7 +5,13 @@ import SkyBridgeCore
 @MainActor
 public final class CloudDeviceListViewModel: ObservableObject {
     @Published public var devices: [iCloudDevice] = []
-    @Published public var isLoading: Bool = false
+    public enum DirectoryStatus: Equatable {
+        case idle, loading, ready
+        case unavailable(String)
+    }
+
+    @Published public private(set) var directoryStatus: DirectoryStatus = .idle
+    public var isLoading: Bool { directoryStatus == .loading }
     @Published public var errorMessage: String?
 
     private let service: any CloudDeviceService
@@ -24,15 +30,14 @@ public final class CloudDeviceListViewModel: ObservableObject {
     }
 
     private func loadAsync() async {
-        isLoading = true
-        defer { isLoading = false }
-
+        guard !isLoading else { return }
+        directoryStatus = .loading
         do {
-            let list = try await service.fetchDevices()
-            self.devices = list
-            self.errorMessage = nil
+            devices = try await service.fetchDevices()
+            directoryStatus = .ready
         } catch {
-            self.errorMessage = error.localizedDescription
+            devices.removeAll()
+            directoryStatus = .unavailable(error.localizedDescription)
         }
     }
     
@@ -68,7 +73,18 @@ public final class CloudDeviceListViewModel: ObservableObject {
     }
     
     public var accountStatusDescription: String {
-        devices.isEmpty ? "未连接" : "已连接 iCloud"
+        let key = switch directoryStatus {
+        case .idle: "discovery.icloud.status.idle"
+        case .loading: "discovery.icloud.status.syncing"
+        case .ready: "discovery.icloud.status.synced"
+        case .unavailable: "discovery.icloud.status.unavailable"
+        }
+        return LocalizationManager.shared.localizedString(key)
+    }
+
+    public var directoryError: String? {
+        guard case let .unavailable(message) = directoryStatus else { return nil }
+        return message
     }
     
     public func refreshDevices() async {

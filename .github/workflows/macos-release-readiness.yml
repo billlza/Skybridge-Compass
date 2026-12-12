@@ -177,6 +177,11 @@ jobs:
       - name: Self-Test Real-Device Evidence Workflow Contract
         run: python3 -W error Scripts/test_real_device_release_workflow_contract.py
 
+      - name: Self-Test Major Release Interoperability Matrix
+        run: |
+          python3 -W error Scripts/test_major_release_interop.py
+          python3 -W error Scripts/test_apple_upgrade_interop.py
+
       - name: Self-Test Real-Device Public Artifact Redaction
         run: bash Scripts/test_real_device_smoke_redaction.sh
 
@@ -284,7 +289,12 @@ jobs:
         run: swift test --package-path Packages/SkyBridgeCameraKit -Xswiftc -warnings-as-errors
 
       - name: Build macOS Release Product
-        run: swift build -c release --product SkyBridgeCompassApp -Xswiftc -warnings-as-errors
+        run: |
+          source Scripts/package_build_policy.sh
+          skybridge_configure_swiftpm_macos_linker "$PWD"
+          swift build -c release --product SkyBridgeCompassApp -Xswiftc -warnings-as-errors "${SKYBRIDGE_SWIFTPM_MACOS_LINK_FLAGS[@]}"
+          product_dir="$(swift build -c release --show-bin-path)"
+          python3 Scripts/verify_macos_linked_sdk.py "$product_dir/SkyBridgeCompassApp" "$(xcrun --sdk macosx --show-sdk-version)"
 
   os27-source-contracts:
     runs-on: macos-26
@@ -304,7 +314,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: billlza/q-periapt
-          ref: fabe003ddc3507b88af7a67a7138344e4b9634fd
+          ref: 7c154548d03354a03e91f086b000197026884c0f
           path: External/pqt_hybrid_suite
           persist-credentials: false
 
@@ -334,7 +344,7 @@ jobs:
           import pathlib
 
           record = json.loads(
-              pathlib.Path("VendorProvenance/QPeriapt/abi2-v0.1.5.json").read_text(encoding="utf-8")
+              pathlib.Path("VendorProvenance/QPeriapt/abi2-v0.2.0.json").read_text(encoding="utf-8")
           )
           print(record["upstream_artifact"]["rust_toolchain"])
           PY

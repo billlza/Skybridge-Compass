@@ -1,3 +1,4 @@
+import CryptoKit
 import CFNetwork
 import os
 import struct SkyBridgeProtocolCore.AudioAccountIdentity
@@ -10,6 +11,44 @@ import XCTest
 
 @available(iOS 17.0, *)
 final class WebRTCRemoteMediaAdmissionStateTests: XCTestCase {
+    func testFileChunkQueuesWholeRecordAfterAdmissionWithoutWaitingInsidePartialFrame() async throws {
+        struct Full: Error {}
+        let record = Data((0..<87_641).map { UInt8(truncatingIfNeeded: $0) })
+        var fragments = [Data]()
+        var capacityChecks = 0
+        try await WebRTCSession.enqueueFramedRecord(
+            record, fragmentBytes: 8192, isFileChunk: true,
+            waitForCapacity: {
+                capacityChecks += 1
+                if fragments.count >= 4 { throw Full() }
+            },
+            sendFragment: { fragments.append($0) },
+            onFailure: { _, _, _ in XCTFail("Admitted file record was abandoned") }
+        )
+        XCTAssertEqual(capacityChecks, 1)
+        XCTAssertEqual(fragments.map(\.count).max(), 8192)
+        XCTAssertEqual(fragments.reduce(into: Data()) { $0.append($1) }, record)
+    }
+
+    func testFileFrameReportsExactOwnershipOnStallWriteFailureAndOverBudgetRecord() async throws {
+        struct Full: Error {}
+        for (bytes, firstCheckFails, expectedQueued) in [(87_641, true, 0), (87_641, false, 32_768), (131_073, false, 8192)] {
+            var submitted = 0
+            var failedAt: Int?
+            do {
+                try await WebRTCSession.enqueueFramedRecord(
+                    Data(repeating: 1, count: bytes), fragmentBytes: 8192, isFileChunk: true,
+                    waitForCapacity: { if firstCheckFails || submitted > 0 { throw Full() } },
+                    sendFragment: { if submitted == 32_768 { throw Full() }; submitted += $0.count },
+                    onFailure: { queued, total, _ in failedAt = queued; XCTAssertEqual(total, bytes) }
+                )
+                XCTFail("Expected the original queue or write error")
+            } catch is Full {}
+            XCTAssertEqual(failedAt, expectedQueued)
+            XCTAssertEqual(submitted, expectedQueued)
+        }
+    }
+
     func testTracksAreDisabledUntilExactStreamAdmissionAndRevocationDisablesThemAgain() {
         var state = WebRTCRemoteMediaAdmissionState()
         XCTAssertFalse(state.videoEnabled)
@@ -82,6 +121,23 @@ final class WebRTCRemoteMediaAdmissionStateTests: XCTestCase {
 
 @available(iOS 17.0, *)
 final class WebRTCSignalingFaultInjectionTests: XCTestCase {
+    @MainActor
+    func testAuthenticatedKeysBelongToTheRoomIncarnationWithAnIndependentWireID() {
+        let room = "signaling-room"
+        let session = makeFileTransferOwnerSession(sessionID: room)
+        let keys = SessionKeys(sendKey: Data(repeating: 1, count: 32), receiveKey: Data(repeating: 2, count: 32),
+                               negotiatedSuite: .qperiaptABI2PolicyBound, role: .responder,
+                               transcriptHash: Data(repeating: 3, count: 32))
+        typealias Owner = CrossNetworkWebRTCManager.SessionIncarnation
+        let owner = Owner(sessionId: room, sessionObjectIdentifier: ObjectIdentifier(session), lifecycleEpoch: 7)
+        let replacement = Owner(sessionId: room, sessionObjectIdentifier: ObjectIdentifier(session), lifecycleEpoch: 8)
+        XCTAssertNotEqual(room, keys.sessionId)
+        XCTAssertEqual(owner.authenticatedKeys(keys, installedFor: owner, roomID: room)?.sessionId, keys.sessionId)
+        XCTAssertNil(owner.authenticatedKeys(keys, installedFor: owner, roomID: keys.sessionId))
+        XCTAssertNil(replacement.authenticatedKeys(keys, installedFor: owner, roomID: room))
+        XCTAssertNil(owner.authenticatedKeys(keys, installedFor: nil, roomID: room))
+    }
+
     @MainActor
     func testFileTransferOwnerRejectsSameSessionIDReplacement() {
         let sessionID = "ios-file-owner-replacement"
@@ -3879,5 +3935,78 @@ private final class CancellationFlag: @unchecked Sendable {
         lock.lock()
         cancelled = true
         lock.unlock()
+    }
+}
+
+@available(iOS 17.0, *)
+final class WebRTCJoinReceiptTests: XCTestCase {
+    func testOptionalJoinReceiptFieldsPreserveOldWireBytesAndDecodeIdentically() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let old = WebRTCSignalingEnvelope.Payload(sdp: "previous")
+        XCTAssertEqual(try encoder.encode(old), Data(#"{"sdp":"previous"}"#.utf8))
+        let wire = Data(#"{"joinReceiptNonce":"AQID","joinReceiptSignature":"BAUG","joinReceiptVersion":1}"#.utf8)
+        let decoded = try JSONDecoder().decode(WebRTCSignalingEnvelope.Payload.self, from: wire)
+        XCTAssertEqual(decoded.joinReceiptVersion, 1)
+        XCTAssertEqual(decoded.joinReceiptNonce, Data([1,2,3]))
+        XCTAssertEqual(decoded.joinReceiptSignature, Data([4,5,6]))
+        XCTAssertEqual(try encoder.encode(decoded), wire)
+    }
+
+    func testTransportReadyAndCachedKeysCannotOpenTheLinuxReceiptGate() throws {
+        typealias Admission = WebRTCJoinReceipt.Admission
+        let state = try Admission.initial(offerer: true, algorithm: .mlDSA65, platform: "Ubuntu", version: 1)
+        XCTAssertEqual(state, .awaiting)
+        XCTAssertFalse(state.readyToInitiate)
+        XCTAssertTrue(Admission.verified.readyToInitiate)
+        XCTAssertThrowsError(try Admission.initial(offerer: true, algorithm: .mlDSA65, platform: "Ubuntu", version: nil))
+        XCTAssertThrowsError(try Admission.initial(offerer: true, algorithm: .mlDSA65, platform: "Ubuntu", version: 2))
+        XCTAssertEqual(try Admission.initial(offerer: false, algorithm: .mlDSA65, platform: "Ubuntu", version: 1), .notRequired)
+        XCTAssertEqual(try Admission.initial(offerer: true, algorithm: .mlDSA65, platform: "macOS", version: nil), .notRequired)
+    }
+
+    #if HAS_APPLE_PQC_SDK
+    @available(iOS 26.0, *)
+    func testSignedReceiptRejectsChangedInventoryAndAnotherAuthority() async throws {
+        let signer = try MLDSA65.PrivateKey()
+        let unrelated = try MLDSA65.PrivateKey()
+        let sender = "123e4567-e89b-12d3-a456-426614174000"
+        let receiver = "123e4567-e89b-12d3-a456-426614174001"
+        var join = WebRTCSignalingEnvelope.Payload(protocolSigningAlgorithm: .mlDSA65,
+            protocolPublicKeyFingerprint: String(repeating: "ab", count: 32),
+            kemPublicKeys: [.init(suiteWireId: 0x12, publicKey: Data(repeating: 0x97, count: 1216))])
+        join.joinReceiptNonce = Data(0..<32)
+        let message = try WebRTCJoinReceipt.transcript(sessionID: "room", sender: sender, receiver: receiver, join: join)
+        let signature = try signer.signature(for: message)
+        try await WebRTCJoinReceipt.verify(signature, sessionID: "room", sender: sender, receiver: receiver,
+                                           join: join, validatingPublicKey: signer.publicKey.rawRepresentation)
+        for altered in [false, true] {
+            if altered { join.kemPublicKeys = [.init(suiteWireId: 0x12, publicKey: Data(repeating: 0x96, count: 1216))] }
+            do {
+                try await WebRTCJoinReceipt.verify(signature, sessionID: "room", sender: sender, receiver: receiver,
+                    join: join, validatingPublicKey: (altered ? signer : unrelated).publicKey.rawRepresentation)
+                XCTFail("A receipt from another authority or another KEM inventory was accepted")
+            } catch CurrentPathJoinBootstrapError.invalidReceipt {
+                continue
+            }
+        }
+    }
+    #endif
+
+    func testLinuxReceiptCommitsToThisRoomReceiverNonceAndKEM() throws {
+        let a = "123e4567-e89b-12d3-a456-426614174000"
+        let b = "123e4567-e89b-12d3-a456-426614174001"
+        var join = WebRTCSignalingEnvelope.Payload(protocolSigningAlgorithm: .mlDSA65,
+            protocolPublicKeyFingerprint: String(repeating: "ab", count: 32),
+            kemPublicKeys: [.init(suiteWireId: 0x12, publicKey: Data(repeating: 0x97, count: 1216))])
+        join.joinReceiptNonce = Data(0..<32)
+        let bytes = try WebRTCJoinReceipt.transcript(sessionID: "room-vector", sender: a, receiver: b, join: join)
+        XCTAssertEqual(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(), "53915a7c1df929556aa44f9ed264dd5270e7efe2d9e1717b5011f3b32bcb2b28")
+        XCTAssertNotEqual(try WebRTCJoinReceipt.transcript(sessionID: "room-other", sender: a, receiver: b, join: join), bytes)
+        XCTAssertNotEqual(try WebRTCJoinReceipt.transcript(sessionID: "room-vector", sender: b, receiver: a, join: join), bytes)
+        join.joinReceiptNonce = Data(repeating: 0, count: 32)
+        XCTAssertNotEqual(try WebRTCJoinReceipt.transcript(sessionID: "room-vector", sender: a, receiver: b, join: join), bytes)
+        join.kemPublicKeys = (join.kemPublicKeys ?? []) + (join.kemPublicKeys ?? [])
+        XCTAssertThrowsError(try WebRTCJoinReceipt.transcript(sessionID: "room-vector", sender: a, receiver: b, join: join))
     }
 }

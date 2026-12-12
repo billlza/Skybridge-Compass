@@ -239,7 +239,17 @@ extension CrossNetworkConnectionManager {
         policy: HandshakePolicy,
         protocolIdentity: InboundProtocolIdentitySelection
     ) -> WebRTCInboundResponderSelection? {
-        selectWebRTCInboundResponder(
+        if policy.requirePQC {
+            guard protocolIdentity.algorithm == .mlDSA65 || protocolIdentity.algorithm == .mlDSA87,
+                  let inventory = try? CryptoProviderFactory.captureWebRTCInventory(identityAlgorithm: protocolIdentity.algorithm),
+                  let plan = try? inventory.selecting(peerSupportedSuites.map(\.wireId)) else { return nil }
+            return WebRTCInboundResponderSelection(
+                selectionPolicy: .requirePQC, cryptoProvider: plan.provider,
+                sigAAlgorithm: protocolIdentity.algorithm, offeredSuites: [CryptoSuite(wireId: plan.suiteWireId)],
+                fellBackToClassic: false
+            )
+        }
+        return selectWebRTCInboundResponder(
             peerSupportedSuites: peerSupportedSuites,
             policy: policy,
             protocolIdentity: protocolIdentity,

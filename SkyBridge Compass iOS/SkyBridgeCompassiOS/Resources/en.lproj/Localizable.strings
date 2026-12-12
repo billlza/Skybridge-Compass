@@ -199,6 +199,9 @@
 "❌ 扫描失败: \\(error.localizedDescription)" = "❌ Scan failed: \\(error.localizedDescription)";
 "⏹️ 停止扫描" = "⏹️ Stop scanning";
 "已连接" = "Connected";
+"已加密" = "Encrypted";
+"待确认" = "Pending confirmation";
+"会话详情" = "Session details";
 "已断开" = "Disconnected";
 "连接中" = "Connecting";
 "受限" = "Limited";
@@ -394,7 +397,7 @@
 "pairing.verification.help" = "Compare the six-digit pairing code on both devices. Allow pairing only when the codes match exactly.";
 
 "pairing.candidate.waiting" = "Waiting for confirmation on the other device";
-"pairing.candidate.info" = "This code is for comparison only. No trust has been granted. After you allow pairing on the other device, this device will ask you to approve the request.";
+"pairing.candidate.info" = "Compare and confirm this number on the other device first. If this device then asks, confirm the same number here.";
 
 "fileTransfer.error.approvalDenied" = "The receiving device did not approve this file transfer.";
 "fileTransfer.error.receiverUnavailable" = "The receiving device cannot handle the file request right now. Check its connection and file reception status.";
@@ -535,3 +538,15 @@
 "audio.pcm.system.approval" = "Allow this PCM system playback only. Transport adds no lossy encoding; output permits system mixing. This does not promise sample identity from the original music file to the speakers.";
 "audio.pcm.system.playing" = "Receiving unchanged PCM for system playback. System mixing, volume and device processing may still alter final samples. Closing this window stops playback.";
 "audio.pcm.system.format_mismatch" = "The current output format does not match the received PCM. Select a matching sample rate and channel configuration in Audio MIDI Setup, or choose another output and start again.";
+
+"pairing.number.unavailable" = "The pairing number is unavailable. Start pairing again.";
+"pairing.number.matchOnce" = "Numbers match — this session only";
+"pairing.number.matchRemember" = "Numbers match and remember this device";
+"pairing.number.mismatch" = "Numbers don’t match";
+"pairing.remember.device" = "Remember this device";
+"pairing.remember.help" = "Approval applies to this request. Remembering the device lets this device automatically approve similar requests from the same identity.";
+"pairing.allow.legacy" = "Allow pairing";
+"pairing.confirm.match" = "Numbers match, confirm";
+"pairing.advanced.device" = "Advanced device details";
+"pairing.identity.fingerprint" = "Identity fingerprint";
+"pairing.title" = "Device pairing";

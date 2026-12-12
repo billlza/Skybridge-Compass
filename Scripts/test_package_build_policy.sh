@@ -380,7 +380,7 @@ grep -Fq -- 'find "${helpers_dir}" -type f -perm -u+x' "${sign_app_script}" \
 if grep -Fq -- '-perm -111' "${package_app_script}" "${sign_app_script}"; then
   fail "packaging signers must not require group/other execute bits when selecting owner-executable files"
 fi
-grep -Fq -- 'codesign --force --sign "${SIGN_IDENTITY}" --options runtime --timestamp "${HELPER_DST_DIR}"' "${package_app_script}" \
+grep -Fq -- 'codesign --force --sign "${CODESIGN_IDENTITY}" --options runtime --timestamp "${HELPER_DST_DIR}"' "${package_app_script}" \
   || fail "package_app must apply hardened runtime when explicitly signing PowerMetricsHelper"
 
 write_release_platform_metadata_plist() {
@@ -471,12 +471,12 @@ skybridge_assert_no_nested_framework_versions_payload "${framework_layout_dir}" 
 
 mkdir -p "${framework_layout_dir}/Versions/A"
 printf 'reviewed-webrtc-fixture' >"${framework_layout_dir}/Versions/A/WebRTC"
-original_webrtc_sha256="${SKYBRIDGE_WEBRTC_M150_MACOS_BINARY_SHA256}"
-SKYBRIDGE_WEBRTC_M150_MACOS_BINARY_SHA256="$(shasum -a 256 "${framework_layout_dir}/Versions/A/WebRTC" | awk '{print $1}')"
-skybridge_assert_webrtc_m150_framework "${framework_layout_dir}" \
+original_webrtc_sha256="${SKYBRIDGE_WEBRTC_MACOS_BINARY_SHA256}"
+SKYBRIDGE_WEBRTC_MACOS_BINARY_SHA256="$(shasum -a 256 "${framework_layout_dir}/Versions/A/WebRTC" | awk '{print $1}')"
+skybridge_assert_locked_webrtc_framework "${framework_layout_dir}" \
   || fail "WebRTC gate should accept the exact approved binary hash"
-SKYBRIDGE_WEBRTC_M150_MACOS_BINARY_SHA256="${original_webrtc_sha256}"
-if skybridge_assert_webrtc_m150_framework "${framework_layout_dir}" >/dev/null 2>&1; then
+SKYBRIDGE_WEBRTC_MACOS_BINARY_SHA256="${original_webrtc_sha256}"
+if skybridge_assert_locked_webrtc_framework "${framework_layout_dir}" >/dev/null 2>&1; then
   fail "WebRTC gate must reject an unapproved binary hash"
 fi
 

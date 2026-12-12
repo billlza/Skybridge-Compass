@@ -25,17 +25,20 @@ enum CurrentPathRebindSource: Sendable, Equatable {
 @available(iOS 17.0, *)
 struct CurrentPathHandshakeTrustProviderCompat: MultiFingerprintHandshakeTrustProvider, Sendable {
     let expectedRemoteAuthority: CurrentPathRemoteAuthorityCompat?
+    let roomKEM: [CryptoSuite: Data]
     let fallbackPeerIDs: [String]
     let additionalTrustedFingerprints: Set<String>
     let exactMLDSA87PublicKey: Data?
 
     init(
         expectedRemoteAuthority: CurrentPathRemoteAuthorityCompat?,
+        roomKEM: [CryptoSuite: Data] = [:],
         fallbackPeerIDs: [String],
         additionalTrustedFingerprints: Set<String>,
         exactMLDSA87PublicKey: Data? = nil
     ) {
         self.expectedRemoteAuthority = expectedRemoteAuthority
+        self.roomKEM = roomKEM
         self.fallbackPeerIDs = fallbackPeerIDs
         self.additionalTrustedFingerprints = additionalTrustedFingerprints
         self.exactMLDSA87PublicKey = exactMLDSA87PublicKey
@@ -90,11 +93,12 @@ struct CurrentPathHandshakeTrustProviderCompat: MultiFingerprintHandshakeTrustPr
             forAny: [deviceId] + fallbackPeerIDs,
             pinnedProtocolFingerprints: pinnedFingerprints
         )
-        let joinBootstrap = await KEMTrustStore.shared.authorityBoundBootstrapKEMPublicKeys(
-            forAny: [deviceId] + fallbackPeerIDs,
-            pinnedProtocolFingerprints: pinnedFingerprints
-        )
-        return joinBootstrap.merging(signedRefresh) { _, signed in signed }
+        guard let expectedRemoteAuthority,
+              ([deviceId] + fallbackPeerIDs).contains(expectedRemoteAuthority.deviceId),
+              pinnedFingerprints.contains(expectedRemoteAuthority.protocolPublicKeyFingerprint.lowercased()) else {
+            return signedRefresh
+        }
+        return roomKEM.merging(signedRefresh) { _, signed in signed }
     }
 
     func trustedSecureEnclavePublicKey(for deviceId: String) async -> Data? {

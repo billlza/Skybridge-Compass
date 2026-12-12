@@ -3,6 +3,17 @@ name: real-device-release-gate
 on:
   workflow_dispatch:
     inputs:
+      qualification_release:
+        description: "Release line for signed physical interoperability evidence"
+        type: choice
+        options:
+          - 0.1.0-beta.1
+          - stable
+        default: 0.1.0-beta.1
+      major_product_update:
+        description: "Require supported-version P2P and WebRTC physical qualification for this product milestone"
+        type: boolean
+        default: false
       candidate_run_id:
         description: "macos-release-readiness run id containing the immutable signed candidate used by every producer"
         required: true
@@ -70,6 +81,7 @@ jobs:
       contents: read
       actions: read
     env:
+      QUALIFICATION_RELEASE: ${{ inputs.qualification_release }}
       CANDIDATE_WORKFLOW_PATH: .github/workflows/macos-release-readiness.yml
       CANDIDATE_ARTIFACT_NAME: macos-signed-release-candidate
       SKYBRIDGE_RELEASE_EVIDENCE_EXPECTED_REPOSITORY: ${{ github.repository }}
@@ -117,6 +129,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 Scripts/test_major_release_interop.py
+          python3 Scripts/test_apple_upgrade_interop.py
           python3 Scripts/test_macos_release_candidate_identity.py
           python3 Scripts/test_extract_macos_release_handoff.py
           python3 Scripts/test_verify_ios_distribution_product.py
@@ -270,12 +284,14 @@ jobs:
               --expected "$SKYBRIDGE_RELEASE_CANDIDATE_MANIFEST" \
               --actual "$source_path/macos-release-candidate.json"
             python3 Scripts/stage_real_device_release_evidence.py \
+              --qualification-release "$QUALIFICATION_RELEASE" \
               --kind "$evidence_kind" \
               --source "$source_path" \
               --destination "$staging/$evidence_name" \
               --ios-archive-identity "$IOS_ARCHIVE_IDENTITY" \
               --release-testing-ipa "$IOS_RELEASE_TESTING_IPA"
             python3 Scripts/stage_real_device_release_evidence.py \
+              --qualification-release "$QUALIFICATION_RELEASE" \
               --kind "$evidence_kind" \
               --verify "$staging/$evidence_name" \
               --ios-archive-identity "$IOS_ARCHIVE_IDENTITY" \
@@ -302,6 +318,21 @@ jobs:
               --ios-archive-identity "$IOS_ARCHIVE_IDENTITY" \
               --release-testing-ipa "$IOS_RELEASE_TESTING_IPA"
           done
+
+      - name: Check signed P2P and WebRTC interoperability for the selected release
+        env:
+          SKYBRIDGE_MAJOR_PRODUCT_UPDATE: ${{ inputs.major_product_update && 'true' || 'false' }}
+          EVIDENCE_ROOT: ${{ inputs.evidence_root }}
+          SKYBRIDGE_ANDROID_RELEASE_SIGNERS: ${{ vars.SKYBRIDGE_ANDROID_RELEASE_SIGNERS }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 Scripts/check_current_apple_transfers.py \
+            --evidence-dir "$RUNNER_TEMP/skybridge-release-evidence/real-device-connectivity-matrix-public-redacted" \
+            --candidate "$SKYBRIDGE_RELEASE_CANDIDATE_MANIFEST"
+          bash Scripts/check_published_major_interop.sh \
+            "$RUNNER_TEMP/skybridge-release-evidence/real-device-connectivity-matrix-public-redacted" \
+            "$SKYBRIDGE_RELEASE_CANDIDATE_MANIFEST" "$EVIDENCE_ROOT/approved-interop-products" \
+            --qualification-release "$QUALIFICATION_RELEASE"
 
       - name: Archive and Revalidate Exact Evidence Bytes
         shell: bash
@@ -330,6 +361,7 @@ jobs:
               --archive "$archive" \
               --destination "$verification"
             python3 Scripts/stage_real_device_release_evidence.py \
+              --qualification-release "$QUALIFICATION_RELEASE" \
               --kind "$evidence_kind" \
               --verify "$verification" \
               --ios-archive-identity "$IOS_ARCHIVE_IDENTITY" \

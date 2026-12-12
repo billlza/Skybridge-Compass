@@ -334,13 +334,22 @@ struct CrossNetworkConnectionView: View {
                         .font(.system(size: 60))
                         .foregroundColor(.secondary)
 
-                    Text(LocalizationManager.shared.localizedString("connection.icloud.noDevices"))
+                    Text(deviceChainViewModel.directoryStatus == .ready
+                         ? LocalizationManager.shared.localizedString("connection.icloud.noDevices")
+                         : deviceChainViewModel.accountStatusDescription)
                         .font(.headline)
 
-                    Text(LocalizationManager.shared.localizedString("connection.icloud.instruction"))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
+                    if let reason = deviceChainViewModel.directoryError {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    } else if deviceChainViewModel.directoryStatus == .ready {
+                        Text(LocalizationManager.shared.localizedString("connection.icloud.instruction"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
 
                     Button(LocalizationManager.shared.localizedString("action.refresh")) {
                         Task {
@@ -392,6 +401,7 @@ struct CrossNetworkConnectionView: View {
                 FeatureTag(icon: "checkmark.shield", text: LocalizationManager.shared.localizedString("connection.apple.auth"))
             }
         }
+        .task { await deviceChainViewModel.refreshDevices() }
     }
 
     private func mapToCloudDevice(_ device: iCloudDevice) -> CloudDevice {

@@ -70,9 +70,6 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var performanceRecommendations: [PerformanceRecommendation] = []
     @Published private(set) var overallPerformanceState: OverallPerformanceState = .optimal
 
- // 添加设置界面显示状态的回调
-    var onNavigateToSettings: (() -> Void)?
-
  // 修改：避免重复初始化设备发现服务，使用单独的实例但检查是否已启动
     private lazy var discoveryService = DeviceDiscoveryService.shared
     private lazy var p2pDiscoveryService = P2PDiscoveryService.shared
@@ -106,25 +103,8 @@ final class DashboardViewModel: ObservableObject {
         discoveryService.isScanning
     }
 
- // MARK: - 初始化
-    init() {
- // 监听菜单命令通知
-        NotificationCenter.default.addObserver(
-            forName: .openPreferences,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.openSettings()
-        }
-    }
-
     func bootstrapConnectionPresentationBindings() {
         installConnectionPresentationBindingsIfNeeded()
-    }
-
-    deinit {
- // 移除通知观察者
-        NotificationCenter.default.removeObserver(self)
     }
 
  /// UI 层消费的远端纹理发布者。
@@ -810,14 +790,6 @@ final class DashboardViewModel: ObservableObject {
             SkyBridgeLogger.discovery.info("✅ 手动连接成功: \(ip):\(port)")
         } catch {
             SkyBridgeLogger.discovery.error("❌ 手动连接失败: \(error.localizedDescription, privacy: .private)")
-        }
-    }
-
- /// 打开应用设置界面 - 使用符合macOS规范的原生设置窗口样式
-    nonisolated public func openSettings() {
- // 调用回调函数切换到设置页面
-        Task { @MainActor in
-            onNavigateToSettings?()
         }
     }
 

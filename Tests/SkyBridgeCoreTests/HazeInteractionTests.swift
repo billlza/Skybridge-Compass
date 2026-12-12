@@ -1,9 +1,24 @@
 import Foundation
 import Testing
-@testable import SkyBridgeCore
+@testable import SkyBridgeWeatherRendering
 
 @MainActor
 struct HazeInteractionTests {
+    @Test func activeWeatherWindowResumesAPausedDispersalClock() async throws {
+        let manager = InteractiveClearManager(automaticallyStarts: false)
+        manager.resetDisperseState(for: .foggy)
+        manager.start()
+        defer { manager.stop() }
+        manager.stopUpdateLoop()
+        // The surface is still mounted while a sheet or a different window is active.
+        manager.start()
+        manager.triggerTripleWaveBoost()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while manager.globalOpacity > 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(manager.globalOpacity == 0)
+    }
     @Test func mouseWaveStillDispersesRecoversAndResets() async throws {
         let manager = InteractiveClearManager()
         defer { manager.stop() }
@@ -14,7 +29,7 @@ struct HazeInteractionTests {
         try #require(manager.isStarted)
         manager.resetDisperseState()
 
-        let now = Date().timeIntervalSince1970
+        let now = ProcessInfo.processInfo.systemUptime
         manager.mouseTracker.trail = (0..<4).map { index in
             MouseTrailPoint(position: CGPoint(x: CGFloat(index) * 120, y: 200),
                             timestamp: now - 0.12 + Double(index) * 0.03, velocity: 2000)

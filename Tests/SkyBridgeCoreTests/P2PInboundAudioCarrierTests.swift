@@ -367,6 +367,39 @@ final class P2PInboundAudioCarrierTests: XCTestCase {
         try channel.requireCurrent(); channel.close()
     }
 
+    func testRekeyRejectsInFlightAudioWithoutRevivingTheRetiredOwner() throws {
+        let f = try fixture(controlTransport: .usb); publish(f); try commit(f)
+        let old = try f.carrier.open()
+        let first = try offer()
+        _ = try dispatch(first, fixture: f)
+        let tail = AudioStreamingMessage(streamID: first.streamID, body: .stop(.outputLost))
+        let replacementKeys = keys(byte: 9)
+
+        f.carrier.retireForRekey()
+        XCTAssertThrowsError(try old.requireCurrent())
+        XCTAssertThrowsError(try f.carrier.open())
+        guard case .audioUnavailable = try dispatch(tail, fixture: f) else {
+            return XCTFail("Authenticated tail escaped the retired audio epoch")
+        }
+        XCTAssertThrowsError(try dispatch(tail, fixture: f, keys: replacementKeys)) {
+            XCTAssertEqual($0 as? P2PAudioTransportError, .staleOwner)
+        }
+        var malformed = try AudioStreamingLANEnvelope.encode(tail); malformed[12] = 1
+        XCTAssertThrowsError(try P2PInboundControlPayload.decode(malformed, keys: f.keys, audioCarrier: f.carrier))
+
+        publish(f, keys: replacementKeys)
+        XCTAssertThrowsError(try dispatch(tail, fixture: f))
+        XCTAssertThrowsError(try f.carrier.open())
+        try commit(f, keys: replacementKeys)
+        let replacement = try f.carrier.open()
+        guard case .audio = try dispatch(offer(), fixture: f, keys: replacementKeys) else {
+            return XCTFail("Fresh authenticated epoch could not accept a new audio stream")
+        }
+        try replacement.requireCurrent()
+        XCTAssertEqual(f.wire.state.withLock { $0.cancellations }, 0)
+        replacement.close()
+    }
+
     func testClassicFileBindingUsesExactTransferSpellingAndCurrentEpoch() throws {
         let fixture = try fixture(); publish(fixture); try commit(fixture)
         let channel = try fixture.carrier.open()

@@ -55,6 +55,51 @@ private actor ControlledFinishedTransport: DiscoveryTransport {
 
 @available(macOS 14.0, iOS 17.0, *)
 final class HandshakeFinishedDeliveryTests: XCTestCase {
+    @MainActor
+    func testWebRTCInitiatorPublishingFinishedKeysKeepsTheReaderForTheNextEncryptedFrame() async throws {
+        let outgoing = ControlledFinishedTransport(suspendsFinished: false)
+        let incoming = ControlledFinishedTransport(suspendsFinished: false)
+        let initiator = try makeDriver(transport: outgoing)
+        let responder = try makeDriver(transport: incoming)
+        let peer = PeerIdentifier(deviceId: "webrtc-finished-test-peer")
+        let loop = WebRTCHandshakeLoopState()
+        XCTAssertTrue(loop.installInitialOutboundDriverIfIdle(initiator))
+        let publication = Task { @MainActor in
+            let keys = try await initiator.initiateHandshake(with: peer)
+            loop.authenticatedRemoteAuthority = await initiator.getAuthenticatedRemoteAuthority()
+            loop.sessionKeys = keys
+            loop.driver = nil
+        }
+
+        do {
+            let messageA = try await Self.waitForMessages(1, transport: outgoing)[0]
+            await responder.handleMessage(messageA, from: peer)
+            let replies = try await Self.waitForMessages(2, transport: incoming)
+            await initiator.handleMessage(replies[0], from: peer)
+            let observed = try XCTUnwrap(loop.driver)
+            // The real receive loop suspends on this call. Force the completion owner
+            // to publish and retire the driver before the reader inspects its result.
+            await observed.handleMessage(replies[1], from: peer)
+            try await publication.value
+            XCTAssertFalse(try loop.ownsObservation(of: observed, controlOwnerIsCurrent: true))
+            XCTAssertNotNil(loop.authenticatedRemoteAuthority)
+            let finished = try await Self.waitForMessages(2, transport: outgoing)[1]
+            await responder.handleMessage(finished, from: peer)
+            guard case .established(let remoteKeys) = await responder.getCurrentState() else {
+                return XCTFail("The responder must also authenticate Finished")
+            }
+            let payload = Data("first encrypted application frame".utf8)
+            let frame = try WebRTCControlChannelCodec.encryptAppPayload(payload, with: remoteKeys, counter: 1)
+            let opened = try WebRTCControlChannelCodec.decryptAppPayload(frame, with: XCTUnwrap(loop.sessionKeys))
+            XCTAssertEqual(opened.payload, payload)
+        } catch {
+            await initiator.cancel()
+            await responder.cancel()
+            _ = await publication.result
+            throw error
+        }
+    }
+
     func testResponderDoesNotPublishBeforeItsFinishedSendSucceeds() async throws {
         try await withBlockedResponderFinished { responder, transport, peerFinished, peer, receiveTask in
             await responder.handleMessage(peerFinished, from: peer)
@@ -212,17 +257,17 @@ final class HandshakeFinishedDeliveryTests: XCTestCase {
         var reception: Task<Void, Never>?
 
         do {
-            let messageA = try await waitForMessages(1, transport: initiatorTransport)[0]
+            let messageA = try await Self.waitForMessages(1, transport: initiatorTransport)[0]
             let receiveTask = Task {
                 await responder.handleMessage(messageA, from: peer)
             }
             reception = receiveTask
-            let responderMessages = try await waitForMessages(2, transport: responderTransport)
+            let responderMessages = try await Self.waitForMessages(2, transport: responderTransport)
             await initiator.handleMessage(responderMessages[0], from: peer)
             await initiator.handleMessage(responderMessages[1], from: peer)
             let initiatorKeys = try await initiation.value
             XCTAssertEqual(initiatorKeys.negotiatedSuite, .x25519Ed25519)
-            let initiatorMessages = try await waitForMessages(2, transport: initiatorTransport)
+            let initiatorMessages = try await Self.waitForMessages(2, transport: initiatorTransport)
             try await body(responder, responderTransport, initiatorMessages[1], peer, receiveTask)
         } catch {
             await initiator.cancel()
@@ -260,7 +305,7 @@ final class HandshakeFinishedDeliveryTests: XCTestCase {
         )
     }
 
-    private func waitForMessages(
+    private static func waitForMessages(
         _ count: Int,
         transport: ControlledFinishedTransport
     ) async throws -> [Data] {

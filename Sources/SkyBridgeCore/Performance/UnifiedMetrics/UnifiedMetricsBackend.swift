@@ -5,6 +5,8 @@
 #if os(macOS)
 import Foundation
 import IOKit
+import PrivateSensorBridge
+import ServiceManagement
 import os.log
 
 @available(macOS 14.0, *)
@@ -35,6 +37,8 @@ public struct UnifiedMetricsSnapshot: Sendable {
     public let cpuTemperatureState: MetricState
     public let gpuTemperatureState: MetricState
     public let fanState: MetricState
+    var kernel = MonitorKernelSample()
+
 
     public static func bootstrap(mode: MonitoringMode) -> UnifiedMetricsSnapshot {
         let now = Date()
@@ -77,10 +81,12 @@ public actor UnifiedMetricsBackend {
     private var mode: MonitoringMode
     private var lastSnapshot: UnifiedMetricsSnapshot
     private var lastSampledAt: Date = .distantPast
-    private var previousCpuTicks: [(user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)] = []
+    private var kernelReader = MonitorKernelReader()
     private var lastServiceInfoRefresh: Date = .distantPast
     private var cachedServiceInfo: PowerMetricsServiceInfo?
     private var lastModeLog: String = ""
+    private var inFlight: (id: UUID, mode: MonitoringMode, task: Task<UnifiedMetricsSnapshot, Never>)?
+    private var helperEnabled = false
 
     private init() {
         let raw = UserDefaults.standard.string(forKey: MonitoringMode.userDefaultsKey)
@@ -101,15 +107,33 @@ public actor UnifiedMetricsBackend {
     }
 
     public func collectSnapshot(force: Bool = false) async -> UnifiedMetricsSnapshot {
-        let now = Date()
-        if !force, now.timeIntervalSince(lastSampledAt) < minSampleInterval {
-            return lastSnapshot
+        let selected = mode
+        let pending: (id: UUID, mode: MonitoringMode, task: Task<UnifiedMetricsSnapshot, Never>)
+        if let inFlight, inFlight.mode == selected {
+            pending = inFlight
+        } else {
+            let now = Date()
+            if !force, lastSnapshot.mode == selected, now.timeIntervalSince(lastSampledAt) < minSampleInterval { return lastSnapshot }
+            pending = (UUID(), selected, Task { await self.sample(mode: selected, at: now) })
+            inFlight = pending
         }
-        lastSampledAt = now
+        let result = await pending.task.value
+        guard selected == mode else { return await collectSnapshot() }
+        if inFlight?.id == pending.id {
+            lastSampledAt = result.timestamp
+            lastSnapshot = result
+            inFlight = nil
+        }
+        return result
+    }
 
-        let cpuUsage = readCPUUsagePercent()
-        let memoryUsage = readMemoryUsagePercent()
-        let loadAverages = readLoadAverages()
+    private func sample(mode: MonitoringMode, at now: Date) async -> UnifiedMetricsSnapshot {
+        var kernel = kernelReader.sample()
+        let cpuUsage = kernel.cpuPercent ?? 0
+        let memoryUsage = kernel.memoryPercent ?? 0
+        let loads = readLoadAverages()
+        kernel.loadAvailable = loads != nil
+        let loadAverages = loads ?? (0, 0, 0)
         let ioAcceleratorUsage = readGPUUsageFromIOAccelerator()
 
         let gpuUsageState: MetricState
@@ -157,14 +181,17 @@ public actor UnifiedMetricsBackend {
         )
 
         if mode == .expertPrivate {
-            if now.timeIntervalSince(lastServiceInfoRefresh) >= 15 || cachedServiceInfo == nil {
-                if let info = await PowerMetricsServiceClient.shared.fetchServiceInfo() {
-                    cachedServiceInfo = info
-                }
+            if now.timeIntervalSince(lastServiceInfoRefresh) >= 15 {
                 lastServiceInfoRefresh = now
+                helperEnabled = SMAppService.daemon(plistName: "com.skybridge.PowerMetricsHelper.plist").status == .enabled
+                if helperEnabled {
+                    cachedServiceInfo = await PowerMetricsServiceClient.shared.fetchServiceInfo()
+                } else {
+                    cachedServiceInfo = nil
+                }
             }
 
-            if let helperSnapshot = await PowerMetricsServiceClient.shared.fetchLatestSnapshot() {
+            if helperEnabled, let helperSnapshot = await PowerMetricsServiceClient.shared.fetchLatestSnapshot() {
                 let helperStale = now.timeIntervalSince(helperSnapshot.timestamp) > helperStaleThreshold
                 let protocolVersion = helperSnapshot.protocolVersion
                     ?? cachedServiceInfo?.protocolVersion
@@ -172,20 +199,19 @@ public actor UnifiedMetricsBackend {
                 let helperOutdated = protocolVersion < PowerMetricsProtocol.currentVersion
 
                 let unavailableReason: MetricUnavailableReason = helperOutdated ? .helperOutdated : .notProvidedByOS
+                let gpu = resolveGPUUsage(preferred: ioAcceleratorUsage,
+                    helperValue: helperOutdated ? nil : helperSnapshot.gpuUsagePercent,
+                    helperStale: helperStale, helperTimestamp: helperSnapshot.timestamp, sampledAt: now)
                 snapshot = UnifiedMetricsSnapshot(
                     timestamp: now,
                     mode: mode,
                     serviceInfo: cachedServiceInfo,
                     cpuUsage: cpuUsage,
-                    memoryUsage: helperSnapshot.memoryUsagePercent ?? memoryUsage,
+                    memoryUsage: memoryUsage,
                     loadAvg1: helperSnapshot.loadAvg1 ?? loadAverages.0,
                     loadAvg5: helperSnapshot.loadAvg5 ?? loadAverages.1,
                     loadAvg15: helperSnapshot.loadAvg15 ?? loadAverages.2,
-                    gpuUsage: resolveGPUUsage(
-                        preferred: ioAcceleratorUsage,
-                        helperValue: helperSnapshot.gpuUsagePercent,
-                        helperStale: helperStale
-                    ).value,
+                    gpuUsage: gpu.value,
                     cpuPower: helperSnapshot.cpuPowerWatts ?? 0,
                     gpuPower: helperSnapshot.gpuPowerWatts ?? 0,
                     anePower: helperSnapshot.anePowerWatts ?? 0,
@@ -195,11 +221,7 @@ public actor UnifiedMetricsBackend {
                     cpuTemperature: helperSnapshot.cpuTemperatureC ?? 0,
                     gpuTemperature: helperSnapshot.gpuTemperatureC ?? 0,
                     fanRPMs: helperSnapshot.fanRPMs ?? [],
-                    gpuUsageState: resolveGPUUsage(
-                        preferred: ioAcceleratorUsage,
-                        helperValue: helperSnapshot.gpuUsagePercent,
-                        helperStale: helperStale
-                    ).state,
+                    gpuUsageState: gpu.state,
                     gpuPowerState: resolveState(
                         valueExists: helperSnapshot.gpuPowerWatts != nil,
                         provided: helperSnapshot.gpuPowerState,
@@ -238,30 +260,38 @@ public actor UnifiedMetricsBackend {
                     )
                 )
             } else {
+                // The expert mode may read sensors exposed to this user. Privileged
+                // sampling still goes through the existing authenticated helper.
+                let local = PrivateSensorBridge.shared.sample(includeSensorCatalog: false)
+                let reason: MetricUnavailableReason = local.status == .permissionDenied ? .permissionDenied : .notProvidedByOS
+                func state(_ present: Bool, _ source: MetricSource) -> MetricState {
+                    present ? .available(source: source, sampledAt: local.timestamp)
+                        : .unavailable(reason: reason, source: source, sampledAt: local.timestamp)
+                }
+                let power = local.powerReadings.compactMap { reading -> PowerMetricsPowerReading? in
+                    let component: PowerMetricsPowerComponent
+                    switch reading.component {
+                    case .cpu: component = .cpu
+                    case .gpu: component = .gpu
+                    case .ane: component = .ane
+                    case .ram: component = .ram
+                    case .package: component = .package
+                    case .unknown: return nil
+                    }
+                    return .init(component: component, source: .ioreport, watts: reading.watts)
+                }
                 snapshot = UnifiedMetricsSnapshot(
-                    timestamp: now,
-                    mode: mode,
-                    serviceInfo: cachedServiceInfo,
-                    cpuUsage: cpuUsage,
-                    memoryUsage: memoryUsage,
-                    loadAvg1: loadAverages.0,
-                    loadAvg5: loadAverages.1,
-                    loadAvg15: loadAverages.2,
-                    gpuUsage: gpuUsageValue,
-                    cpuPower: 0,
-                    gpuPower: 0,
-                    anePower: 0,
-                    ramPower: 0,
-                    packagePower: 0,
-                    powerReadings: [],
-                    cpuTemperature: 0,
-                    gpuTemperature: 0,
-                    fanRPMs: [],
-                    gpuUsageState: gpuUsageState,
-                    gpuPowerState: .unavailable(reason: .helperUnavailable, source: .powermetrics, sampledAt: now),
-                    cpuTemperatureState: .unavailable(reason: .helperUnavailable, source: .smc, sampledAt: now),
-                    gpuTemperatureState: .unavailable(reason: .helperUnavailable, source: .smc, sampledAt: now),
-                    fanState: .unavailable(reason: .helperUnavailable, source: .smc, sampledAt: now)
+                    timestamp: now, mode: mode, serviceInfo: nil,
+                    cpuUsage: cpuUsage, memoryUsage: memoryUsage,
+                    loadAvg1: loadAverages.0, loadAvg5: loadAverages.1, loadAvg15: loadAverages.2,
+                    gpuUsage: gpuUsageValue, cpuPower: local.cpuPowerWatts ?? 0, gpuPower: local.gpuPowerWatts ?? 0,
+                    anePower: local.anePowerWatts ?? 0, ramPower: local.ramPowerWatts ?? 0,
+                    packagePower: local.packagePowerWatts ?? 0, powerReadings: power,
+                    cpuTemperature: local.cpuTemperatureC ?? 0, gpuTemperature: local.gpuTemperatureC ?? 0, fanRPMs: local.fanRPMs,
+                    gpuUsageState: gpuUsageState, gpuPowerState: state(local.gpuPowerWatts != nil, .ioreport),
+                    cpuTemperatureState: state(local.cpuTemperatureC != nil, local.cpuTemperatureFromHID ? .iohid : .smc),
+                    gpuTemperatureState: state(local.gpuTemperatureC != nil, local.gpuTemperatureFromHID ? .iohid : .smc),
+                    fanState: state(!local.fanRPMs.isEmpty, .smc)
                 )
             }
         }
@@ -272,24 +302,23 @@ public actor UnifiedMetricsBackend {
             lastModeLog = logSignature
         }
 
-        lastSnapshot = snapshot
+        snapshot.kernel = kernel
         return snapshot
     }
 
     private func resolveGPUUsage(
         preferred: Double?,
         helperValue: Double?,
-        helperStale: Bool
+        helperStale: Bool, helperTimestamp: Date, sampledAt now: Date
     ) -> (value: Double, state: MetricState) {
-        let now = Date()
         if let preferred {
             return (preferred, .available(source: .ioAccelerator, sampledAt: now))
         }
-        if let helperValue {
+        if let helperValue, helperValue.isFinite, (0...100).contains(helperValue) {
             if helperStale {
-                return (helperValue, .stale(source: .powermetrics, sampledAt: now))
+                return (helperValue, .stale(source: .powermetrics, sampledAt: helperTimestamp))
             }
-            return (helperValue, .available(source: .powermetrics, sampledAt: now))
+            return (helperValue, .available(source: .powermetrics, sampledAt: helperTimestamp))
         }
         return (0, .unavailable(reason: .notProvidedByOS, source: .ioAccelerator, sampledAt: now))
     }
@@ -320,102 +349,20 @@ public actor UnifiedMetricsBackend {
         if helperOutdated {
             return .unavailable(reason: .helperOutdated, source: resolved.source ?? fallbackSource, sampledAt: resolved.sampledAt ?? helperTimestamp)
         }
+        if !valueExists, resolved.availability != .unavailable {
+            return .unavailable(reason: .parsingFailed, source: resolved.source, sampledAt: resolved.sampledAt)
+        }
         if stale, resolved.availability == .available {
             return .stale(source: resolved.source, sampledAt: resolved.sampledAt ?? helperTimestamp)
         }
         return resolved
     }
 
-    private func readLoadAverages() -> (Double, Double, Double) {
+    private func readLoadAverages() -> (Double, Double, Double)? {
         var averages = [Double](repeating: 0, count: 3)
         let result = getloadavg(&averages, 3)
-        guard result == 3 else { return (0, 0, 0) }
+        guard result == 3 else { return nil }
         return (averages[0], averages[1], averages[2])
-    }
-
-    private func readCPUUsagePercent() -> Double {
-        var cpuInfo: processor_info_array_t?
-        var numCPUInfo: mach_msg_type_number_t = 0
-        var numCPUs: natural_t = 0
-
-        let result = host_processor_info(
-            mach_host_self(),
-            PROCESSOR_CPU_LOAD_INFO,
-            &numCPUs,
-            &cpuInfo,
-            &numCPUInfo
-        )
-
-        guard result == KERN_SUCCESS, let cpuInfo else {
-            return lastSnapshot.cpuUsage
-        }
-        defer {
-            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: cpuInfo), vm_size_t(numCPUInfo))
-        }
-
-        let info = cpuInfo.withMemoryRebound(to: processor_cpu_load_info.self, capacity: Int(numCPUs)) {
-            UnsafeBufferPointer(start: $0, count: Int(numCPUs))
-        }
-
-        var newTicks: [(UInt64, UInt64, UInt64, UInt64)] = []
-        newTicks.reserveCapacity(Int(numCPUs))
-        var totalUsage = 0.0
-
-        for idx in 0..<Int(numCPUs) {
-            let load = info[idx]
-            let user = UInt64(load.cpu_ticks.0)
-            let system = UInt64(load.cpu_ticks.1)
-            let idle = UInt64(load.cpu_ticks.2)
-            let nice = UInt64(load.cpu_ticks.3)
-            newTicks.append((user, system, idle, nice))
-
-            if previousCpuTicks.count != Int(numCPUs) {
-                let total = Double(user + system + idle + nice)
-                let usage = total > 0 ? Double(user + system + nice) / total * 100.0 : 0.0
-                totalUsage += usage
-                continue
-            }
-
-            let prev = previousCpuTicks[idx]
-            let du = Double(max(0, user &- prev.0))
-            let ds = Double(max(0, system &- prev.1))
-            let di = Double(max(0, idle &- prev.2))
-            let dn = Double(max(0, nice &- prev.3))
-            let total = du + ds + di + dn
-            let usage = total > 0 ? (du + ds + dn) / total * 100.0 : 0.0
-            totalUsage += usage
-        }
-
-        previousCpuTicks = newTicks
-        guard numCPUs > 0 else { return 0 }
-        return min(max(totalUsage / Double(numCPUs), 0), 100)
-    }
-
-    private func readMemoryUsagePercent() -> Double {
-        var stats = vm_statistics64()
-        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
-        let status = withUnsafeMutablePointer(to: &stats) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
-            }
-        }
-        guard status == KERN_SUCCESS else { return lastSnapshot.memoryUsage }
-
-        var physicalMemory: UInt64 = 0
-        var memSize = MemoryLayout<UInt64>.size
-        guard sysctlbyname("hw.memsize", &physicalMemory, &memSize, nil, 0) == 0, physicalMemory > 0 else {
-            return lastSnapshot.memoryUsage
-        }
-
-        var pageSizeValue: vm_size_t = 0
-        guard host_page_size(mach_host_self(), &pageSizeValue) == KERN_SUCCESS else {
-            return lastSnapshot.memoryUsage
-        }
-
-        let pageSize = Double(pageSizeValue)
-        let usedPages = Double(stats.active_count + stats.wire_count + stats.compressor_page_count)
-        let used = usedPages * pageSize
-        return min(max((used / Double(physicalMemory)) * 100.0, 0.0), 100.0)
     }
 
     private func readGPUUsageFromIOAccelerator() -> Double? {
@@ -425,12 +372,13 @@ public actor UnifiedMetricsBackend {
             IOServiceMatching("IOAccelerator"),
             &iterator
         )
-        guard result == KERN_SUCCESS else { return nil }
+        guard result == KERN_SUCCESS, iterator != IO_OBJECT_NULL else { return nil }
         defer { IOObjectRelease(iterator) }
 
         var samples: [Double] = []
-        var service = IOIteratorNext(iterator)
-        while service != 0 {
+        while true {
+            let service = IOIteratorNext(iterator)
+            guard service != IO_OBJECT_NULL else { break }
             defer { IOObjectRelease(service) }
             if let valueRef = IORegistryEntryCreateCFProperty(
                 service,
@@ -439,10 +387,9 @@ public actor UnifiedMetricsBackend {
                 0
             ),
                let stats = valueRef.takeRetainedValue() as? [String: Any],
-               let usage = parseGPUUtilization(from: stats) {
+               let usage = Self.deviceUtilization(in: stats) {
                 samples.append(usage)
             }
-            service = IOIteratorNext(iterator)
         }
 
         guard !samples.isEmpty else { return nil }
@@ -450,79 +397,21 @@ public actor UnifiedMetricsBackend {
         return min(max(avg, 0), 100)
     }
 
-    private func parseGPUUtilization(from stats: [String: Any]) -> Double? {
-        let primaryKeys = [
-            "Device Utilization %",
-            "GPU Activity(%)",
-            "GPU Utilization",
-            "GPU Usage %",
-            "Device Utilization",
-            "GPU Busy",
-            "utilization",
-            "usage",
-            "load"
-        ]
-
-        for key in primaryKeys {
-            guard let raw = stats[key] else { continue }
-            guard let value = numberValue(from: raw) else { continue }
-            if let normalized = normalizePercent(value) {
-                return normalized
-            }
-        }
-
-        let rendererKeys = ["Renderer Utilization %", "Renderer Utilization", "rendererUtilization"]
-        let tilerKeys = ["Tiler Utilization %", "Tiler Utilization", "tilerUtilization"]
-
-        let renderer = firstNormalizedPercent(in: stats, keys: rendererKeys)
-        let tiler = firstNormalizedPercent(in: stats, keys: tilerKeys)
-        switch (renderer, tiler) {
-        case let (.some(r), .some(t)):
-            return (r + t) / 2.0
-        case let (.some(r), .none):
-            return r
-        case let (.none, .some(t)):
-            return t
-        case (.none, .none):
-            return nil
-        }
-    }
-
-    private func numberValue(from raw: Any) -> Double? {
-        if let number = raw as? NSNumber {
-            return number.doubleValue
-        }
-        if let string = raw as? String {
-            let filtered = string.filter { $0.isNumber || $0 == "." || $0 == "-" }
-            return Double(filtered)
+    static func deviceUtilization(in statistics: [String: Any]) -> Double? {
+        // These keys report percentage points. 1 means one percent, including at idle.
+        for key in ["Device Utilization %", "GPU Activity(%)", "GPU Usage %", "GPU Utilization", "Device Utilization"] {
+            guard let raw = statistics[key] else { continue }
+            let value: Double?
+            if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+                value = number.doubleValue
+            } else if let string = raw as? String {
+                value = Double(string.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "%")))
+            } else { value = nil }
+            if let value, value.isFinite, (0...100).contains(value) { return value }
         }
         return nil
     }
 
-    private func firstNormalizedPercent(in stats: [String: Any], keys: [String]) -> Double? {
-        for key in keys {
-            guard let raw = stats[key], let value = numberValue(from: raw) else { continue }
-            if let normalized = normalizePercent(value) {
-                return normalized
-            }
-        }
-        return nil
-    }
-
-    private func normalizePercent(_ value: Double) -> Double? {
-        guard value.isFinite else { return nil }
-        if value < 0 { return nil }
-        if value <= 1.0 {
-            return value * 100.0
-        }
-        if value <= 100.0 {
-            return value
-        }
-        if value <= 10_000.0 {
-            return value / 100.0
-        }
-        return nil
-    }
 }
 
 public enum PowerMetricsProtocol {

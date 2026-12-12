@@ -256,7 +256,7 @@
 		C7AA82D7D5FC282FEB03C6D1 /* UserProfileOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserProfileOverlay.swift; sourceTree = "<group>"; };
 		CC73A329850D8E20553B4C60 /* MetalPerformanceOptimizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalPerformanceOptimizer.swift; sourceTree = "<group>"; };
 		CD76C79AD9E56BFA57C1F041 /* SystemMetricsPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemMetricsPanelView.swift; sourceTree = "<group>"; };
-		CFCE049A1A7724672405473E /* GlobalHazeShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = GlobalHazeShaders.metal; sourceTree = "<group>"; };
+		CFCE049A1A7724672405473E /* GlobalHazeShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = "../../Packages/SkyBridgeWeatherRendering/Sources/SkyBridgeWeatherRendering/ShaderAssets/GlobalHazeShaders.metal"; sourceTree = "<group>"; };
 		CFEB5C8A3A97F114A59348AC /* DeviceDiscoveryPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDiscoveryPanelView.swift; sourceTree = "<group>"; };
 		D086B736FD10715191789EF6 /* CurrentPathDeviceActivationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrentPathDeviceActivationCoordinator.swift; sourceTree = "<group>"; };
 		D138E4FDB3B74C8B610ED913 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };

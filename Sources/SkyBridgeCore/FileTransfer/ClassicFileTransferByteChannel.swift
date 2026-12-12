@@ -63,6 +63,28 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
     func cancel() { retire(FileTransferError.transferCancelled) }
     private func retire(_ error: any Error) { state.fail(error); connection.cancel() }
 
+    // A native send callback may remain outstanding after the path has already failed.
+    // Preserve the transport's observed terminal cause when the byte deadline fires.
+    nonisolated static func failureAtDeadline(state: NWConnection.State, path: NWPath?) -> any Error {
+        switch state {
+        case .failed(let error):
+            return socketFailure(error, path: path)
+        case .waiting(let error) where NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(error: error, path: path):
+            return FileTransferNetworkError.localNetworkPermissionDenied
+        case .cancelled:
+            return FileTransferError.connectionClosed
+        default:
+            return FileTransferError.timeout
+        }
+    }
+
+    nonisolated static func socketFailure(_ error: NWError, path: NWPath?) -> any Error {
+        if NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(error: error, path: path) {
+            return FileTransferNetworkError.localNetworkPermissionDenied
+        }
+        return error
+    }
+
     func send(_ data: Data, requireEffectAuthorization: @escaping @Sendable () throws -> Void) async throws {
         guard (1...2_000_008).contains(data.count) else { throw FileTransferError.invalidHeader }
         try state.begin(reading: false)
@@ -72,7 +94,8 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
             do { try await Task.sleep(for: .seconds(ClassicTransferInboundPolicy.frameSendTimeoutSeconds)) }
             catch is CancellationError { return }
             catch { if operation.fail(error) { retire(error) }; return }
-            if operation.fail(FileTransferError.timeout) { retire(FileTransferError.timeout) }
+            let failure = Self.failureAtDeadline(state: connection.state, path: connection.currentPath)
+            if operation.fail(failure) { retire(failure) }
         }
         defer { timeoutTask.cancel() }
         do {
@@ -86,8 +109,12 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
                     } catch { _ = operation.fail(error); return }
                     connection.send(content: data, completion: .contentProcessed { [self] error in
                         defer { state.endNativeCallback() }
-                        if let error { if operation.fail(error) { retire(error) } }
-                        else { _ = operation.succeed() }
+                        if let error {
+                            let failure = Self.socketFailure(error, path: connection.currentPath)
+                            if operation.fail(failure) { retire(failure) }
+                        } else {
+                            _ = operation.succeed()
+                        }
                     })
                 }
             } onCancel: {
@@ -108,7 +135,8 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
                 do { try await Task.sleep(for: .seconds(timeout)) }
                 catch is CancellationError { return }
                 catch { if operation.fail(error) { retire(error) }; return }
-                if operation.fail(FileTransferError.timeout) { retire(FileTransferError.timeout) }
+                let failure = Self.failureAtDeadline(state: connection.state, path: connection.currentPath)
+                if operation.fail(failure) { retire(failure) }
             }
         } else { timer = nil }
         defer { timer?.cancel() }
@@ -129,7 +157,10 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
                         self.connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { [self] data, _, complete, error in
                             defer { state.endNativeCallback() }
                             guard !operation.isCompleted else { return }
-                            if let error { _ = operation.fail(mapped(error)); return }
+                            if let error {
+                                _ = operation.fail(mapped(Self.socketFailure(error, path: connection.currentPath)))
+                                return
+                            }
                             if let data, !data.isEmpty {
                                 switch operation.append(data) {
                                 case .completed, .ignoredAfterCompletion: return

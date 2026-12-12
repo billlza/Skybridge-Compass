@@ -108,23 +108,19 @@ struct AccountDevicesSectionView: View {
                     )
                 )
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             }
             Button {
                 presence.triggerRefresh()
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .buttonStyle(.bordered)
+            .skyBridgeSecondaryButton()
             .help(LocalizationManager.shared.localizedString("discovery.refresh"))
             .accessibilityLabel(Text(LocalizationManager.shared.localizedString("discovery.refresh")))
         }
         .padding(12)
-        .background(themeConfiguration.cardBackgroundMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(themeConfiguration.borderColor, lineWidth: 1)
-        )
+        .skyBridgeContentGlass(cornerRadius: 8, reading: true)
     }
 
     private var nebulaChip: some View {
@@ -133,7 +129,7 @@ struct AccountDevicesSectionView: View {
                 .foregroundColor(.cyan)
             Text(LocalizationManager.shared.localizedString("discovery.accountDevices.nebulaId"))
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Text(authModel.displayedNebulaId)
                 .font(.caption.monospaced())
                 .foregroundColor(themeConfiguration.primaryTextColor)
@@ -165,9 +161,17 @@ struct AccountDevicesSectionView: View {
                             onConnect: onConnect,
                             onOpenConnectionCode: onOpenConnectionCode
                         )
-                        Button(LocalizationManager.shared.localizedString("accountDevices.remove.action"), role: .destructive) {
+                        Button(role: .destructive) {
                             selectionScope = presence.removalScope; removalSelection = record
+                        } label: {
+                            Label {
+                                Text(LocalizationManager.shared.localizedString("accountDevices.remove.action"))
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                Image(systemName: "trash").foregroundStyle(.red)
+                            }
                         }
+                        .skyBridgeSecondaryButton()
                         .disabled(presence.removingDeviceId != nil || !snapshot.devices.contains { $0.isCaller && $0.status == "active" })
                         .accessibilityIdentifier("account-device-remove-\(record.deviceId)")
                         }
@@ -209,7 +213,7 @@ struct AccountDevicesSectionView: View {
                 ProgressView().controlSize(.small)
                 Text(LocalizationManager.shared.localizedString("discovery.accountDevices.loading"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, 24)
@@ -235,7 +239,7 @@ struct AccountDevicesSectionView: View {
     private func noticeRow(icon: String, color: Color, text: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon).foregroundColor(color)
-            Text(text).font(.caption).foregroundColor(.secondary)
+            Text(text).font(.caption).foregroundColor(.skyBridgePanelSecondary)
             Spacer()
         }
         .padding(.horizontal, 12)
@@ -247,15 +251,16 @@ struct AccountDevicesSectionView: View {
         VStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 36))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Text(title).font(.headline)
             Text(message)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 }
 
@@ -305,7 +310,7 @@ private struct AccountDeviceRow: View {
                 if let detail = AccountDevicePresentation.detailLine(for: record) {
                     Text(detail)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                         .lineLimit(1)
                 }
 
@@ -316,7 +321,7 @@ private struct AccountDeviceRow: View {
                     Text("\(LocalizationManager.shared.localizedString("discovery.accountDevices.lastSeen")): \(AccountDevicePresentation.relativeTimeText(from: record.lastSeenAt))")
                 }
                 .font(.caption2)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
@@ -324,11 +329,7 @@ private struct AccountDeviceRow: View {
             actionButton
         }
         .padding(16)
-        .background(themeConfiguration.cardBackgroundMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(themeConfiguration.borderColor, lineWidth: 1)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         .contextMenu {
             ForEach(record.lanAddresses + (record.publicAddress.map { [$0] } ?? []), id: \.self) { address in
                 Button("\(LocalizationManager.shared.localizedString("discovery.accountDevices.copyAddress")) \(address)") {
@@ -357,7 +358,7 @@ private struct AccountDeviceRow: View {
                 }
             }
             .font(.caption)
-            .foregroundColor(.secondary)
+            .foregroundColor(.skyBridgePanelSecondary)
             .lineLimit(1)
             .textSelection(.enabled)
         }
@@ -375,7 +376,7 @@ private struct AccountDeviceRow: View {
                         ProgressView().controlSize(.small)
                         Text(LocalizationManager.shared.localizedString("dashboard.status.connecting"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 } else {
                     Button(LocalizationManager.shared.localizedString("discovery.action.connect")) {
@@ -389,7 +390,7 @@ private struct AccountDeviceRow: View {
             Button(LocalizationManager.shared.localizedString("discovery.accountDevices.action.useConnectionCode")) {
                 onOpenConnectionCode()
             }
-            .buttonStyle(.bordered)
+            .skyBridgeSecondaryButton()
             .help(LocalizationManager.shared.localizedString("discovery.accountDevices.hint.online"))
             }
         }

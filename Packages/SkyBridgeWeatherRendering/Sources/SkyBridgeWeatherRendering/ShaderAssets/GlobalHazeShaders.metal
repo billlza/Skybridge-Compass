@@ -101,28 +101,13 @@ fragment float4 globalHazeFragmentShader(VertexOut in [[stage_in]],
     // 基础雾霾强度
     float hazeAlpha = haze * uniforms.hazeIntensity;
     
-    // 鼠标驱散效果
-    if (isMouseActive) {
-        float2 mouseUV = mousePos;
-        float distanceToMouse = length(uv - mouseUV);
-        
-        // 中文注释：将像素半径转换为UV空间半径，避免使用固定常量导致不同分辨率下驱散范围异常
-        float radiusUV = uniforms.disperseRadius;
-        // 计算驱散强度（距离越近，驱散越强），并进行二次方增强边缘梯度
-        float disperseEffect = clamp(1.0 - (distanceToMouse / max(radiusUV, 1e-5)), 0.0, 1.0);
-        disperseEffect = pow(disperseEffect, 2.0); // 增强驱散效果
-        
-        // 应用驱散效果
-        hazeAlpha *= (1.0 - disperseEffect * uniforms.disperseStrength);
-        
-        // 添加驱散边缘的涡流效果
-        if (disperseEffect > 0.1) {
-            float angle = atan2(uv.y - mouseUV.y, uv.x - mouseUV.x);
-            float swirl = sin(angle * 8.0 + time * 4.0) * disperseEffect * 0.3;
-            hazeAlpha += swirl * 0.2;
-        }
+    if (isMouseActive && uniforms.disperseRadius > 0.0) {
+        // Match a circle in the view's coordinate space on wide and portrait surfaces.
+        float2 offset = (uv - mousePos) * uniforms.resolution / max(uniforms.resolution.x, uniforms.resolution.y);
+        float falloff = 1.0 - smoothstep(0.0, uniforms.disperseRadius, length(offset));
+        hazeAlpha *= 1.0 - saturate(falloff * uniforms.disperseStrength);
     }
-    
+
     // 中文注释：应用全局驱散透明度，整体降低雾霾不透明度，从而露出底层背景
     hazeAlpha *= uniforms.globalOpacity;
 

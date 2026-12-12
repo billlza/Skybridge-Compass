@@ -54,7 +54,7 @@ public struct NotificationBellView: View {
                     .font(.title3)
                     .foregroundColor(.primary)
                     .padding(8)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .dashboardToolbarButtonSurface()
                     .overlay(
                         Circle()
                             .stroke(.primary.opacity(0.1), lineWidth: 1)

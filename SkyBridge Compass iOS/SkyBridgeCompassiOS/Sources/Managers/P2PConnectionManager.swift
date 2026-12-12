@@ -1164,6 +1164,7 @@ public class P2PConnectionManager: ObservableObject {
 
     public enum PairingTrustPurpose: String, Sendable {
         case kemIdentityExchange
+        case webRTCNumberComparison
         case protocolIdentityBinding
         case protocolIdentityBindingCandidate
         case protocolIdentityBindingFinalAcknowledgement
@@ -1173,7 +1174,7 @@ public class P2PConnectionManager: ObservableObject {
         }
     }
     
-    public struct PairingTrustRequest: Identifiable, Sendable {
+    public struct PairingTrustRequest: Identifiable, Sendable, Equatable {
         public let id: UUID
         public let purpose: PairingTrustPurpose
         public let peerId: String
@@ -1217,6 +1218,7 @@ public class P2PConnectionManager: ObservableObject {
     }
 
     private struct PendingRequesterProtocolIdentityBindingContext: Sendable {
+        let signedRequesterDeviceId: String
         let policyKey: String
         let requesterDeviceIds: [String]
         let requesterProtocolSigningAlgorithm: ProtocolSigningAlgorithm
@@ -2835,7 +2837,7 @@ public class P2PConnectionManager: ObservableObject {
         do {
             guard try TrustedDeviceStore.shared.recordApprovedProtocolIdentityBinding(
                 peerId: context.requesterDeviceIds.first ?? context.displayName,
-                deviceId: context.requesterDeviceIds.first ?? context.displayName,
+                deviceId: context.signedRequesterDeviceId,
                 aliases: context.requesterDeviceIds,
                 displayName: context.displayName,
                 protocolSigningAlgorithm: context.requesterProtocolSigningAlgorithm.rawValue,
@@ -3212,8 +3214,34 @@ public class P2PConnectionManager: ObservableObject {
         }
     }
 
+    private static func webRTCPolicyPrefix(for deviceId: String) -> String {
+        let stableID = canonicalPairingIdentityAuthorityKey(deviceId)
+        return "webrtc-sas-v1/" + SHA256.hash(data: Data(stableID.utf8)).map { String(format: "%02x", $0) }.joined() + "/"
+    }
+
+    static func webRTCPolicyKey(for authority: ValidatedPairingIdentityAuthority) -> String {
+        let exactID = SHA256.hash(data: Data(authority.declaredDeviceId.utf8)).map { String(format: "%02x", $0) }.joined()
+        return webRTCPolicyPrefix(for: authority.declaredDeviceId) + exactID + "/" +
+            authority.protocolSigningAlgorithm.rawValue.lowercased() + "/" + authority.protocolPublicKeyFingerprint.lowercased()
+    }
+
+    func hasRememberedWebRTCPeer(_ authority: ValidatedPairingIdentityAuthority) throws -> Bool {
+        try requirePairingPolicyPersistenceAvailable(outerPermit: nil)
+        let exact = Self.webRTCPolicyKey(for: authority)
+        let prefix = Self.webRTCPolicyPrefix(for: authority.declaredDeviceId)
+        let stored = pairingPolicyByPeerId.filter { $0.key.hasPrefix(prefix) }
+        guard !stored.isEmpty else { return false }
+        guard stored.count == 1, stored[exact] == PairingTrustDecision.alwaysAllow.rawValue,
+              try TrustedDeviceStore.shared.hasActiveWebRTCKey(authority) else {
+            throw PairingTrustResolutionError.sessionNoLongerCurrent
+        }
+        return true
+    }
+
     private func removePairingPolicies(matching candidateSet: Set<String>) throws {
-        let keysToRemove = stateKeysMatchingAliases(candidateSet, keys: pairingPolicyByPeerId.keys)
+        let prefixes = candidateSet.map(Self.webRTCPolicyPrefix(for:))
+        let comparisonKeys = pairingPolicyByPeerId.keys.filter { key in prefixes.contains { key.hasPrefix($0) } }
+        let keysToRemove = stateKeysMatchingAliases(candidateSet, keys: pairingPolicyByPeerId.keys) + comparisonKeys
         guard !keysToRemove.isEmpty else { return }
         let previous = pairingPolicyByPeerId
         let candidate = try Self.persistedPairingPolicyCandidate(
@@ -6439,6 +6467,7 @@ public class P2PConnectionManager: ObservableObject {
         let requesterIds = Self.inboundBootstrapDeviceIdCandidates(request.requesterDeviceId)
         guard let stableRequesterId = requesterIds.first else { return nil }
         return PendingRequesterProtocolIdentityBindingContext(
+            signedRequesterDeviceId: request.requesterDeviceId,
             policyKey: "PIB-1-requester|\(stableRequesterId)|\(requesterAlgorithm.rawValue)|\(requesterFingerprint)",
             requesterDeviceIds: requesterIds,
             requesterProtocolSigningAlgorithm: requesterAlgorithm,
@@ -9568,15 +9597,56 @@ public class P2PConnectionManager: ObservableObject {
         return false
     }
 
+    /// Inbound control connections may still be owned by an endpoint alias.
+    /// Only accepted PIE evidence on the same live lease identifies their recipient.
+    func prepareFileTransferPairingIdentity(with device: DiscoveredDevice) async throws -> P2PPairingIdentityBootstrapReadinessResult {
+        var exactOwner: AuthenticatedConnectionReceipt?
+        var owner = device
+        if let selected = PeerIdentityAliasResolver.persistentDeviceId(from: device.id) {
+            let owners = sessionKeys.keys.filter { peerId in
+                guard let current = exactAuthenticatedSession(for: peerId, requireConnectedStatus: true),
+                      let observation = pairingIdentityObservation(in: lastPairingIdentityExchangeReceivedAt,
+                        matching: pairingIdentityObservationAliases(for: peerId), since: .distantPast,
+                        expectedConnectionGeneration: current.receipt.lease.generation,
+                        expectedSessionId: current.receipt.sessionId),
+                      PeerIdentityAliasResolver.persistentDeviceId(from: observation.declaredDeviceId) == selected else { return false }
+                return true
+            }
+            guard owners.count <= 1 else { throw P2PError.authenticatedIdentityMismatch }
+            if let peerId = owners.first {
+                exactOwner = exactAuthenticatedSession(for: peerId, requireConnectedStatus: true)?.receipt
+                owner = canonicalizedDevice(device, canonicalPeerId: peerId)
+            } else if !hasActiveAuthenticatedSession(for: device.id) {
+                // A discovery or history row outlives its keys. Establish a fresh,
+                // normally authenticated control session before preparing any file.
+                try await connect(to: device)
+            }
+        }
+        return try await requestPairingIdentityExchangeBootstrapReadiness(
+            with: owner, requirement: .acceptedIdentity, timeout: .seconds(6), expectedOwner: exactOwner
+        )
+    }
+
     func requestPairingIdentityExchangeBootstrapReadiness(
         with device: DiscoveredDevice,
         requirement: P2PPairingIdentityBootstrapCoordinator.Requirement = .signedPQC,
         timeout: Duration = .seconds(8)
     ) async throws -> P2PPairingIdentityBootstrapReadinessResult {
-        guard let current = currentAuthenticatedSession(
-            forAnyPeerId: device.id,
-            requireConnectedStatus: true
-        ) else {
+        try await requestPairingIdentityExchangeBootstrapReadiness(
+            with: device, requirement: requirement, timeout: timeout, expectedOwner: nil
+        )
+    }
+
+    private func requestPairingIdentityExchangeBootstrapReadiness(
+        with device: DiscoveredDevice,
+        requirement: P2PPairingIdentityBootstrapCoordinator.Requirement,
+        timeout: Duration,
+        expectedOwner: AuthenticatedConnectionReceipt?
+    ) async throws -> P2PPairingIdentityBootstrapReadinessResult {
+        let session = expectedOwner.map { exactAuthenticatedSession(for: $0.lease.peerId, requireConnectedStatus: true) }
+            ?? currentAuthenticatedSession(forAnyPeerId: device.id, requireConnectedStatus: true)
+        if let expectedOwner { try requireCurrentAuthenticatedConnection(expectedOwner) }
+        guard let current = session else {
             traceAuthenticatedSessionLookupMiss(for: device.id)
             throw P2PError.noSessionKey
         }
@@ -12517,16 +12587,26 @@ public class P2PConnectionManager: ObservableObject {
         P2PConnectionEndpointPolicy.isLoopbackAddress(ipAddress)
     }
 
+    func requireRemoteFileSender(_ declaredID: String?) throws {
+        guard let remote = PeerIdentityAliasResolver.persistentDeviceId(from: declaredID) else { return }
+        let local = try localStablePersistentDeviceIdentifier()
+        if remote == PeerIdentityAliasResolver.persistentDeviceId(from: local) {
+            throw P2PError.authenticatedIdentityMismatch
+        }
+    }
+
     private func isSelfConnectionTarget(_ device: DiscoveredDevice) throws -> Bool {
         let localId = try localStableDeviceIdentifier().lowercased()
         let persistentLocalId = try localStablePersistentDeviceIdentifier().lowercased()
         let normalizedDeviceId = device.id.lowercased()
         if normalizedDeviceId == localId || normalizedDeviceId == persistentLocalId {
+            Self.sessionRuntimeDiagnosticLogger.info("stage=self_target rule=local_identity")
             return true
         }
 
         if let ipAddress = device.ipAddress,
            isLoopbackAddress(ipAddress) {
+            Self.sessionRuntimeDiagnosticLogger.info("stage=self_target rule=loopback")
             return true
         }
 

@@ -9,6 +9,39 @@ import XCTest
 final class UnifiedDeviceMessagingRuntimeTests: XCTestCase {
     private static let fingerprint = String(repeating: "a", count: 64)
 
+    func testOlderMacRecreatingAnEmptyQueueAfterMigrationPreservesTheRepository() async throws {
+        let fixture = try RuntimeFixture()
+        defer { fixture.remove() }
+        func reopen() async throws -> MessageRepositorySnapshot {
+            let runtime = try UnifiedDeviceMessagingRuntime(defaultsSuiteName: fixture.suiteName, rootURLOverride: fixture.rootURL)
+            return try await runtime.bootstrap()
+        }
+        let original = try await reopen()
+        let directory = fixture.rootURL.appendingPathComponent("OfflineQueue", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let queue = directory.appendingPathComponent("queue.json")
+        let empty = Data("[]".utf8)
+        try empty.write(to: queue)
+        let reopened = try await reopen()
+        XCTAssertEqual(original, reopened)
+        let archives = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("queue.migrated-v1-") }
+        XCTAssertEqual(archives.count, 1)
+        let archive = try XCTUnwrap(archives.first)
+        XCTAssertEqual(try Data(contentsOf: archive), empty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queue.path))
+
+        // Once the new source is recorded, a different document must still fail the original digest check.
+        try Data("[ ]".utf8).write(to: queue)
+        do {
+            _ = try await reopen()
+            XCTFail("A changed archived source must be rejected")
+        } catch let error as DeviceMessagingRepositoryError {
+            XCTAssertEqual(error, .legacySourceChanged("mac_offline_queue_json"))
+        }
+        XCTAssertEqual(try Data(contentsOf: queue), Data("[ ]".utf8))
+    }
+
     func testLegacyConversationAboveFourMiBMigratesWithoutDataLossAndReopens() async throws {
         let fixture = try RuntimeFixture()
         defer { fixture.remove() }

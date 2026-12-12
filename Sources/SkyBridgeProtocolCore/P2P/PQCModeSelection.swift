@@ -35,6 +35,14 @@ public struct PQCModeSelection: Sendable, Equatable {
         return [selected]
     }
 
+    /// Key availability may outlive a room. A fresh, identity-bound JOIN restricts
+    /// the initial offer to capabilities published by that peer in this room.
+    public static func initialWebRTCPeerSuites(keySuites: [UInt16], joinSuites: Set<UInt16>?) -> [UInt16] {
+        SignedKEMRefreshNegotiation.preferenceOrder.filter { suite in
+            keySuites.contains(suite) && (joinSuites?.contains(suite) ?? true)
+        }
+    }
+
     public func select(fromVerifiedIntersection suites: [UInt16]) throws -> UInt16 {
         guard Set(suites).count == suites.count,
               suites.allSatisfy({ SignedKEMRefreshNegotiation.preferenceOrder.contains($0) }) else {

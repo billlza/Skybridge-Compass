@@ -90,13 +90,13 @@ expected_inputs = {
     "dsp_ffmpeg": "disabled",
     "fdk_aac": "disabled",
     "feature_scope": "freerdp-core-winpr-software-gdi-bgra-classic-bitmap-nscodec-basic-input-no-client-common-no-channel-plugins",
-    "freerdp_local_patch_sha256": "48f7bf519a230a01ab25f178ff00968e78066511b76fb9db6f1a35a8691262f3",
+    "freerdp_local_patch_sha256": "b2acd5b5198b35bfa0203dcd0f6e70f1102e6c899248fa397151fd86eb6ba179",
     "freerdp_3x_deprecated": "disabled",
     "freerdp_test_scope": "winpr-synch-all",
     "jansson_local_patch_sha256": "eb7c26d605d020c60c9f25b62b43b0e229e12f0953b0fd0ba9b995026415b2a8",
     "linkage": "dynamic",
     "openssl_abi": "4",
-    "openssl_local_patch_sha256": "4e3c460e9b7f0619c80ae02bba2800ef172e4fdba07bf0b97144311774b7fb7b",
+    "openssl_local_patch_sha256": "272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014",
     "openssl_sonames": "libssl.4.dylib;libcrypto.4.dylib",
     "openssl_test_harness_jobs": "1",
     "pcsc": "disabled",
@@ -107,7 +107,7 @@ expected_inputs = {
     "runtime_remotefx": "disabled",
     "smartcard": "disabled",
     "source_revision": "embedded-and-verified",
-    "uriparser_local_patch_sha256": "65f13fb1c134ae4b06f1022d080f04124f592bf47317c389b345d948b612dca9",
+    "uriparser_local_patch_sha256": "dbec236472468d7d13c41e926798abce553b5390f6b9254cb8d87410fa09a50b",
     "warning_suppressions": "forbidden",
     "winpr_3x_deprecated": "disabled",
 }
@@ -197,14 +197,14 @@ STAGE_DIR="$WORK_DIR/stage-$ARCH"
 HEADERS_STAGE_DIR="$WORK_DIR/headers-stage-$ARCH"
 LICENSES_STAGE_DIR="$WORK_DIR/licenses-stage-$ARCH"
 DEPS_PREFIX="$(canonicalize_build_path "${SKYBRIDGE_FREERDP_DEPS_PREFIX:-$WORK_DIR/deps-$ARCH}")"
-OPENSSL_PATCH_PATH="$ROOT/Scripts/Patches/openssl-4.0.1-mkinstallvars-defaults.patch"
-OPENSSL_PATCH_SHA256="4e3c460e9b7f0619c80ae02bba2800ef172e4fdba07bf0b97144311774b7fb7b"
-FREERDP_PATCH_PATH="$ROOT/Scripts/Patches/freerdp-3.30.0-appleclang-cmake4.patch"
-FREERDP_PATCH_SHA256="48f7bf519a230a01ab25f178ff00968e78066511b76fb9db6f1a35a8691262f3"
+OPENSSL_PATCH_PATH="$ROOT/Scripts/Patches/openssl-4.1.0-mkinstallvars-defaults.patch"
+OPENSSL_PATCH_SHA256="272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014"
+FREERDP_PATCH_PATH="$ROOT/Scripts/Patches/freerdp-3.33.1-appleclang-cmake4.patch"
+FREERDP_PATCH_SHA256="b2acd5b5198b35bfa0203dcd0f6e70f1102e6c899248fa397151fd86eb6ba179"
 JANSSON_PATCH_PATH="$ROOT/Scripts/Patches/jansson-2.15.1-cmake-package-version.patch"
 JANSSON_PATCH_SHA256="eb7c26d605d020c60c9f25b62b43b0e229e12f0953b0fd0ba9b995026415b2a8"
-URIPARSER_PATCH_PATH="$ROOT/Scripts/Patches/uriparser-1.0.2-appleclang-gtest.patch"
-URIPARSER_PATCH_SHA256="65f13fb1c134ae4b06f1022d080f04124f592bf47317c389b345d948b612dca9"
+URIPARSER_PATCH_PATH="$ROOT/Scripts/Patches/uriparser-1.0.3-appleclang-gtest.patch"
+URIPARSER_PATCH_SHA256="dbec236472468d7d13c41e926798abce553b5390f6b9254cb8d87410fa09a50b"
 PATCH_SNAPSHOT_DIR="$WORK_DIR/reviewed-patches"
 OPENSSL_PATCH_INPUT="$PATCH_SNAPSHOT_DIR/$(basename "$OPENSSL_PATCH_PATH")"
 FREERDP_PATCH_INPUT="$PATCH_SNAPSHOT_DIR/$(basename "$FREERDP_PATCH_PATH")"
@@ -236,7 +236,7 @@ MACOS_SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 MACOS_SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 CLANG_PATH="$(xcrun --find clang)"
 CLANGXX_PATH="$(xcrun --find clang++)"
-XCODE_VERSION="$(xcodebuild -version | tr '\n' ';' | sed 's/;$//')"
+XCODE_VERSION="$(xcodebuild -version | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')"
 CLANG_VERSION="$(xcrun clang --version | head -n 1)"
 CMAKE_VERSION="$(cmake --version | head -n 1)"
 NINJA_VERSION="$(ninja --version)"
@@ -413,8 +413,7 @@ build_private_jansson() {
   rm -rf "$jansson_build"
   mkdir -p "$jansson_build_source"
   git -C "$jansson_src" archive --format=tar HEAD | tar -xf - -C "$jansson_build_source"
-  git -C "$jansson_build_source" apply --check "$JANSSON_PATCH_INPUT"
-  git -C "$jansson_build_source" apply "$JANSSON_PATCH_INPUT"
+  patch --batch --forward -F 0 -d "$jansson_build_source" -p1 <"$JANSSON_PATCH_INPUT"
   cmake -S "$jansson_build_source" -B "$jansson_build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX" \
@@ -487,8 +486,7 @@ build_private_uriparser() {
   rm -rf "$uriparser_build"
   mkdir -p "$uriparser_build_source"
   git -C "$uriparser_src" archive --format=tar HEAD | tar -xf - -C "$uriparser_build_source"
-  git -C "$uriparser_build_source" apply --check "$URIPARSER_PATCH_INPUT"
-  git -C "$uriparser_build_source" apply "$URIPARSER_PATCH_INPUT"
+  patch --batch --forward -F 0 -d "$uriparser_build_source" -p1 <"$URIPARSER_PATCH_INPUT"
   cmake -S "$uriparser_build_source" -B "$uriparser_build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX" \
@@ -535,8 +533,7 @@ rm -rf "$FREERDP_BUILD_SOURCE_DIR"
 mkdir -p "$FREERDP_BUILD_SOURCE_DIR"
 git -C "$SRC_DIR" archive --format=tar HEAD | tar -xf - -C "$FREERDP_BUILD_SOURCE_DIR"
 printf '%s\n' "$FREERDP_COMMIT" >"$FREERDP_BUILD_SOURCE_DIR/.source_version"
-git -C "$FREERDP_BUILD_SOURCE_DIR" apply --check "$FREERDP_PATCH_INPUT"
-git -C "$FREERDP_BUILD_SOURCE_DIR" apply "$FREERDP_PATCH_INPUT"
+patch --batch --forward -F 0 -d "$FREERDP_BUILD_SOURCE_DIR" -p1 <"$FREERDP_PATCH_INPUT"
 
 rm -rf "$LICENSES_STAGE_DIR"
 mkdir -p "$LICENSES_STAGE_DIR"
@@ -717,9 +714,9 @@ PY
 
 find "$HEADERS_STAGE_DIR" -type d -exec chmod 755 {} +
 find "$HEADERS_STAGE_DIR" -type f -exec chmod 644 {} +
-grep -Fq '#define FREERDP_VERSION_FULL "3.30.0"' \
+grep -Fxq "#define FREERDP_VERSION_FULL \"$FREERDP_VERSION\"" \
   "$HEADERS_STAGE_DIR/include/freerdp/version.h" \
-  || { echo "❌ generated FreeRDP headers are not 3.30.0" >&2; exit 1; }
+  || { echo "❌ generated FreeRDP headers are not $FREERDP_VERSION" >&2; exit 1; }
 
 [[ -f "$HEADERS_OUT_DIR/README.md" ]] \
   || { echo "❌ missing maintained FreeRDP header README" >&2; exit 1; }

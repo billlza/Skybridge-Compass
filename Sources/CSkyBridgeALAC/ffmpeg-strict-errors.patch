@@ -1,31 +1,65 @@
+diff --git a/libavcodec/alac.c b/libavcodec/alac.c
+index f91288e..f9980b8 100644
 --- a/libavcodec/alac.c
 +++ b/libavcodec/alac.c
-@@ -156,0 +157,2 @@
+@@ -154,6 +154,8 @@ static int rice_decompress(ALACContext *alac, int32_t *output_buffer,
+                     av_log(alac->avctx, AV_LOG_ERROR,
+                            "invalid zero block size of %d %d %d\n", block_size,
+                            nb_samples, i);
 +                    if (alac->avctx->err_recognition & AV_EF_EXPLODE)
 +                        return AVERROR_INVALIDDATA;
-@@ -456 +458 @@
+                     block_size = nb_samples - i - 1;
+                 }
+                 memset(&output_buffer[i + 1], 0,
+@@ -453,7 +455,7 @@ static int alac_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+         ret = decode_element(avctx, frame,
+                              ff_alac_channel_layout_offsets[alac->channels - 1][ch],
+                              channels);
 -        if (ret < 0 && get_bits_left(&alac->gb))
 +        if (ret < 0 && (get_bits_left(&alac->gb) || (avctx->err_recognition & AV_EF_EXPLODE)))
-@@ -468,0 +471,2 @@
+             return ret;
+ 
+         ch += channels;
+@@ -466,12 +468,17 @@ static int alac_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+     if (avpkt->size * 8 - get_bits_count(&alac->gb) > 8) {
+         av_log(avctx, AV_LOG_ERROR, "Error : %d bits left\n",
+                avpkt->size * 8 - get_bits_count(&alac->gb));
 +        if (avctx->err_recognition & AV_EF_EXPLODE)
 +            return AVERROR_INVALIDDATA;
-@@ -473 +477 @@
+     }
+ 
+     if (alac->channels == ch && alac->nb_samples)
+         *got_frame_ptr = 1;
 -    else
 +    else {
-@@ -474,0 +479,3 @@
+         av_log(avctx, AV_LOG_WARNING, "Failed to decode all channels\n");
 +        if (avctx->err_recognition & AV_EF_EXPLODE)
 +            return AVERROR_INVALIDDATA;
 +    }
-@@ -632,0 +640,6 @@
+ 
+     return avpkt->size;
+ }
+@@ -630,3 +637,9 @@ const FFCodec ff_alac_decoder = {
+     .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,
+     .p.priv_class   = &alac_class
+ };
 +
 +/* SkyBridge strict ALAC provider contract, revision 1. Error behavior is opt-in via AV_EF_EXPLODE. */
 +unsigned avcodec_alac_strict_errors_version(void)
 +{
 +    return 1;
 +}
+diff --git a/libavcodec/avcodec.h b/libavcodec/avcodec.h
+index 6bce0d3..54cbe26 100644
 --- a/libavcodec/avcodec.h
 +++ b/libavcodec/avcodec.h
-@@ -2116,0 +2117,3 @@
-+
+@@ -2098,6 +2098,9 @@ typedef struct AVSubtitle {
+  */
+ unsigned avcodec_version(void);
+ 
 +/** SkyBridge ALAC strict-error provider contract revision (requires AV_EF_EXPLODE). */
 +unsigned avcodec_alac_strict_errors_version(void);
++
+ /**
+  * Return the libavcodec build-time configuration.
+  */

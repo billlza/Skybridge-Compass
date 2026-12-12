@@ -90,7 +90,7 @@
 "sidebar.settings" = "设置";
 
 /* Quantum */
-"quantum.title" = "量子通信";
+"quantum.title" = "量子安全";
 "quantum.subtitle" = "已集成至文件传输与远程桌面";
 
 /* Dashboard Stats */
@@ -180,6 +180,13 @@
 
 /* Settings */
 "settings.header.title" = "设置";
+"settings.detail.background" = "启动与背景";
+"settings.detail.connections" = "带宽与连接";
+"settings.detail.devices" = "剪贴板与设备提醒";
+"settings.detail.transfers" = "传输偏好";
+"settings.detail.permissions" = "系统授权详情";
+"settings.detail.advanced" = "天气与 SSH";
+"settings.detail.about" = "关于云桥司南";
 "settings.tab.general" = "通用";
 "settings.tab.network" = "网络";
 "settings.tab.devices" = "设备";
@@ -286,6 +293,13 @@
 "discovery.mode.subtitle.connectionCode" = "短期连接码";
 
 /* Cloud Link Section */
+"discovery.icloud.status.idle" = "尚未刷新";
+"discovery.icloud.status.unavailable" = "iCloud 清单不可用";
+"discovery.icloud.identityUnavailable" = "macOS 尚未向 SkyBridge 提供 iCloud 身份。请打开「系统设置 → Apple 账户 → iCloud」，按页面提示完成设置，再回到这里刷新。";
+"discovery.icloud.missingEntitlement" = "此版本缺少读取 SkyBridge iCloud 清单所需的签名授权。";
+"discovery.icloud.accountChanged" = "此 Mac 的 iCloud 账户已变化。请等 iCloud 完成账户切换后刷新。";
+"discovery.icloud.syncUnavailable" = "iCloud 未能同步 SkyBridge 的设备记录。请检查 iCloud 服务状态后刷新。";
+"discovery.icloud.publishUnavailable" = "SkyBridge 未能发布本机设备记录。";
 "discovery.icloud.status.syncing" = "同步中...";
 "discovery.icloud.status.synced" = "已同步";
 "discovery.icloud.noDevices.title" = "未发现设备";
@@ -942,7 +956,7 @@
 "monitor.action.stop" = "停止监控";
 "monitor.waiting.cpuStable" = "正在等待CPU负载平稳...";
 "monitor.waiting.tip" = "系统将在CPU负载稳定后自动开始监控\n（预计10-15秒）";
-"monitor.helper.suggest" = "建议启用『高级监控』（需管理员权限），以准确获取GPU功耗/温度/风扇等系统级数据。";
+"monitor.helper.suggest" = "当前账户无法读取部分传感器。可授权高级监控服务查询硬件支持的其他读数。";
 "monitor.helper.enable" = "启用高级监控…";
 "monitor.helper.uninstall.tip" = "可卸载提权 Helper 以恢复系统默认状态。";
 "monitor.helper.uninstall" = "卸载 Helper…";
@@ -1379,3 +1393,81 @@
 "audio.pcm.system.approval" = "仅允许这一次 PCM 系统播放。传输不增加有损编码，输出允许系统混音；不承诺从音乐原文件到扬声器逐样本一致。";
 "audio.pcm.system.playing" = "正在原样接收 PCM，并由系统播放。系统混音、音量和设备处理仍可能改变最终样本。关闭此窗口会停止播放。";
 "audio.pcm.system.format_mismatch" = "当前输出格式与收到的 PCM 不匹配。请在“音频 MIDI 设置”中选择匹配的采样率和声道，或更换输出设备后重新开始。";
+
+// Recipient selection and file delivery receipts
+"fileTransfer.batch.possiblyDelivered" = "对方可能已经收到这个文件";
+"fileTransfer.batch.retryConfirmed" = "我已核对，需要重新发送";
+"fileTransfer.batch.checkReceiptFirst" = "请先查看对方的收件记录。重新发送可能产生第二份文件。";
+"fileTransfer.batch.transferStatus" = "传输状态";
+"fileTransfer.batch.invitation" = "扫码或使用连接码";
+"fileTransfer.batch.recipient" = "收件设备";
+"fileTransfer.batch.ready" = "安全连接已就绪";
+"fileTransfer.batch.disconnected" = "原连接已断开，请重新选择原设备";
+"fileTransfer.batch.hideList" = "收起设备列表";
+"fileTransfer.batch.chooseDevice" = "选择设备";
+"fileTransfer.batch.changeConnection" = "更改连接";
+"fileTransfer.batch.chooseNearby" = "选择附近设备建立安全连接，或使用连接码。";
+"fileTransfer.batch.authenticated" = "已安全连接";
+"fileTransfer.batch.nearby" = "附近设备";
+"fileTransfer.batch.chooseAuthenticated" = "请选择已安全连接的收件设备。";
+"fileTransfer.batch.connecting" = "正在连接…";
+"fileTransfer.batch.connect" = "连接";
+"fileTransfer.batch.lan" = "局域网";
+"fileTransfer.batch.remote" = "跨网连接";
+"fileTransfer.batch.checkedReceipt" = "已查看对端收件记录…";
+"fileTransfer.batch.clearPending" = "清空待发文件";
+"fileTransfer.batch.regularFilesOnly" = "请选择要发送的文件。文件夹请先压缩为 ZIP，再选择压缩文件。";
+"fileTransfer.batch.dropFailed" = "无法读取拖入的文件。";
+"fileTransfer.batch.localNetworkPermission" = "请在系统设置 → 隐私与安全性 → 本地网络中允许 SkyBridge 访问本地网络。";
+"fileTransfer.batch.secureConnectionLost" = "安全连接已断开，这不代表设备离线。请重新连接原设备。";
+"fileTransfer.batch.refreshOriginal" = "请在原设备上打开 SkyBridge，再刷新收件设备。";
+"fileTransfer.batch.interrupted" = "传输已中断。请核对原设备的连接和收件记录。";
+"fileTransfer.batch.folderContents" = "从文件夹选择文件";
+"fileTransfer.batch.resumeTo" = "继续发送给 %@";
+"fileTransfer.batch.resumeProgress" = "中断前已发送 %@。续传时会从接收设备确认的位置继续。";
+"fileTransfer.batch.sendTo" = "发送给 %@（%ld 个文件）";
+"fileTransfer.batch.sending" = "正在发送 %@ · 已收到 %ld 份回执";
+"fileTransfer.batch.received" = "%@ 已确认收到 %ld 个文件";
+"fileTransfer.batch.noReceipt" = "未收到 %@ 的回执";
+"fileTransfer.batch.stopped" = "已停止发送 %@";
+"fileTransfer.batch.retained" = "已确认 %ld 个。待发文件保留在此，后续文件不会自动发送。";
+"fileTransfer.batch.returnToFiles" = "返回文件传输";
+"fileTransfer.batch.advancedConnection" = "高级连接详情";
+"fileTransfer.batch.identityConflict" = "设备身份与记录不一致。请在两端重新核对设备，文件仍在待发列表。";
+"fileTransfer.batch.incompatible" = "两台设备当前没有共同的安全连接方式。请检查两端的高级连接设置。";
+"fileTransfer.batch.unreachable" = "暂时联系不到这台设备。请在对端打开 SkyBridge，或使用连接码。";
+"fileTransfer.batch.cancelled" = "连接已取消，待发文件已保留。";
+"fileTransfer.batch.verificationFailed" = "未能确认安全连接。请检查两台设备的配对提示。";
+"fileTransfer.batch.noReceiveChannel" = "已连接 %@，当前连接尚无已验证的文件接收通道。可以尝试连接码，待发文件会保留。";
+
+"monitor.live.title" = "实时监控";
+"monitor.live.summary" = "系统资源、网络流量和硬件传感器";
+"monitor.live.noSample" = "暂无读数";
+"monitor.live.cpuInterval" = "采样间隔内的使用率";
+"monitor.live.memory" = "已用内存";
+"monitor.live.disk" = "磁盘占用";
+"monitor.live.volume" = "个人目录所在卷";
+"monitor.live.throughput" = "网络吞吐量";
+"monitor.live.primary" = "IPv4 / IPv6 默认接口，收发分计";
+"monitor.live.thermalPressure" = "系统热压力";
+"monitor.live.resources" = "资源状态";
+"monitor.live.thresholds" = "按 CPU、内存、磁盘阈值及系统压力评估";
+"monitor.live.memoryPressure" = "内存压力";
+"monitor.live.memoryPressureSource" = "macOS 内核报告";
+"monitor.live.normal" = "正常";
+"monitor.live.elevated" = "偏高";
+"monitor.live.critical" = "严重";
+"monitor.live.dieTemperature" = "芯片温度";
+"monitor.live.temperatureSource" = "CPU 与 GPU 温度传感器";
+"monitor.live.fans" = "风扇转速";
+"monitor.live.fanSource" = "硬件实测转数 / 分钟";
+"monitor.live.traffic" = "下载与上传";
+"monitor.live.power" = "芯片功耗";
+"monitor.live.powerSource" = "硬件计数器报告的各组件功耗";
+"monitor.live.trend" = "变化趋势";
+"monitor.live.exceeded" = "达到警戒阈值";
+"monitor.live.within" = "阈值内";
+"monitor.live.paused" = "已暂停";
+"monitor.live.start" = "开始监控";
+"monitor.live.firstSample" = "正在采集首个样本";
+"monitor.live.optionalService" = "可选传感器服务…";

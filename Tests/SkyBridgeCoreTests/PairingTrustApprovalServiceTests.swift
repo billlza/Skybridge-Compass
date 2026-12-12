@@ -4,6 +4,77 @@ import XCTest
 @available(macOS 14.0, iOS 17.0, *)
 @MainActor
 final class PairingTrustApprovalServiceTests: XCTestCase {
+    func testPendingWebRTCExchangeKeepsLivenessAndCommitsOnlyDisplayedMetadata() async throws {
+        let service = PairingTrustApprovalService(policyForTesting: [:])
+        service.setPolicySaveResultOverrideForTesting(true)
+        let gate = WebRTCPairingApprovalGate()
+        let key = KEMPublicKeyInfo(suiteWireId: CryptoSuite.xwingMLDSA.wireId,
+                                   publicKey: Data(repeating: 0x24, count: 1_216))
+        func exchange(name: String, sentAt: TimeInterval) -> AppMessage.PairingIdentityExchangePayload {
+            .init(deviceId: "phone", kemPublicKeys: [key], deviceName: name,
+                  sentAt: Date(timeIntervalSince1970: sentAt))
+        }
+        let request = PairingTrustApprovalService.Request(peerEndpoint: "test", declaredDeviceId: "phone",
+                                                          displayName: "Phone", kemKeyCount: 1)
+        let completed = expectation(description: "approved original exchange")
+        let admission = gate.start(for: exchange(name: "Phone", sentAt: 0)) { owner in
+            let decision = await service.decide(for: request, isCurrent: { gate.owns(owner) })
+            XCTAssertEqual(decision, .allowOnce)
+            if gate.owns(owner), decision == .allowOnce { gate.recordCommit(owner) }
+            completed.fulfill()
+        }
+        XCTAssertEqual(admission, .started)
+        _ = try await waitForPendingRequest(service, matching: request.id)
+        // Feed the same cadence as the wire over 18 virtual seconds, without sleeping in CI.
+        var lastHeartbeat: Int?
+        for seconds in stride(from: 0, through: 18, by: 3) {
+            let heartbeat = AppMessage.heartbeat(.init(deviceId: "phone"))
+            XCTAssertTrue(gate.blocksBusiness)
+            XCTAssertTrue(WebRTCPairingApprovalGate.admitsWhilePending(heartbeat))
+            XCTAssertEqual(WebRTCBootstrapAppMessagePolicy.admission(for: heartbeat), .consumeLivenessLocally)
+            XCTAssertLessThan(seconds - (lastHeartbeat ?? 0), 12)
+            lastHeartbeat = seconds
+            await Task.yield()
+        }
+        XCTAssertEqual(service.pendingRequest?.id, request.id)
+        XCTAssertFalse(WebRTCPairingApprovalGate.admitsWhilePending(.clipboard(.init(mimeType: "text/plain", dataBase64: "YQ=="))))
+        XCTAssertEqual(gate.start(for: exchange(name: "Phone", sentAt: 19)) { _ in XCTFail("duplicate spawned work") }, .duplicate)
+        XCTAssertEqual(gate.start(for: exchange(name: "Other name", sentAt: 19)) { _ in XCTFail("substituted metadata") }, .busy)
+        service.resolve(request, decision: .allowOnce)
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertFalse(gate.blocksBusiness)
+    }
+
+    func testWebRTCLiveDecisionCannotCoalesceOrPersistAfterOwnerRetires() async throws {
+        let service = PairingTrustApprovalService(policyForTesting: [:])
+        service.setPolicySaveResultOverrideForTesting(true)
+        let gate = WebRTCPairingApprovalGate()
+        let request = PairingTrustApprovalService.Request(peerEndpoint: "RTC", declaredDeviceId: "phone",
+                                                          policyBindingKey: "phone|bound", displayName: "Phone", kemKeyCount: 1)
+        let second = PairingTrustApprovalService.Request(peerEndpoint: "another RTC", declaredDeviceId: "phone",
+                                                         policyBindingKey: "phone|bound", displayName: "Second", kemKeyCount: 1)
+        let exchange = AppMessage.PairingIdentityExchangePayload(
+            deviceId: "phone", kemPublicKeys: [.init(suiteWireId: CryptoSuite.xwingMLDSA.wireId,
+                                                     publicKey: Data(repeating: 0x42, count: 1_216))])
+        let finished = expectation(description: "retired waiter finished")
+        XCTAssertEqual(gate.start(for: exchange) { owner in
+            let decision = await service.decide(for: request, isCurrent: { gate.owns(owner) })
+            XCTAssertEqual(decision, .reject)
+            gate.recordCommit(owner)
+            finished.fulfill()
+        }, .started)
+        _ = try await waitForPendingRequest(service, matching: request.id)
+        let unrelated = await service.decide(for: second, isCurrent: { true })
+        XCTAssertEqual(unrelated, .reject)
+        XCTAssertEqual(service.pendingRequest?.id, request.id)
+        gate.invalidate()
+        service.resolve(request, decision: .alwaysAllow)
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertTrue(gate.blocksBusiness)
+        let saved = await service.persistedPolicyDecision(for: request)
+        XCTAssertNil(saved)
+    }
+
     func testStaleResolutionCannotChangeCurrentPolicy() async throws {
         let service = PairingTrustApprovalService.shared
         service.userDismissedCurrentPrompt()

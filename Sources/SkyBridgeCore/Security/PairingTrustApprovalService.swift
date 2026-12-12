@@ -18,8 +18,11 @@ public final class PairingTrustApprovalService: ObservableObject {
         case reject
     }
     
+    public enum WebRTCApprovalMode: Sendable, Equatable { case numberComparison, sessionOnly }
+
     public struct Request: Identifiable, Sendable, Equatable {
         public let id: UUID
+        public let webRTCMode: WebRTCApprovalMode?
         public let peerEndpoint: String
         public let declaredDeviceId: String
         public let policyBindingKey: String?
@@ -38,6 +41,7 @@ public final class PairingTrustApprovalService: ObservableObject {
         
         public init(
             id: UUID = UUID(),
+            webRTCMode: WebRTCApprovalMode? = nil,
             peerEndpoint: String,
             declaredDeviceId: String,
             policyBindingKey: String? = nil,
@@ -55,6 +59,7 @@ public final class PairingTrustApprovalService: ObservableObject {
             receivedAt: Date = Date()
         ) {
             self.id = id
+            self.webRTCMode = webRTCMode
             self.peerEndpoint = peerEndpoint
             self.declaredDeviceId = declaredDeviceId
             self.policyBindingKey = policyBindingKey
@@ -100,18 +105,21 @@ public final class PairingTrustApprovalService: ObservableObject {
     /// Only that exact caller may retire this informational presentation.
     private var informationalRequesterDisplayOwner: UUID?
     
-    nonisolated private static let policyStore = CodablePersistenceStore<[String: String]>(
+    nonisolated private static let defaultPolicyStore = CodablePersistenceStore<[String: String]>(
         location: .protectedApplicationSupport(
             path: "PairingTrust/policy.json",
             legacyUserDefaultsKey: "com.skybridge.pairingTrust.policy.v1"
         )
     )
+    private let policyStore: CodablePersistenceStore<[String: String]>
     private let logger = Logger(subsystem: "com.skybridge.compass", category: "PairingTrustApproval")
     private nonisolated static var protocolIdentityLogRedaction: String { "<redacted>" }
     
     /// deviceId -> decisionRawValue (persists "alwaysAllow" and "reject"; allowOnce is not persisted)
     private var policyByDeviceId: [String: String] = [:]
     private let policyLoadTask: Task<[String: String]?, Error>
+    private var policyWriteTail: (id: UUID, task: Task<Bool, Never>)?
+    private var pendingPolicyWrites = 0
     private var policyLoaded = false
     private var policyLoadFailed = false
     
@@ -125,6 +133,7 @@ public final class PairingTrustApprovalService: ObservableObject {
     private static let maximumDeviceIdLength = 256
     private let decisionTimeout: Duration = .seconds(180)
     private var waitersByRequestId: [UUID: [UUID: DecisionWaiter]] = [:]
+    private var liveDecisionOwner: (id: UUID, isCurrent: @MainActor @Sendable () -> Bool)?
     private var earlyDecisionByRequestId: [UUID: Decision] = [:]
     private var resolutionTasksByRequestId: [UUID: Task<Void, Never>] = [:]
     private var requestIDsWithoutActiveWaiters: Set<UUID> = []
@@ -194,6 +203,8 @@ public final class PairingTrustApprovalService: ObservableObject {
 
     /// Isolated UI tests must not initialize or mutate the user's policy store.
     init(policyForTesting: [String: Decision]) {
+        policyStore = Self.defaultPolicyStore
+        policySaveResultOverrideForTesting = true
         policyByDeviceId = policyForTesting.mapValues(\.rawValue)
         policyLoaded = true
         policyLoadTask = Task { nil }
@@ -222,9 +233,10 @@ public final class PairingTrustApprovalService: ObservableObject {
     }
 #endif
     
-    private init() {
+    init(policyStore: CodablePersistenceStore<[String: String]> = defaultPolicyStore) {
+        self.policyStore = policyStore
         policyLoadTask = Task.detached(priority: .utility) {
-            try Self.policyStore.loadOrThrow()
+            try policyStore.loadOrThrow()
         }
         logger.info("🔐 PairingTrustApprovalService initialized")
     }
@@ -247,6 +259,19 @@ public final class PairingTrustApprovalService: ObservableObject {
         return "\(normalizedDeviceId)|\(normalizedAlgorithm)|\(normalizedFingerprint)"
     }
     
+    /// Read the already-loaded decision for this exact signing authority. Unknown or revoked peers cannot share iCloud data.
+    func remembersWebRTCDevice(_ id: String, algorithm: String, fingerprint: String) -> Bool {
+        guard policyLoaded, !policyLoadFailed,
+              let binding = Self.policyBindingKey(declaredDeviceId: id, algorithmRawValue: algorithm,
+                                                  protocolPublicKeyFingerprint: fingerprint),
+              policyByDeviceId[id] != Decision.reject.rawValue,
+              policyByDeviceId[binding] != Decision.reject.rawValue else { return false }
+        let suffix = "|" + WebRTCPairingSASDecision.capability
+        let expected = binding + suffix
+        return policyByDeviceId[expected] == Decision.alwaysAllow.rawValue &&
+            policyByDeviceId.keys.filter { $0.hasPrefix(id + "|") && $0.hasSuffix(suffix) }.allSatisfy { $0 == expected }
+    }
+
     private func ensurePolicyLoaded() async -> Bool {
         if policyLoaded { return true }
         if policyLoadFailed { return false }
@@ -279,8 +304,8 @@ public final class PairingTrustApprovalService: ObservableObject {
         }
 #endif
         do {
-            try await Task.detached(priority: .utility) {
-                try Self.policyStore.save(snapshot)
+            try await Task.detached(priority: .utility) { [policyStore] in
+                try policyStore.save(snapshot)
             }.value
             return true
         } catch {
@@ -289,43 +314,84 @@ public final class PairingTrustApprovalService: ObservableObject {
         }
     }
     
+    /// Derive each snapshot after the previous durable write, including removals from another session.
+    private func mutatePolicy(_ change: @escaping @MainActor (inout [String: String]) -> Bool) async -> Bool {
+        guard pendingPolicyWrites < Self.maximumApprovedProtocolIdentityContexts else { return false }
+        pendingPolicyWrites += 1
+        let previous = policyWriteTail?.task
+        let id = UUID()
+        let task = Task { @MainActor [self] in
+            _ = await previous?.value
+            var updatedPolicy = policyByDeviceId
+            guard change(&updatedPolicy), updatedPolicy.count <= Self.maximumPolicyEntries else { return false }
+            if updatedPolicy == policyByDeviceId { return true }
+            guard await savePolicySnapshot(updatedPolicy) else { return false }
+            policyByDeviceId = updatedPolicy
+            return true
+        }
+        policyWriteTail = (id, task)
+        let result = await task.value
+        pendingPolicyWrites -= 1
+        if policyWriteTail?.id == id { policyWriteTail = nil }
+        return result
+    }
+
     /// Clear persisted policy for a device (used when user removes trust).
     @discardableResult
     public func clearPolicy(for declaredDeviceId: String) async -> Bool {
         guard await ensurePolicyLoaded() else { return false }
         let trimmedDeviceId = declaredDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedDeviceId.isEmpty else { return false }
-        let keysToRemove = policyByDeviceId.keys.filter {
-            $0 == trimmedDeviceId || $0.hasPrefix("\(trimmedDeviceId)|")
+        return await mutatePolicy { policy in
+            policy = policy.filter { $0.key != trimmedDeviceId && !$0.key.hasPrefix(trimmedDeviceId + "|") }
+            return true
         }
-        guard !keysToRemove.isEmpty else { return true }
-        var updatedPolicy = policyByDeviceId
-        for key in keysToRemove {
-            updatedPolicy.removeValue(forKey: key)
-        }
-        guard await savePolicySnapshot(updatedPolicy) else { return false }
-        policyByDeviceId = updatedPolicy
-        logger.info("🔓 Cleared pairing trust policy for deviceId=\(trimmedDeviceId, privacy: .private)")
-        return true
     }
     
     /// Ask the user to approve a pairing/trust request, or return immediately if a policy exists.
-    public func decide(for request: Request) async -> Decision {
-        guard await ensurePolicyLoaded() else { return .reject }
+    public func decide(
+        for request: Request,
+        comparisonCode: String? = nil,
+        isCurrent: (@MainActor @Sendable () -> Bool)? = nil
+    ) async -> Decision {
+        guard await ensurePolicyLoaded(), !Task.isCancelled, isCurrent?() != false else { return .reject }
         guard isValidRequest(request) else {
             logger.warning("Rejected malformed pairing/trust request")
             return .reject
         }
-        if let policy = await persistedPolicyDecision(for: request) {
-            return policy
+        if let mode = request.webRTCMode {
+            guard let binding = request.policyBindingKey,
+                  binding == Self.policyBindingKey(declaredDeviceId: request.declaredDeviceId,
+                                                   algorithmRawValue: request.protocolIdentityAlgorithm ?? "",
+                                                   protocolPublicKeyFingerprint: request.protocolIdentityFingerprint ?? ""),
+                  isCurrent != nil else { return .reject }
+            if await persistedPolicyDecision(for: request) == .reject { return .reject }
+            let remembered = binding + "|" + WebRTCPairingSASDecision.capability
+            let prefix = request.declaredDeviceId + "|"
+            let rememberedForDevice = policyByDeviceId.keys.filter { $0.hasPrefix(prefix) && $0.hasSuffix("|" + WebRTCPairingSASDecision.capability) }
+            guard rememberedForDevice.allSatisfy({ $0 == remembered }), rememberedForDevice.isEmpty || mode == .numberComparison else { return .reject }
+            if mode == .numberComparison {
+                guard let comparisonCode, Self.isValidShortAuthenticationString(comparisonCode) else { return .reject }
+                if policyByDeviceId[remembered] == Decision.alwaysAllow.rawValue {
+                    return isCurrent?() == true ? .alwaysAllow : .reject
+                }
+            }
+        } else if let policy = await persistedPolicyDecision(for: request) {
+            return !Task.isCancelled && isCurrent?() != false ? policy : .reject
         }
+        guard !Task.isCancelled, isCurrent?() != false else { return .reject }
 
         let deviceId = request.declaredDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Only one prompt at a time (keep first to avoid UI spam).
         clearCompletedPromptBeforeNewAuthorization()
+        if let owner = liveDecisionOwner, let stale = pendingRequest,
+           owner.id == stale.id, !owner.isCurrent(), !isPendingResolutionInFlight {
+            finishResolution(request: stale, decision: .reject)
+        }
         if let pendingRequest {
-            if isSameTrustRequest(pendingRequest, request) {
+            if isCurrent == nil, liveDecisionOwner?.id != pendingRequest.id,
+               isSameTrustRequest(pendingRequest, request) {
                 guard (waitersByRequestId[pendingRequest.id]?.count ?? 0)
                         < Self.maximumCoalescedWaiters else {
                     logger.warning("Pairing approval waiter limit reached")
@@ -341,9 +407,11 @@ public final class PairingTrustApprovalService: ObservableObject {
         pendingDecision = nil
         isPendingResolutionInFlight = false
         pendingResolutionNotice = nil
-        pendingVerificationCode = nil
-        pendingVerificationSuite = nil
-        pendingVerificationUpdatedAt = nil
+        pendingVerificationCode = request.webRTCMode == .numberComparison ? comparisonCode : nil
+        pendingVerificationSuite = pendingVerificationCode == nil ? nil : WebRTCPairingSASDecision.capability
+        pendingVerificationUpdatedAt = pendingVerificationCode == nil ? nil : Date()
+        if let isCurrent { liveDecisionOwner = (request.id, isCurrent) }
+        defer { if liveDecisionOwner?.id == request.id { liveDecisionOwner = nil } }
         pendingRequest = request
         logger.info("🔔 Pairing/trust approval required: name=\(request.displayName, privacy: .private) deviceId=\(deviceId, privacy: .private)")
         
@@ -524,7 +592,7 @@ public final class PairingTrustApprovalService: ObservableObject {
     /// Update the transcript-bound pairing verification code for the current prompt (if it matches the declared deviceId).
     public func updateVerificationCode(declaredDeviceId: String, sessionKeys: SessionKeys) {
         let deviceId = declaredDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let req = pendingRequest,
+        guard let req = pendingRequest, req.webRTCMode == nil,
               req.declaredDeviceId.trimmingCharacters(in: .whitespacesAndNewlines) == deviceId else { return }
         pendingVerificationCode = sessionKeys.pairingVerificationCode()
         pendingVerificationSuite = sessionKeys.negotiatedSuite.rawValue
@@ -1041,30 +1109,21 @@ public final class PairingTrustApprovalService: ObservableObject {
             return decision
         }
 
-        var updatedPolicy = policyByDeviceId
         let deviceId = request.declaredDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let bindingKey = request.policyBindingKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !bindingKey.isEmpty {
-            updatedPolicy[bindingKey] = decision.rawValue
-        } else if !deviceId.isEmpty {
-            if decision == .alwaysAllow {
-                pendingResolutionNotice = "已允许本次连接，但缺少协议身份绑定，不能保存“始终允许”。下次连接仍会再次询问。"
-                return .allowOnce
-            }
-            updatedPolicy[deviceId] = decision.rawValue
+        let binding = request.policyBindingKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let policyKey: String
+        if let binding, !binding.isEmpty { policyKey = binding }
+        else if !deviceId.isEmpty, decision == .reject { policyKey = deviceId }
+        else {
+            pendingResolutionNotice = "已允许本次连接，但缺少协议身份绑定，不能保存“始终允许”。下次连接仍会再次询问。"
+            return .allowOnce
         }
-        guard updatedPolicy.count <= Self.maximumPolicyEntries else {
-            logger.error("Pairing trust policy capacity reached; refusing new policy")
-            return .reject
-        }
-        guard await savePolicySnapshot(updatedPolicy) else { return .reject }
-        policyByDeviceId = updatedPolicy
-        return decision
+        return await mutatePolicy { policy in policy[policyKey] = decision.rawValue; return true } ? decision : .reject
     }
 
     /// Resolve a pending request from UI.
     public func resolve(_ request: Request, decision: Decision) {
-        guard pendingRequest?.id == request.id else {
+        guard pendingRequest == request, pendingDecision == nil else {
             logger.warning("Ignored stale pairing/trust resolution")
             return
         }
@@ -1072,7 +1131,21 @@ public final class PairingTrustApprovalService: ObservableObject {
             logger.warning("Ignored duplicate pairing/trust resolution")
             return
         }
+        let liveOwner = liveDecisionOwner.flatMap { $0.id == request.id ? $0 : nil }
+        if let liveOwner, !liveOwner.isCurrent() {
+            finishResolution(request: request, decision: .reject)
+            return
+        }
 
+        if let mode = request.webRTCMode {
+            // Save a remembered comparison only after the peer has independently approved this epoch.
+            let vote: Decision = (mode == .sessionOnly && decision == .alwaysAllow) ? .allowOnce : decision
+            finishResolution(request: request, decision: vote)
+            if mode == .numberComparison, vote != .reject {
+                pendingResolutionNotice = "本机已确认，正在等待另一台设备确认。"
+            }
+            return
+        }
         isPendingResolutionInFlight = true
         pendingResolutionNotice = nil
         if let waiters = waitersByRequestId[request.id] {
@@ -1113,10 +1186,40 @@ public final class PairingTrustApprovalService: ObservableObject {
 
         let resolutionTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            if let liveOwner, !liveOwner.isCurrent() {
+                finishResolution(request: request, decision: .reject)
+                return
+            }
             let effectiveDecision = await persistPolicyDecision(decision, for: request)
             finishResolution(request: request, decision: effectiveDecision)
         }
         resolutionTasksByRequestId[request.id] = resolutionTask
+    }
+
+    func endUnconfirmedWebRTCRequest(_ id: UUID) {
+        guard let request = pendingRequest, request.id == id, request.webRTCMode != nil else { return }
+        if waitersByRequestId[id] != nil { finishResolution(request: request, decision: .reject) }
+        else { userDismissedCurrentPrompt() }
+    }
+
+    func finishWebRTCComparison(_ request: Request, proof: WebRTCPairingSAS.MutualApproval,
+                                isCurrent: @escaping @MainActor () -> Bool) async throws {
+        let remember = proof.remember
+        guard isCurrent(), request.webRTCMode == .numberComparison,
+              request.id == proof.requestID, request.policyBindingKey == proof.identityBinding else {
+            throw WebRTCPairingSASError.retired
+        }
+        if remember {
+            let key = proof.identityBinding + "|" + WebRTCPairingSASDecision.capability
+            guard await mutatePolicy({ policy in
+                guard isCurrent() else { return false }
+                policy[key] = Decision.alwaysAllow.rawValue
+                return true
+            }) else { throw WebRTCPairingSASError.invalidDecision }
+        }
+        if pendingRequest?.id == request.id {
+            pendingResolutionNotice = remember ? "两台设备已确认。此 Mac 已记住对方的签名身份。" : "两台设备已确认，仅本次连接有效。"
+        }
     }
 
     private func waitForDecision(requestId: UUID) async -> Decision {

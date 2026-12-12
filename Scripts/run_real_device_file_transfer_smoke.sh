@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 "$ROOT_DIR/Scripts/check_apple_name_writes.py" --root "$ROOT_DIR"
 source "$ROOT_DIR/Scripts/signing_entitlements_helpers.sh"
 source "$ROOT_DIR/Scripts/xcodebuild_helpers.sh"
 source "$ROOT_DIR/Scripts/apple_pqc_sdk_probe.sh"
@@ -282,6 +283,8 @@ PY
 
 IOS_DEVICE_ID="${SKYBRIDGE_REAL_DEVICE_ID:-$(pick_real_device_id)}"
 IOS_DEVICE_LABEL="$(skybridge_smoke_hash_label "$IOS_DEVICE_ID")"
+SYSTEM_NAME_CHECK=(python3 "$ROOT_DIR/Scripts/check_apple_device_names.py" --device "$IOS_DEVICE_ID")
+SYSTEM_NAMES_BEFORE=""
 MAC_TARGET_NAME="${SKYBRIDGE_SMOKE_MAC_TARGET_NAME:-$(scutil --get ComputerName 2>/dev/null || hostname)}"
 HOST_STATUS="$ARTIFACT_DIR/mac.status.log"
 HOST_PQC_REPORT="$ARTIFACT_DIR/mac.pqc.json"
@@ -387,10 +390,15 @@ cleanup() {
     echo "Preserving private file-transfer process ownership diagnostics after unverifiable cleanup: $PROCESS_OWNERSHIP_PRIVATE_DIR" >&2
   fi
 
+  if [[ -n "$SYSTEM_NAMES_BEFORE" ]] && ! "${SYSTEM_NAME_CHECK[@]}" --compare "$SYSTEM_NAMES_BEFORE"; then
+    cleanup_status=1
+  fi
   if (( original_status == 0 && cleanup_status != 0 )); then
     exit "$cleanup_status"
   fi
-  exit "$original_status"
+  if (( original_status != 0 )); then
+    exit "$original_status"
+  fi
 }
 trap cleanup EXIT
 
@@ -954,6 +962,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as handle:
 PY
 }
 
+SYSTEM_NAMES_BEFORE="$("${SYSTEM_NAME_CHECK[@]}")"
 initialize_process_ownership_session
 
 echo "==> Artifacts: $ARTIFACT_DIR"
@@ -1385,6 +1394,8 @@ terminate_ios_smoke_app
 
 echo "==> Running Rust CLI file-transfer performance artifact gate"
 skybridge_smoke_check_performance_gate "$ROOT_DIR" file-transfer "$ARTIFACT_DIR"
+# Close the test sessions and verify system names before publishing the result.
+cleanup
 echo "==> Materializing redacted public file-transfer smoke artifacts"
 skybridge_smoke_materialize_public_artifacts "$IOS_DEVICE_LABEL" "$ARTIFACT_DIR" "$PUBLIC_ARTIFACT_DIR" "$IOS_DEVICE_ID"
 skybridge_verify_public_macos_release_candidate_evidence \

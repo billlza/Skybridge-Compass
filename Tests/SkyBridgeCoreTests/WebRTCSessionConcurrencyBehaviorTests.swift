@@ -4,6 +4,50 @@ import Testing
 
 @Suite("WebRTCSession Concurrency Behavior Tests")
 struct WebRTCSessionConcurrencyBehaviorTests {
+#if canImport(WebRTC)
+    @Test("native SDP completion returns while the session queue is waiting on signaling")
+    func synchronousSDPCompletionDoesNotWaitForSessionQueue() {
+        let session = WebRTCSession(
+            sessionId: "sdp-queue-test", localDeviceId: "test", role: .answerer,
+            ice: .init(stunURL: "", turnURLs: [], turnUsername: "", turnPassword: "")
+        )
+        let signalingQueue = DispatchQueue(label: "test.sdp.signaling")
+        let callbackReturned = DispatchSemaphore(value: 0)
+        let applied = DispatchSemaphore(value: 0)
+
+        session.requestLocalSDP({ callback in
+            signalingQueue.async {
+                callback(nil, NSError(domain: "test.sdp", code: 37))
+                callbackReturned.signal()
+            }
+            // The native ICE call on the session queue cannot finish until signaling returns.
+            // A deadline releases both queues on regression, so the suite can report the failure.
+            #expect(callbackReturned.wait(timeout: .now() + 2) == .success)
+        }) { _, _, error in
+            #expect((error as NSError?)?.code == 37)
+            applied.signal()
+        }
+        #expect(applied.wait(timeout: .now() + 2) == .success)
+    }
+
+    @Test("late native SDP completion carries its submission generation after close")
+    func lateSDPCompletionKeepsSubmissionGeneration() {
+        let session = WebRTCSession(
+            sessionId: "sdp-generation-test", localDeviceId: "test", role: .offerer,
+            ice: .init(stunURL: "", turnURLs: [], turnUsername: "", turnPassword: "")
+        )
+        let delivered = DispatchSemaphore(value: 0)
+        session.requestLocalSDP({ callback in
+            session.close()
+            callback(nil, nil)
+        }) { generation, _, _ in
+            #expect(generation == 0)
+            delivered.signal()
+        }
+        #expect(delivered.wait(timeout: .now() + 2) == .success)
+    }
+#endif
+
     @Test("stateQueue 在队列内直接执行，队列外同步切换")
     func stateAccessPlanReflectsQueueAffinity() {
         #expect(WebRTCSession.stateAccessPlan(isOnStateQueue: true) == .executeInline)

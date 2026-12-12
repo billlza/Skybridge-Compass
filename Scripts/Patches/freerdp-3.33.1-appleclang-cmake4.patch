@@ -24,10 +24,10 @@ index 37a3d2b..db62d4f 100644
  foreach(FLAG ${COMMON_COMPILER_FLAGS})
    checkcflag(${FLAG})
 diff --git a/cmake/DetectIntrinsicSupport.cmake b/cmake/DetectIntrinsicSupport.cmake
-index 375b634..5773102 100644
+index 7bea09e..f0c3262 100644
 --- a/cmake/DetectIntrinsicSupport.cmake
 +++ b/cmake/DetectIntrinsicSupport.cmake
-@@ -20,7 +20,7 @@ macro(set_simd_source_file_properties INTRINSIC_TYPE)
+@@ -27,7 +27,7 @@ macro(set_simd_source_file_properties INTRINSIC_TYPE)
  
    set(SSE_X86_LIST "i686;x86")
    set(SSE_LIST "x86_64;ia64;x64;amd64;ia64;em64t;${SSE_X86_LIST}")
@@ -36,7 +36,7 @@ index 375b634..5773102 100644
    set(SUPPORTED_INTRINSICS_LIST "neon;sse2;sse3;ssse3;sse4.1;sse4.2;avx2")
  
    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" SYSTEM_PROCESSOR)
-@@ -89,7 +89,7 @@ macro(set_simd_source_file_properties INTRINSIC_TYPE)
+@@ -96,7 +96,7 @@ macro(set_simd_source_file_properties INTRINSIC_TYPE)
          if(MSVC)
            set(SIMD_LINK_ARG "/arch:VFPv4")
          elseif("${CMAKE_C_COMPILER_ID}" IN_LIST GCC_CLANG_NAMES)
@@ -46,19 +46,19 @@ index 375b634..5773102 100644
            else()
              set(SIMD_LINK_ARG "-mfpu=neon")
 diff --git a/libfreerdp/CMakeLists.txt b/libfreerdp/CMakeLists.txt
-index d3d229a..3905ff8 100644
+index 99f964b..41c5a49 100644
 --- a/libfreerdp/CMakeLists.txt
 +++ b/libfreerdp/CMakeLists.txt
-@@ -138,7 +138,7 @@ if(WITH_FDK_AAC)
+@@ -141,7 +141,7 @@ if(WITH_FDK_AAC)
  endif()
  
  set(OPUS_DEFAULT OFF)
 -if(NOT WITH_DSP_FFMPEG)
 +if(NOT DEFINED WITH_OPUS AND NOT WITH_DSP_FFMPEG)
-   find_package(Opus)
+   find_package(Opus QUIET)
    if(Opus_FOUND)
      set(OPUS_DEFAULT ${OPUS_FOUND})
-@@ -206,7 +206,7 @@ if(WITH_CAIRO)
+@@ -209,7 +209,7 @@ if(WITH_CAIRO)
    freerdp_library_add(${CAIRO_LIBRARY})
  endif()
  if(NOT WITH_SWSCALE AND NOT WITH_CAIRO)
@@ -67,7 +67,7 @@ index d3d229a..3905ff8 100644
  endif()
  
  set(${MODULE_PREFIX}_SUBMODULES emu utils common gdi cache crypto locale core)
-@@ -216,7 +216,7 @@ foreach(${MODULE_PREFIX}_SUBMODULE ${${MODULE_PREFIX}_SUBMODULES})
+@@ -219,7 +219,7 @@ foreach(${MODULE_PREFIX}_SUBMODULE ${${MODULE_PREFIX}_SUBMODULES})
  endforeach()
  
  if(NOT WITH_DSP_FFMPEG AND NOT WITH_FAAC AND NOT WITH_FDK_AAC)
@@ -77,7 +77,7 @@ index d3d229a..3905ff8 100644
  
  add_subdirectory(codec)
 diff --git a/libfreerdp/codec/neon/rfx_neon.c b/libfreerdp/codec/neon/rfx_neon.c
-index d2c9827..0dac96b 100644
+index fa3d991..c37443b 100644
 --- a/libfreerdp/codec/neon/rfx_neon.c
 +++ b/libfreerdp/codec/neon/rfx_neon.c
 @@ -254,6 +254,9 @@ static inline void rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, siz
@@ -99,10 +99,10 @@ index d2c9827..0dac96b 100644
  	const INT16* l_ptr = pLowBand;
  	const INT16* h_ptr = pHighBand;
 diff --git a/libfreerdp/common/settings_getters.c b/libfreerdp/common/settings_getters.c
-index 5e9423c..1571864 100644
+index e70a32a..5a93c43 100644
 --- a/libfreerdp/common/settings_getters.c
 +++ b/libfreerdp/common/settings_getters.c
-@@ -1647,7 +1647,7 @@ UINT32 freerdp_settings_get_uint32(WINPR_ATTR_UNUSED const rdpSettings* settings
+@@ -1652,7 +1652,7 @@ UINT32 freerdp_settings_get_uint32(WINPR_ATTR_UNUSED const rdpSettings* settings
  {
  	WINPR_ASSERT(settings);
  
@@ -111,7 +111,7 @@ index 5e9423c..1571864 100644
  	{
  		case FreeRDP_AcceptedCertLength:
  			return settings->AcceptedCertLength;
-@@ -2059,7 +2059,7 @@ BOOL freerdp_settings_set_uint32(WINPR_ATTR_UNUSED rdpSettings* settings,
+@@ -2076,7 +2076,7 @@ BOOL freerdp_settings_set_uint32(WINPR_ATTR_UNUSED rdpSettings* settings,
  
  	cnv.c = val;
  
@@ -121,10 +121,10 @@ index 5e9423c..1571864 100644
  		case FreeRDP_AcceptedCertLength:
  			settings->AcceptedCertLength = cnv.c;
 diff --git a/libfreerdp/core/tcp.c b/libfreerdp/core/tcp.c
-index cabdc38..c075a18 100644
+index 02e1f7e..8a5d666 100644
 --- a/libfreerdp/core/tcp.c
 +++ b/libfreerdp/core/tcp.c
-@@ -1220,6 +1220,8 @@ static int freerdp_vsock_connect(rdpContext* context, const char* hostname, int
+@@ -1233,6 +1233,8 @@ static int freerdp_vsock_connect(rdpContext* context, const char* hostname, int
  	}
  	return sockfd;
  #else
@@ -134,10 +134,10 @@ index cabdc38..c075a18 100644
  	return -1;
  #endif
 diff --git a/libfreerdp/gdi/gfx.c b/libfreerdp/gdi/gfx.c
-index ec94f96..d2a3542 100644
+index 387ddc7..ce79bdb 100644
 --- a/libfreerdp/gdi/gfx.c
 +++ b/libfreerdp/gdi/gfx.c
-@@ -753,6 +753,9 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -808,6 +808,9 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
  fail:
  	return status;
  #else
@@ -147,7 +147,7 @@ index ec94f96..d2a3542 100644
  	return ERROR_NOT_SUPPORTED;
  #endif
  }
-@@ -859,6 +862,9 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
+@@ -917,6 +920,9 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
  fail:
  	return status;
  #else
@@ -158,7 +158,7 @@ index ec94f96..d2a3542 100644
  #endif
  }
 diff --git a/libfreerdp/locale/keyboard.c b/libfreerdp/locale/keyboard.c
-index 8d3cfde..1dd55f6 100644
+index e886e58..034e868 100644
 --- a/libfreerdp/locale/keyboard.c
 +++ b/libfreerdp/locale/keyboard.c
 @@ -292,6 +292,7 @@ static int freerdp_keyboard_init_apple(WINPR_ATTR_UNUSED const DWORD* keyboardLa
@@ -178,7 +178,7 @@ index 8d3cfde..1dd55f6 100644
  DWORD freerdp_keyboard_init(DWORD keyboardLayoutId)
  {
 diff --git a/libfreerdp/primitives/neon/prim_YUV_neon.c b/libfreerdp/primitives/neon/prim_YUV_neon.c
-index f44016c..f9a15aa 100644
+index 0a0f9bc..ac20a33 100644
 --- a/libfreerdp/primitives/neon/prim_YUV_neon.c
 +++ b/libfreerdp/primitives/neon/prim_YUV_neon.c
 @@ -35,7 +35,7 @@
@@ -260,7 +260,7 @@ index f44016c..f9a15aa 100644
  	const BYTE r = YUV2R(Y, U, V);
  	const BYTE g = YUV2G(Y, U, V);
  	const BYTE b = YUV2B(Y, U, V);
-@@ -711,6 +719,9 @@ static pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3], const
+@@ -1170,6 +1178,9 @@ static pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3], const
                                         BYTE* WINPR_RESTRICT pDst[3], const UINT32 dstStep[3],
                                         const RECTANGLE_16* WINPR_RESTRICT roi)
  {
@@ -282,11 +282,24 @@ index 2720330..23d474d 100644
  	return "CHANNEL_RDPEI not supported";
  #endif
  }
+diff --git a/winpr/include/winpr/wtypes.h b/winpr/include/winpr/wtypes.h
+index 21948fa..5a6b5be 100644
+--- a/winpr/include/winpr/wtypes.h
++++ b/winpr/include/winpr/wtypes.h
+@@ -42,7 +42,7 @@
+ #include <limits.h>
+ 
+ #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
+-#define WINPR_C23_ENUM_TYPE(x) : x /** 
++#define WINPR_C23_ENUM_TYPE(x) : x /**
+                                * @brief For C23 and up defines the type of the enum to the enclosed integer type
+                                * @since version 3.27.0
+ */
 diff --git a/winpr/libwinpr/CMakeLists.txt b/winpr/libwinpr/CMakeLists.txt
-index b0e5d3d..d280a8b 100644
+index 89ca4dd..16e3a59 100644
 --- a/winpr/libwinpr/CMakeLists.txt
 +++ b/winpr/libwinpr/CMakeLists.txt
-@@ -217,6 +217,8 @@ list(REMOVE_DUPLICATES WINPR_LINK_OPTIONS)
+@@ -230,6 +230,8 @@ list(REMOVE_DUPLICATES WINPR_LINK_OPTIONS)
  list(REMOVE_DUPLICATES WINPR_LINK_DIRS)
  list(REMOVE_DUPLICATES WINPR_INCLUDES)
  list(REMOVE_DUPLICATES WINPR_SYSTEM_INCLUDES)
@@ -296,10 +309,10 @@ index b0e5d3d..d280a8b 100644
  addtargetwithresourcefile(${MODULE_NAME} FALSE "${WINPR_VERSION}" WINPR_SRCS)
  
 diff --git a/winpr/libwinpr/crt/unicode_apple.m b/winpr/libwinpr/crt/unicode_apple.m
-index 0f010da..bdeefe9 100644
+index d36564c..a65c0cc 100644
 --- a/winpr/libwinpr/crt/unicode_apple.m
 +++ b/winpr/libwinpr/crt/unicode_apple.m
-@@ -43,10 +43,23 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
+@@ -49,10 +49,23 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
                              LPWSTR lpWideCharStr, int cchWideChar)
  {
  	const BOOL isNullTerminated = cbMultiByte < 0;
@@ -323,7 +336,7 @@ index 0f010da..bdeefe9 100644
  
  	/* If cbMultiByte is -1, the string is null-terminated */
  	if (isNullTerminated)
-@@ -79,14 +92,14 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
+@@ -85,14 +98,14 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
  
  	if (cchWideChar == 0)
  		return WINPR_ASSERTING_INT_CAST(int, utf16CharLen);
@@ -340,7 +353,7 @@ index 0f010da..bdeefe9 100644
  		const size_t len = _wcsnlen(utf16, mlen);
  		memcpy(lpWideCharStr, utf16, len * sizeof(WCHAR));
  		if ((len < (size_t)cchWideChar) &&
-@@ -101,10 +114,25 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
+@@ -107,10 +120,25 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
                              LPBOOL lpUsedDefaultChar)
  {
  	const BOOL isNullTerminated = cchWideChar < 0;
@@ -366,7 +379,7 @@ index 0f010da..bdeefe9 100644
  
  	/* If cchWideChar is -1, the string is null-terminated */
  	if (isNullTerminated)
-@@ -132,14 +160,14 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
+@@ -139,14 +167,14 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
  
  	if (cbMultiByte == 0)
  		return WINPR_ASSERTING_INT_CAST(int, utf8Len);
@@ -407,7 +420,7 @@ index 597d501..43adf8e 100644
  #endif
  }
 diff --git a/winpr/libwinpr/synch/test/CMakeLists.txt b/winpr/libwinpr/synch/test/CMakeLists.txt
-index f0da185..42a10a1 100644
+index 6b1b7f7..06f509c 100644
 --- a/winpr/libwinpr/synch/test/CMakeLists.txt
 +++ b/winpr/libwinpr/synch/test/CMakeLists.txt
 @@ -1,8 +1,6 @@
@@ -481,84 +494,11 @@ index ccf1a6c..df7ae6b 100644
  int TestSynchAPC(int argc, char* argv[])
  {
  	HANDLE thread = nullptr;
-diff --git a/winpr/libwinpr/synch/test/TestSynchBarrier.c b/winpr/libwinpr/synch/test/TestSynchBarrier.c
-index d7fce88..b01a0e8 100644
---- a/winpr/libwinpr/synch/test/TestSynchBarrier.c
-+++ b/winpr/libwinpr/synch/test/TestSynchBarrier.c
-@@ -178,7 +178,11 @@ static BOOL TestSynchBarrierWithFlags(DWORD dwFlags, DWORD dwThreads, DWORD dwLo
- 	rc = TRUE;
- fail:
- 	free((void*)threads);
--	DeleteSynchronizationBarrier(&gBarrier);
-+	if (!DeleteSynchronizationBarrier(&gBarrier))
-+	{
-+		printf("%s: failed to delete synchronization barrier\n", __func__);
-+		rc = FALSE;
-+	}
- 	if (gErrorCount > 0)
- 	{
- 		printf("%s: Error test failed with %" PRId32 " reported errors\n", __func__, gErrorCount);
-diff --git a/winpr/libwinpr/synch/test/TestSynchCritical.c b/winpr/libwinpr/synch/test/TestSynchCritical.c
-index d644614..bc9dfb8 100644
---- a/winpr/libwinpr/synch/test/TestSynchCritical.c
-+++ b/winpr/libwinpr/synch/test/TestSynchCritical.c
-@@ -132,7 +132,11 @@ static DWORD WINAPI TestSynchCritical_Main(LPVOID arg)
- 	 */
- 
- 	dwSpinCount = 100;
--	InitializeCriticalSectionEx(&critical, dwSpinCount, 0);
-+	if (!InitializeCriticalSectionEx(&critical, dwSpinCount, 0))
-+	{
-+		printf("CriticalSection failure: InitializeCriticalSectionEx failed\n");
-+		goto fail;
-+	}
- 	while (--dwSpinCount)
- 	{
- 		dwPreviousSpinCount = SetCriticalSectionSpinCount(&critical, dwSpinCount);
-@@ -264,7 +268,11 @@ static DWORD WINAPI TestSynchCritical_Main(LPVOID arg)
- 				printf("CriticalSection failure: Failed to wait for thread #%d\n", i);
- 				goto fail;
- 			}
--			GetExitCodeThread(hThreads[i], &dwThreadExitCode);
-+			if (!GetExitCodeThread(hThreads[i], &dwThreadExitCode))
-+			{
-+				printf("CriticalSection failure: Failed to read thread #%d exit code\n", i);
-+				goto fail;
-+			}
- 			if (dwThreadExitCode != 0)
- 			{
- 				printf("CriticalSection failure: Thread #%d returned error code %" PRIu32 "\n", i,
-@@ -309,7 +317,11 @@ static DWORD WINAPI TestSynchCritical_Main(LPVOID arg)
- 		printf("CriticalSection failure: Failed to wait for thread\n");
- 		goto fail;
- 	}
--	GetExitCodeThread(hThread, &dwThreadExitCode);
-+	if (!GetExitCodeThread(hThread, &dwThreadExitCode))
-+	{
-+		printf("CriticalSection failure: Failed to read thread exit code\n");
-+		goto fail;
-+	}
- 	if (dwThreadExitCode != 0)
- 	{
- 		printf("CriticalSection failure: Thread returned error code %" PRIu32 "\n",
-@@ -370,7 +382,11 @@ int TestSynchCritical(int argc, char* argv[])
- 		return -1;
- 	}
- 
--	GetExitCodeThread(hThread, &dwThreadExitCode);
-+	if (!GetExitCodeThread(hThread, &dwThreadExitCode))
-+	{
-+		printf("CriticalSection failure: Failed to read deadlock-test thread exit code\n");
-+		return -1;
-+	}
- 	(void)CloseHandle(hThread);
- 
- 	if (dwThreadExitCode != 0)
 diff --git a/winpr/libwinpr/synch/timer.c b/winpr/libwinpr/synch/timer.c
-index e5f68fb..e0ad451 100644
+index 70e9c7e..f5e0ec5 100644
 --- a/winpr/libwinpr/synch/timer.c
 +++ b/winpr/libwinpr/synch/timer.c
-@@ -281,6 +281,7 @@ static int InitializeWaitableTimer(WINPR_TIMER* timer)
+@@ -288,6 +288,7 @@ static int InitializeWaitableTimer(WINPR_TIMER* timer)
  	return result;
  }
  
@@ -566,7 +506,7 @@ index e5f68fb..e0ad451 100644
  static BOOL timer_drain_fd(int fd)
  {
  	UINT64 expr = 0;
-@@ -293,6 +294,7 @@ static BOOL timer_drain_fd(int fd)
+@@ -300,6 +301,7 @@ static BOOL timer_drain_fd(int fd)
  
  	return ret >= 0;
  }
@@ -574,7 +514,7 @@ index e5f68fb..e0ad451 100644
  
  static HANDLE_OPS ops = { TimerIsHandled, TimerCloseHandle, TimerGetFd, TimerCleanupHandle,
  	                      nullptr,        nullptr,          nullptr,    nullptr,
-@@ -447,9 +449,11 @@ BOOL SetWaitableTimer(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPerio
+@@ -455,9 +457,11 @@ BOOL SetWaitableTimer(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPerio
  	ULONG Type = 0;
  	WINPR_HANDLE* Object = nullptr;
  	WINPR_TIMER* timer = nullptr;
@@ -587,7 +527,7 @@ index e5f68fb..e0ad451 100644
  
  	if (!winpr_Handle_GetInfo(hTimer, &Type, &Object))
  		return FALSE;
-@@ -539,12 +543,11 @@ BOOL SetWaitableTimer(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPerio
+@@ -547,12 +551,11 @@ BOOL SetWaitableTimer(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPerio
  	{
  		LONGLONG due = lpDueTime->QuadPart * (-1);
  		/* due time is in 100 nanosecond intervals */
@@ -602,10 +542,10 @@ index e5f68fb..e0ad451 100644
  	else
  	{
 diff --git a/winpr/libwinpr/sysinfo/sysinfo.c b/winpr/libwinpr/sysinfo/sysinfo.c
-index c7a6ee0..2985359 100644
+index 966fe16..c0eb43e 100644
 --- a/winpr/libwinpr/sysinfo/sysinfo.c
 +++ b/winpr/libwinpr/sysinfo/sysinfo.c
-@@ -48,7 +48,8 @@
+@@ -61,7 +61,8 @@
  
  #define FILETIME_TO_UNIX_OFFSET_S 11644473600UL
  
@@ -615,7 +555,7 @@ index c7a6ee0..2985359 100644
  
  #include <mach/mach_time.h>
  
-@@ -1087,6 +1088,9 @@ DWORD GetTickCountPrecise(void)
+@@ -1516,6 +1517,9 @@ DWORD GetTickCountPrecise(void)
  BOOL IsProcessorFeaturePresentEx(DWORD ProcessorFeature)
  {
  	BOOL ret = FALSE;
@@ -626,10 +566,10 @@ index c7a6ee0..2985359 100644
  #ifdef __linux__
  	unsigned caps;
 diff --git a/winpr/libwinpr/thread/process.c b/winpr/libwinpr/thread/process.c
-index d017ced..ab1b4fd 100644
+index 72ff194..8e1b550 100644
 --- a/winpr/libwinpr/thread/process.c
 +++ b/winpr/libwinpr/thread/process.c
-@@ -700,6 +700,7 @@ static int pidfd_open(pid_t pid)
+@@ -802,6 +802,7 @@ static int pidfd_open(pid_t pid)
  		return -1;
  	return (int)fd;
  #else
@@ -637,16 +577,142 @@ index d017ced..ab1b4fd 100644
  	return -1;
  #endif
  }
-diff --git a/winpr/include/winpr/wtypes.h b/winpr/include/winpr/wtypes.h
-index bc675eb..694c0e5 100644
---- a/winpr/include/winpr/wtypes.h
-+++ b/winpr/include/winpr/wtypes.h
-@@ -42,7 +42,7 @@
- #include <limits.h>
+diff --git a/winpr/libwinpr/file/generic.c b/winpr/libwinpr/file/generic.c
+--- a/winpr/libwinpr/file/generic.c
++++ b/winpr/libwinpr/file/generic.c
+@@ -1136,6 +1136,9 @@
  
- #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
--#define WINPR_C23_ENUM_TYPE(x) : x /** 
-+#define WINPR_C23_ENUM_TYPE(x) : x /**
-                                * @brief For C23 and up defines the type of the enum to the enclosed integer type
-                                * @since version 3.27.0
- */
+ 	WLog_DBG(TAG, "Set DOS attribute xattr for %s", path);
+ #endif
++#else
++	WINPR_UNUSED(path);
++	WINPR_UNUSED(dwFileAttributes);
+ #endif
+ }
+ 
+diff --git a/winpr/tools/makecert/makecert.c b/winpr/tools/makecert/makecert.c
+--- a/winpr/tools/makecert/makecert.c
++++ b/winpr/tools/makecert/makecert.c
+@@ -1057,7 +1057,11 @@
+ 	if (X509_set_pubkey(context->x509, context->pkey) != 1)
+ 		return -1;
+ 
+-	name = X509_get_subject_name(context->x509);
++	name = X509_NAME_dup(X509_get_subject_name(context->x509));
++	if (!name)
++		return -1;
++
++	int subjectStatus = 0;
+ 	arg = CommandLineFindArgumentA(args, "n");
+ 
+ 	if (arg->Flags & COMMAND_LINE_VALUE_PRESENT)
+@@ -1071,7 +1075,10 @@
+ 			const char* record = records[x];
+ 			const int rc = add_entry(name, arg->Value, record);
+ 			if (rc < 0)
+-				return rc;
++			{
++				subjectStatus = rc;
++				goto subject_cleanup;
++			}
+ 			if (x == 0)
+ 				haveCN = rc > 0;
+ 		}
+@@ -1080,18 +1087,30 @@
+ 		{
+ 			const int rc = add_entry(name, context->common_name, "CN");
+ 			if (rc < 0)
+-				return rc;
++			{
++				subjectStatus = rc;
++				goto subject_cleanup;
++			}
+ 		}
+ 	}
+ 	else
+ 	{
+ 		const int rc = add_entry(name, context->common_name, "CN");
+ 		if (rc < 0)
+-			return rc;
+-	}
+-
+-	if (X509_set_issuer_name(context->x509, name) != 1)
+-		return -1;
++		{
++			subjectStatus = rc;
++			goto subject_cleanup;
++		}
++	}
++
++	if ((X509_set_subject_name(context->x509, name) != 1) ||
++	    (X509_set_issuer_name(context->x509, name) != 1))
++		subjectStatus = -1;
++
++subject_cleanup:
++	X509_NAME_free(name);
++	if (subjectStatus < 0)
++		return subjectStatus;
+ 
+ 	if (x509_add_ext(context->x509, NID_ext_key_usage, "serverAuth") != 1)
+ 		return -1;
+diff --git a/libfreerdp/crypto/x509_utils.c b/libfreerdp/crypto/x509_utils.c
+--- a/libfreerdp/crypto/x509_utils.c
++++ b/libfreerdp/crypto/x509_utils.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include <ctype.h>
++#include <limits.h>
+ 
+ #include <openssl/objects.h>
+ #include <openssl/x509v3.h>
+@@ -38,6 +39,16 @@
+ #include "x509_utils.h"
+ 
+ #define TAG FREERDP_TAG("crypto")
++
++static long x509_asn1_length(const ASN1_STRING* string)
++{
++#if (OPENSSL_VERSION_NUMBER >= 0x40100000L) && !defined(LIBRESSL_VERSION_NUMBER)
++	const size_t length = ASN1_STRING_get_length(string);
++	return (length <= LONG_MAX) ? (long)length : -1;
++#else
++	return ASN1_STRING_length(string);
++#endif
++}
+ 
+ BYTE* x509_utils_get_hash(const X509* xcert, const char* hash, size_t* length)
+ {
+@@ -96,7 +107,7 @@
+ 	int fallback = 0;
+ 	BYTE* hash = nullptr;
+ 	ASN1_OCTET_STRING* digest = X509_digest_sig(xcert, nullptr, &fallback);
+-	const int len = digest ? ASN1_STRING_length(digest) : 0;
++	const long len = digest ? x509_asn1_length(digest) : 0;
+ 	if (fallback && (len > 0))
+ 	{
+ 		hash = calloc((size_t)len + 1, sizeof(BYTE));
+@@ -968,7 +979,10 @@
+ 
+ 	/* Decode the structure. */
+ 	inp = ASN1_STRING_get0_data(sequence);
+-	params = d2i_RSA_PSS_PARAMS(nullptr, &inp, ASN1_STRING_length(sequence));
++	const long sequenceLength = x509_asn1_length(sequence);
++	if (!inp || sequenceLength <= 0)
++		goto end;
++	params = d2i_RSA_PSS_PARAMS(nullptr, &inp, sequenceLength);
+ 	if (params == nullptr)
+ 		goto end;
+ 
+@@ -1002,7 +1016,10 @@
+ 			goto end;
+ 		mgf_param_sequence = mgf_param_value;
+ 		inp = ASN1_STRING_get0_data(mgf_param_sequence);
+-		mgf1_digest_alg = d2i_X509_ALGOR(nullptr, &inp, ASN1_STRING_length(mgf_param_sequence));
++		const long mgfLength = x509_asn1_length(mgf_param_sequence);
++		if (!inp || mgfLength <= 0)
++			goto end;
++		mgf1_digest_alg = d2i_X509_ALGOR(nullptr, &inp, mgfLength);
+ 		if (mgf1_digest_alg == nullptr)
+ 			goto end;
+ 

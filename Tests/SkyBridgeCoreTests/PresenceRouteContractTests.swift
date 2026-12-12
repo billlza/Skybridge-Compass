@@ -54,6 +54,43 @@ final class PresenceRouteContractTests: XCTestCase {
         XCTAssertNil(service.activeConnection(forPeerId: endpoint))
     }
 
+    func testExplicitDisconnectRetiresOnlyPresenceStillOwnedByThatRoom() async throws {
+        let rtc = CrossNetworkConnectionManager()
+        let service = ConnectionPresenceService.shared
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        let firstPeer = CrossNetworkConnectionManager.crossNetworkPresencePeerID(sessionID: first)
+        let secondPeer = CrossNetworkConnectionManager.crossNetworkPresencePeerID(sessionID: second)
+        rtc.markCrossNetworkPresenceConnected(sessionID: first, negotiatedSuite: "ML-KEM-768")
+        rtc.markCrossNetworkPresenceConnected(sessionID: second, negotiatedSuite: "ML-KEM-768")
+        XCTAssertNotNil(service.activeConnection(forPeerId: firstPeer))
+        let replacement = try XCTUnwrap(service.markConnectedOwned(peerId: secondPeer, displayName: "Replacement",
+            cryptoKind: "PQC", suite: "ML-KEM-768", controlTransport: .network))
+        defer { _ = service.disconnectIfOwned(replacement) }
+        await rtc.disconnect()
+        XCTAssertNil(service.activeConnection(forPeerId: firstPeer))
+        XCTAssertEqual(service.activeConnection(forPeerId: secondPeer)?.displayName, "Replacement")
+    }
+
+    func testClosingWebRTCRoomAllowsAuthenticatedInboundToPromoteItsEndpoint() throws {
+        let service = ConnectionPresenceService.shared
+        let peer = UUID().uuidString
+        let endpoint = "peer:192.0.2.25:" + UUID().uuidString
+        let rtc = try XCTUnwrap(service.markConnectedOwned(peerId: peer, displayName: "Tablet",
+            cryptoKind: "Current Path", suite: "Q-Periapt"))
+        let inbound = try XCTUnwrap(service.markConnectedOwned(peerId: endpoint, displayName: "Tablet",
+            cryptoKind: "PQC", suite: "Q-Periapt", controlTransport: .network))
+        defer { _ = service.disconnectIfOwned(rtc); _ = service.disconnectIfOwned(inbound) }
+        XCTAssertNil(service.markConnectedOwned(peerId: peer, displayName: "Tablet", cryptoKind: "PQC",
+            suite: "Q-Periapt", replacing: inbound))
+        XCTAssertTrue(service.disconnectIfOwned(rtc))
+        let promoted = try XCTUnwrap(service.markConnectedOwned(peerId: peer, displayName: "Tablet",
+            cryptoKind: "PQC", suite: "Q-Periapt", controlTransport: .network, replacing: inbound))
+        defer { _ = service.disconnectIfOwned(promoted) }
+        XCTAssertFalse(service.disconnectIfOwned(rtc))
+        XCTAssertEqual(service.activeConnection(forPeerId: peer)?.displayName, "Tablet")
+    }
+
     func testLateEndpointIdentityCannotStealReplacementSocketPresence() throws {
         let service = ConnectionPresenceService.shared
         let endpoint = "peer:192.0.2.19:\(UUID().uuidString)"

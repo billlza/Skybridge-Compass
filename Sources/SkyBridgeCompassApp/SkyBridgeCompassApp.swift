@@ -149,7 +149,13 @@ private final class MainWindowPresentationCoordinator {
 
     private var openWindow: OpenWindowAction?
 
-    private init() {}
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: .skybridgePresentSettingsWindow, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.present() }
+        }
+    }
 
     func register(openWindow: OpenWindowAction) {
         self.openWindow = openWindow
@@ -319,11 +325,6 @@ struct SkyBridgeCompassApp: App {
             CommandGroup(after: .windowArrangement) {
                 Button("音频接收") { audioPlaybackWindowController.show() }
             }
-        }
-
- // 偏好设置窗口
-        Settings {
-            PreferencesSceneContent()
         }
 
 // 近距硬件镜像窗口 - macOS 15/26 最佳实践
@@ -525,6 +526,7 @@ struct SkyBridgeCompassApp: App {
 #endif
         VolatileSwiftUIAutosaveDefaultsPruner.schedule()
         #if os(macOS)
+        PairedMacDirectorySharing.install()
         OperatorControlServerBootstrap.shared.startIfNeeded()
         #endif
 
@@ -760,22 +762,6 @@ struct SkyBridgeCompassApp: App {
             }
         }
 
- // 处理打开设置请求（回退方式）
- // Requirements: 3.5
-        NotificationCenter.default.addObserver(
-            forName: .menuBarOpenSettings,
-            object: nil,
-            queue: nil
-        ) { _ in
-            Task { @MainActor in
-                NSApp.activate(ignoringOtherApps: true)
- // 尝试打开设置窗口
-                if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-                    _ = NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-                }
-            }
-        }
-
         SkyBridgeLogger.ui.debugOnly("✅ 菜单栏通知处理器已设置")
     }
 
@@ -958,34 +944,6 @@ private struct RootAppServicesContainer: View {
         }
         AuthenticationService.shared.enableSupabaseMode(supabaseConfig: config)
         SkyBridgeLogger.ui.debugOnly("✅ Supabase模式已启用")
-    }
-}
-
-@available(macOS 14.0, *)
-private struct PreferencesSceneContent: View {
-    @State private var showingAccountDevices = false
-    @StateObject private var settingsManager = SettingsManager.shared
-    @StateObject private var themeConfiguration = ThemeConfiguration.shared
-    @StateObject private var localizationManager = LocalizationManager.shared
-    @StateObject private var weatherIntegrationManager = WeatherIntegrationManager.shared
-
-    var body: some View {
-        PreferencesView()
-            .environmentObject(settingsManager)
-            .environmentObject(weatherIntegrationManager)
-            .environmentObject(localizationManager)
-            .environment(\.locale, localizationManager.locale)
-            .environmentObject(themeConfiguration)
-            .toolbar {
-                ToolbarItem {
-                    Button(LocalizationManager.shared.localizedString("accountDevices.myDevices")) { showingAccountDevices = true }
-                }
-            }
-            .sheet(isPresented: $showingAccountDevices) {
-                ScrollView { AccountDevicesSectionView().padding(20) }
-                    .environmentObject(themeConfiguration)
-                    .frame(minWidth: 600, minHeight: 480)
-            }
     }
 }
 

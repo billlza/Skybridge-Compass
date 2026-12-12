@@ -465,7 +465,10 @@ final class RegressionHardeningTests: XCTestCase {
     XCTAssertTrue(fileTransfer.contains("current.revision == state.revision"))
     XCTAssertTrue(fileTransfer.contains("activeTransfersForSession + pendingTransfersForSession < Self.maxConcurrentInboundWebRTCFileTransfersPerSession"))
     XCTAssertTrue(fileTransfer.contains("inboundFileTransferLifecycleToken == expectedLifecycleToken"))
-    XCTAssertTrue(fileTransfer.contains("sessionKeys?.sessionId == sessionID"))
+    XCTAssertTrue(fileTransfer.contains("authenticatedSessionKeys(for: sessionID)"))
+    let manager = try crossNetworkWebRTCManagerSource()
+    XCTAssertTrue(manager.contains("current.authenticatedKeys(sessionKeys, installedFor: keyIncarnation, roomID: sessionId)"))
+    XCTAssertTrue(manager.contains("self == owner, sessionId == roomID"))
     XCTAssertTrue(fileTransfer.contains("inboundFileTransferPendingAdmissions[msg.transferId]?.token == admissionToken"))
     XCTAssertTrue(support.contains("struct InboundFileTransferTerminalReceiptCache"))
     XCTAssertTrue(support.contains("maxReceiptsPerSession: Int = 128"))
@@ -2081,6 +2084,23 @@ final class RegressionHardeningTests: XCTestCase {
     XCTAssertFalse(trustImport.contains("verifyAndPersistSkybridgeConnectLink"))
     XCTAssertFalse(trustImport.contains("requestAdmissionLease"))
     XCTAssertFalse(trustImport.contains("redeemSession"))
+  }
+
+  func testFileOnlyCodeSessionCannotAutomaticallyRequestRemoteDesktopControl() throws {
+    let dashboard = try repositoryScriptSource(
+      "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Views/Dashboard/DashboardView.swift"
+    )
+    let completion = try sourceSlice(from: ".onChange(of: crossNetworkManager.readiness)",
+                                     to: ".onChange(of: crossNetworkManager.state)", in: dashboard)
+    XCTAssertTrue(completion.contains("showingQRScanner = false"))
+    XCTAssertFalse(completion.contains("selectedTab = .remote"))
+    XCTAssertTrue(dashboard.contains("RemoteDesktopView(isSelectedTab: selectedTab == .remote)"))
+    let remote = try remoteDesktopViewSource()
+    let action = try sourceSlice(from: "private func attemptAutoConnectCrossNetworkSession()",
+                                 to: "private func attemptAutoConnectUITestFixture()", in: remote)
+    let selected = try XCTUnwrap(action.range(of: "guard isSelectedTab else { return }"))
+    let connect = try XCTUnwrap(action.range(of: "connectToDevice("))
+    XCTAssertLessThan(selected.lowerBound, connect.lowerBound)
   }
 
   func testDashboardScannedConnectLinkDoesNotImportP2PKEMTrust() throws {
@@ -5631,8 +5651,8 @@ final class RegressionHardeningTests: XCTestCase {
       fileTransferBody.range(of: "activePeerTransferAddress")?.lowerBound
     )
 
-    XCTAssertLessThan(transferLanDirect, transferBonjour)
-    XCTAssertLessThan(transferBonjour, transferLinkLocal)
+    XCTAssertLessThan(transferBonjour, transferLanDirect)
+    XCTAssertLessThan(transferLanDirect, transferLinkLocal)
     XCTAssertLessThan(transferLinkLocal, transferActivePeer)
     XCTAssertFalse(fileTransferBody.contains("interface: nil"))
     XCTAssertTrue(fileTransferBody.contains("provenance: .liveBrowser"))
@@ -10936,6 +10956,39 @@ final class RegressionHardeningTests: XCTestCase {
     )
     XCTAssertEqual(liboqs.statusText, "liboqs 已连接")
     XCTAssertEqual(liboqs.securityEvidence, .pqc)
+  }
+
+  @MainActor
+  func testDashboardRecognizesOnlyNegotiableSuitesAfterWebRTCHandshake() {
+    XCTAssertEqual(ConnectionPresentationContract.modeAwareStatusText(
+      baseText: "Connected", kind: "Apple PQC", suite: CryptoSuite.qperiaptABI2PolicyBound.rawValue
+    ), "PQC Connected")
+    let cases: [(ActiveSessionSnapshotPhase, String?, ConnectionSecurityEvidence)] = [
+      (.handshakeComplete, CryptoSuite.qperiaptABI2PolicyBound.rawValue, .pqc),
+      (.transportReady, CryptoSuite.qperiaptABI2PolicyBound.rawValue, .none),
+      (.handshakeComplete, CryptoSuite.qperiaptContextBound.rawValue, .none),
+      (.handshakeComplete, "not-negotiated-ML-KEM-768", .none),
+      (.handshakeComplete, "unknown-18", .none),
+      (.handshakeComplete, nil, .none),
+    ]
+    for (phase, suite, expected) in cases {
+      let snapshot = ActiveSessionSnapshot(
+        snapshotToken: UUID(), sessionId: "remembered-webrtc-peer", source: .code, phase: phase,
+        deviceId: "original-mac", deviceName: "Mac", negotiatedSuite: suite
+      )
+      let presentation = ConnectionPresentationContract.evaluate(
+        ConnectionPresentationInput(
+          labels: ConnectionPresentationLabels(), fileTransferActive: false, latestPeerConnection: nil,
+          latestConnectedDevice: nil, latestPendingPeer: nil, activeSessionSnapshot: snapshot,
+          defaultPQCModeLabel: nil
+        )
+      )
+      XCTAssertEqual(presentation.securityEvidence, expected, "\(phase) with \(suite ?? "no suite")")
+      XCTAssertEqual(
+        DashboardView.securityBadgePresentation(for: presentation).userLabel,
+        RuntimeLocalization.string(expected == .pqc ? "已加密" : "待确认")
+      )
+    }
   }
 
   func testConnectionPresentationContractDoesNotUseDefaultPQCModeLabelWithoutSessionEvidence() {

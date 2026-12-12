@@ -63,5 +63,75 @@ final class AndroidUSBReenumerationTests: XCTestCase {
         XCTAssertThrowsError(try AndroidUSBConnectionRuntime.reenumeratedDevice(
             [device(), device(registry: 102)], prepared: prepared()))
     }
+
+    func testTransientInventoryFailuresDuringModeSwitchCanRecover() async throws {
+        var scans = 0
+        let selected = try await AndroidUSBConnectionRuntime.waitForReenumeratedAccessory(
+            prepared: prepared(), deadline: .now.advanced(by: .seconds(3)), authority: AndroidUSBAttemptAuthority()
+        ) {
+            scans += 1
+            switch scans {
+            case 1: throw USBDeviceInventoryError.unavailable
+            case 2: throw USBDeviceInventoryError.enumerationChanged
+            case 3: return [device(location: 300)]
+            default: return [device(location: 300), device()]
+            }
+        }
+        XCTAssertEqual(scans, 4)
+        XCTAssertEqual(selected.locationID, 200)
+        XCTAssertEqual(selected.registryEntryID, 101)
+    }
+
+    func testInventoryFailureStillSurfacesWhenModeSwitchDeadlineExpires() async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(1))
+        var scans = 0
+        do {
+            _ = try await AndroidUSBConnectionRuntime.waitForReenumeratedAccessory(
+                prepared: prepared(), deadline: deadline, authority: AndroidUSBAttemptAuthority()
+            ) {
+                scans += 1
+                try await clock.sleep(until: deadline)
+                throw USBDeviceInventoryError.unavailable
+            }
+            XCTFail("An unreadable inventory must fail")
+        } catch USBDeviceInventoryError.unavailable {
+            XCTAssertEqual(scans, 1)
+        }
+    }
+
+    func testInventoryCleanupFailureStopsTheModeSwitchImmediately() async throws {
+        var scans = 0
+        do {
+            _ = try await AndroidUSBConnectionRuntime.waitForReenumeratedAccessory(
+                prepared: prepared(), deadline: .now.advanced(by: .seconds(1)), authority: AndroidUSBAttemptAuthority()
+            ) {
+                scans += 1
+                throw USBDeviceInventoryError.cleanup(primary: nil, object: 42, code: -1)
+            }
+            XCTFail("A cleanup failure must block USB attachment")
+        } catch USBDeviceInventoryError.cleanup(_, let object, let code) {
+            XCTAssertEqual(scans, 1)
+            XCTAssertEqual(object, 42)
+            XCTAssertEqual(code, -1)
+        }
+    }
+
+    func testRetiredAttemptCannotAttachAfterInventoryRead() async throws {
+        let authority = AndroidUSBAttemptAuthority()
+        var scans = 0
+        do {
+            _ = try await AndroidUSBConnectionRuntime.waitForReenumeratedAccessory(
+                prepared: prepared(), deadline: .now.advanced(by: .seconds(1)), authority: authority
+            ) {
+                scans += 1
+                authority.retire()
+                return [device()]
+            }
+            XCTFail("A retired attempt must not select an accessory")
+        } catch is CancellationError {
+            XCTAssertEqual(scans, 1)
+        }
+    }
 }
 #endif

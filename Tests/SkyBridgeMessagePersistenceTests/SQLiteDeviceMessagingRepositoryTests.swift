@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import SQLite3
 import XCTest
@@ -9,6 +10,30 @@ final class SQLiteDeviceMessagingRepositoryTests: XCTestCase {
         retryInterval: 1,
         backoffFactor: 2
     )
+
+    func testNewEmptyQueueCannotReplaceAnExistingLegacyDigest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let repository = SQLiteDeviceMessagingRepository(databaseURL: fixture.databaseURL)
+        let name = "mac_offline_queue_json"
+        func source(_ bytes: Data) -> LegacyMessageSource {
+            LegacyMessageSource(sourceID: name, contentDigest: SHA256.hash(data: bytes)
+                .map { String(format: "%02x", $0) }.joined())
+        }
+        let prior = LegacyMessageMigration(sources: [source(Data("[ ]".utf8))], messages: [], deliveryIntents: [])
+        let initial = try await repository.bootstrap(legacyMigration: prior)
+        let bytes = Data("[]".utf8)
+        let next = LegacyMessageMigration(sources: [source(bytes)], messages: [], deliveryIntents: [],
+                                          emptyQueueDocument: (name, bytes))
+        do {
+            _ = try await repository.bootstrap(legacyMigration: next)
+            XCTFail("A verified empty document cannot replace a previously committed source")
+        } catch let error as DeviceMessagingRepositoryError {
+            XCTAssertEqual(error, .legacySourceChanged(name))
+        }
+        let reopened = try await repository.bootstrap(legacyMigration: prior)
+        XCTAssertEqual(reopened, initial)
+    }
 
     func testOutgoingLifecycleCommitsMessageAndIntentTogether() async throws {
         let fixture = try Fixture()

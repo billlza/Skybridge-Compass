@@ -8,6 +8,7 @@
 
 import Foundation
 import SwiftUI
+import SkyBridgeWeatherRendering
 import OSLog
 import Combine
 
@@ -91,9 +92,9 @@ public final class WeatherThemeManager: ObservableObject, Sendable {
     
  /// 更新主题（基于天气）
     public func updateTheme(for weather: WeatherInfo) {
-        let newTheme = Self.theme(for: weather.condition, aqi: weather.aqi)
+        let newTheme = Self.theme(for: weather.condition, aqi: weather.aqi ?? DashboardAirQuality.visibilityEstimate(kilometers: weather.visibility))
         
-        guard newTheme.condition != currentTheme.condition else { return }
+        guard newTheme.condition != currentTheme.condition || newTheme.effectIntensity != currentTheme.effectIntensity else { return }
         
         logger.info("🎨 切换天气主题: \(weather.condition.rawValue)")
         
@@ -114,9 +115,9 @@ public final class WeatherThemeManager: ObservableObject, Sendable {
  /// 根据天气状态生成主题
     public static func theme(for condition: WeatherCondition, aqi: Int? = nil) -> WeatherTheme {
         switch condition {
-        case .clear:
+        case .clear, .unknown:
             return WeatherTheme(
-                condition: .clear,
+                condition: condition,
                 primaryColor: Color(red: 1.0, green: 0.8, blue: 0.0),
                 secondaryColor: Color(red: 0.2, green: 0.6, blue: 1.0),
                 backgroundColor: Color(red: 0.95, green: 0.97, blue: 1.0),
@@ -176,7 +177,7 @@ public final class WeatherThemeManager: ObservableObject, Sendable {
             
         case .haze:
  // 根据AQI调整雾霾浓度
-            let hazeIntensity = calculateHazeIntensity(aqi: aqi)
+            let hazeIntensity = WeatherCondition.hazeIntensity(aqi: aqi)
             return WeatherTheme(
                 condition: .haze,
                 primaryColor: Color(red: 0.8, green: 0.75, blue: 0.7),
@@ -200,23 +201,6 @@ public final class WeatherThemeManager: ObservableObject, Sendable {
                 particleEffect: .rain
             )
             
-        case .unknown:
-            return theme(for: .clear)
-        }
-    }
-    
- /// 计算雾霾浓度（基于AQI）
-    private static func calculateHazeIntensity(aqi: Int?) -> Double {
-        guard let aqi = aqi else { return 0.6 } // 提高默认强度到0.6
-        
-        switch aqi {
-        case 0..<50: return 0.2  // 即使AQI很低也显示一些雾霾效果
-        case 50..<100: return 0.35
-        case 100..<150: return 0.5
-        case 150..<200: return 0.65
-        case 200..<300: return 0.8
-        default: return 1.0
         }
     }
 }
-

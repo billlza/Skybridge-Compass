@@ -350,11 +350,11 @@ public enum ConnectionPresentationContract {
     }
 
     private static func modeLabel(kind: String?, suite: String?, defaultPQCModeLabel: String?) -> String? {
-        let suiteToken = normalizedToken(suite)
-        if suiteToken.contains("xwing") {
+        let negotiated = normalized(suite).flatMap(CryptoSuite.init(rawValue:))
+        if negotiated == .xwing {
             return "X-Wing"
         }
-        if suiteToken.contains("x25519") || suiteToken.contains("p256") {
+        if let negotiated, negotiated.isNegotiable, !negotiated.isPQC {
             return "Classic"
         }
 
@@ -368,7 +368,8 @@ public enum ConnectionPresentationContract {
         if kindToken.contains("liboqs") || kindToken.contains("oqs") {
             return "liboqs"
         }
-        if kindToken.contains("apple"),
+        let suiteToken = normalizedToken(negotiated?.rawValue)
+        if kindToken.contains("apple"), let negotiated, negotiated.isNegotiable,
            suiteToken.contains("mlkem") || suiteToken.contains("mldsa") || suiteToken.contains("xwing") {
             return "Apple PQC"
         }
@@ -376,7 +377,7 @@ public enum ConnectionPresentationContract {
             return "Classic"
         }
 
-        if suiteToken.contains("mlkem") || suiteToken.contains("mldsa") {
+        if let negotiated, negotiated.isNegotiable, negotiated.isPQC {
             return "PQC"
         }
 
@@ -387,14 +388,9 @@ public enum ConnectionPresentationContract {
         kind: String?,
         suite: String?
     ) -> ConnectionSecurityEvidence {
-        let suiteToken = normalizedToken(suite)
-        if suiteToken.contains("xwing")
-            || suiteToken.contains("mlkem")
-            || suiteToken.contains("mldsa") {
-            return .pqc
-        }
-        if suiteToken.contains("x25519") || suiteToken.contains("p256") {
-            return .classic
+        if let name = normalized(suite) {
+            guard let negotiated = CryptoSuite(rawValue: name), negotiated.isNegotiable else { return .none }
+            return negotiated.isPQC ? .pqc : .classic
         }
 
         let kindToken = normalizedToken(currentModeComponent(from: kind))

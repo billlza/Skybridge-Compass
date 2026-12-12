@@ -2,9 +2,64 @@ import Foundation
 import OSLog
 import SkyBridgeProtocolCore
 
+/// A control channel can survive a handshake rekey. Each installed key generation gets
+/// its own receiver, including its admission queue, partial files and terminal receipts.
+@available(macOS 14.0, iOS 17.0, *)
+@MainActor
+final class WebRTCFileTransferChannel {
+    private let makeReceiver: (SessionKeys, UUID) -> WebRTCInboundFileTransferReceiver
+    private(set) var receiver: WebRTCInboundFileTransferReceiver?
+    private var retirement: Task<Void, Never>?
+    private var isClosed = false
+
+    init(makeReceiver: @escaping (SessionKeys, UUID) -> WebRTCInboundFileTransferReceiver) {
+        self.makeReceiver = makeReceiver
+    }
+
+    func install(_ keys: SessionKeys) {
+        guard !isClosed else { return }
+        if let receiver, CrossNetworkConnectionManager.isSameWebRTCSecureSession(receiver.binding.keys, keys) { return }
+        retireEpoch()
+        receiver = makeReceiver(keys, UUID())
+    }
+
+    func retireEpoch() {
+        guard let retired = receiver else { return }
+        receiver = nil
+        // Revokes the publication lease before returning, even when I/O still has to unwind.
+        let cleanup = retired.cleanupOnChannelClosed()
+        if let previous = retirement {
+            retirement = Task { await previous.value; await cleanup.value }
+        } else {
+            retirement = cleanup
+        }
+    }
+
+    func cleanupOnChannelClosed() -> Task<Void, Never> {
+        isClosed = true
+        retireEpoch()
+        return retirement ?? Task {}
+    }
+}
+
 @available(macOS 14.0, iOS 17.0, *)
 @MainActor
 final class WebRTCInboundFileTransferReceiver {
+    struct Binding {
+        let roomID: String
+        let keys: SessionKeys
+        let epoch: UUID
+        let isCurrent: @MainActor () -> Bool
+
+        @MainActor
+        func accepts(roomID: String, keys: SessionKeys) -> Bool {
+            self.roomID == roomID && !roomID.isEmpty && !keys.sessionId.isEmpty
+                && CrossNetworkConnectionManager.isSameWebRTCSecureSession(self.keys, keys)
+                && isCurrent()
+        }
+    }
+    let binding: Binding
+
     typealias SendMessage = (CrossNetworkFileTransferMessage, String) async throws -> Void
     typealias FailSenderWaiters = (String, String) -> Void
     typealias ResumeSenderWaiter = (CrossNetworkFileTransferMessage) -> Void
@@ -85,9 +140,19 @@ final class WebRTCInboundFileTransferReceiver {
     }
     private var inboundOperationWorkers: [String: Task<Void, Never>] = [:]
     private var acceptsQueuedInboundOperations = true
+    private var latestVerifiedChunkAt: Date?
+
+    /// The watchdog may credit a new, consented disk write only for its own live key epoch.
+    func lastPeerActivity(heartbeatAt: Date, roomID: String, keys: SessionKeys) -> Date {
+        guard acceptsQueuedInboundOperations, binding.accepts(roomID: roomID, keys: keys),
+              let latestVerifiedChunkAt else { return heartbeatAt }
+        return max(heartbeatAt, latestVerifiedChunkAt)
+    }
+
     private var lifecycleToken = UUID()
 
     init(
+        binding: Binding,
         destinationBaseDirectory: @escaping () -> URL? = {
             FileManager.default
                 .urls(for: .downloadsDirectory, in: .userDomainMask)
@@ -109,6 +174,7 @@ final class WebRTCInboundFileTransferReceiver {
     ) {
         precondition(maxConcurrentInboundTransfers > 0, "Inbound transfer session limit must be positive")
         precondition(maxGlobalConcurrentInboundTransfers > 0, "Inbound transfer global limit must be positive")
+        self.binding = binding
         self.destinationBaseDirectory = destinationBaseDirectory
         self.approvalProvider = approvalProvider
         self.senderAuthorityProvider = senderAuthorityProvider
@@ -217,7 +283,7 @@ final class WebRTCInboundFileTransferReceiver {
                 for: message,
                 encodedPayloadByteCount: encodedPayloadByteCount
             )
-        guard acceptsQueuedInboundOperations else {
+        guard acceptsQueuedInboundOperations, binding.accepts(roomID: sessionID, keys: keys) else {
             throw CancellationError()
         }
         let reservation: CrossNetworkFileTransferOperationReservationLedger.Reservation
@@ -381,16 +447,8 @@ final class WebRTCInboundFileTransferReceiver {
         failSenderWaiters: FailSenderWaiters,
         resumeSenderWaiter: ResumeSenderWaiter
     ) async throws {
-        guard keys.sessionId == sessionID else {
-            try await sendMessage(
-                CrossNetworkFileTransferMessage(
-                    op: .error,
-                    transferId: message.transferId,
-                    message: "file transfer session binding mismatch"
-                ),
-                "tx/webrtc-ft-error"
-            )
-            return
+        guard acceptsQueuedInboundOperations, binding.accepts(roomID: sessionID, keys: keys) else {
+            throw CancellationError()
         }
         if let validationError = WebRTCInboundFileTransferSupport.validateTransferId(
             message.transferId
@@ -1044,6 +1102,7 @@ final class WebRTCInboundFileTransferReceiver {
             state.chunkHashes[index] = actualHash
             state.receivedChunkSizes[index] = rawSize
             state.receivedBytes += Int64(rawSize)
+            if rawSize > 0, message.chunkSha256 == actualHash { latestVerifiedChunkAt = now() }
             state.revision &+= 1
         }
 
@@ -1654,7 +1713,8 @@ final class WebRTCInboundFileTransferReceiver {
     private func normalizedSenderAuthority(
         for sessionID: String
     ) -> WebRTCInboundFileTransferSenderAuthority? {
-        guard let rawAuthority = senderAuthorityProvider(sessionID),
+        guard binding.roomID == sessionID, binding.isCurrent(),
+              let rawAuthority = senderAuthorityProvider(sessionID),
               let deviceID = WebRTCInboundFileTransferSupport.requiredSenderDeviceId(rawAuthority.deviceId) else {
             return nil
         }

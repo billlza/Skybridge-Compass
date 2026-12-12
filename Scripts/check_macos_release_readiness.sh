@@ -1396,6 +1396,10 @@ validate_macos_platform_metadata() {
   local executable_path="$2"
 
   skybridge_assert_release_app_stable_platform_metadata "${info_plist}" "release readiness app" || return 1
+  local declared_sdk
+  declared_sdk="$(/usr/bin/plutil -extract DTPlatformVersion raw -o - "${info_plist}")" || return 1
+  python3 "${PROJECT_ROOT}/Scripts/verify_macos_linked_sdk.py" "${executable_path}" "${declared_sdk}" || return 1
+  python3 "${PROJECT_ROOT}/Scripts/verify_macos_bonjour_services.py" "${info_plist}" "${executable_path}" || return 1
 
   local platform=""
   platform="$(otool -l "${executable_path}" 2>/dev/null | awk '

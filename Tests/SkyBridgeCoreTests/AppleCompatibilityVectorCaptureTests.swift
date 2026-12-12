@@ -14,6 +14,34 @@ final class AppleCompatibilityVectorCaptureTests: XCTestCase {
     private static let expectedInputSHA256 =
         "d3ff9759f75fb6dd4651b0b41e156005809ce3db6cc80524ca56533e17058cb0"
 
+    func testProductionWireBytesMatchReviewedAppleReference() throws {
+        struct Reference: Decodable {
+            struct Entry: Decodable {
+                let rawBytesHex: String
+                let expectedFields: [String: String]
+            }
+            let semanticInputSha256: String
+            let vectors: [String: Entry]
+        }
+
+        let inputURL = Self.repositoryRoot.appendingPathComponent(Self.inputRelativePath)
+        let inputData = try Data(contentsOf: inputURL)
+        let referenceURL = inputURL.deletingLastPathComponent().appendingPathComponent("wire-reference.json")
+        let reference = try JSONDecoder().decode(Reference.self, from: Data(contentsOf: referenceURL))
+        XCTAssertEqual(Self.sha256Hex(inputData), reference.semanticInputSha256)
+        XCTAssertEqual(reference.semanticInputSha256, Self.expectedInputSHA256)
+        let inputs = try JSONDecoder().decode(SemanticInputs.self, from: inputData)
+        try inputs.validate()
+        let vectors = try Self.buildVectors(from: inputs)
+        XCTAssertEqual(vectors.count, 23)
+        XCTAssertEqual(Set(vectors.map(\.relativePath)), Set(reference.vectors.keys))
+        for vector in vectors {
+            let expected = try XCTUnwrap(reference.vectors[vector.relativePath], vector.relativePath)
+            XCTAssertEqual(vector.rawBytes.hexLowercased, expected.rawBytesHex, vector.relativePath)
+            XCTAssertEqual(vector.expectedFields, expected.expectedFields, vector.relativePath)
+        }
+    }
+
     func testProductionCodecsBuildDeterministicBoundedCaptureSet() throws {
         let repositoryRoot = Self.repositoryRoot
         let inputData = try Data(contentsOf: repositoryRoot.appendingPathComponent(Self.inputRelativePath))
@@ -713,11 +741,11 @@ private extension AppleCompatibilityVectorCaptureTests {
         fileTransferAdmissionPolicyPath:
             "6b5387f6074bbcdae8305c656ab27aeaf2259d86f5e8dc70a602a98a89ab598b",
         fileTransferShippingCallerPath:
-            "fe916c7d67fd43d8a8dc69cf5197232e53972e2aabf54eeeb56c3b4247653b53",
+            "5b111644ff064b59042fef3aea7ee40cbd84f78ab2dc141909618d8d827721c7",
         fileTransferMacResponseCallerPath:
-            "363299c4825e7521324859871520b14d899bfb65b1cbb411a6500f273b72acfe",
+            "953d5f6272339e87e6325a6a66f1a5bd596deeb8d49cc2f6a632afb950fa80e3",
         fileTransferIOSCallerPath:
-            "f67dc8a8a6ceafb991fd16ccfe0bae2588b4bd6f7c01b1a04f794b51c9a84d1c",
+            "db016cafc6a6bff7e26d37d6716a957628c41450db4ce9b9d1de755ee1b59190",
         cryptoCapabilitiesPath:
             "9e5a861f06b061f6991bd1168ebe3b0ff4156be1ab75489551754a942066ca46",
         handshakePolicyPath:
@@ -731,7 +759,7 @@ private extension AppleCompatibilityVectorCaptureTests {
         bonjourContractPath:
             "01ab05b49605cefc2c22c3b7d274c9a168ec5b0aac9cf9a4f427f9350c0e22eb",
         iosBonjourDiscoveryCallerPath:
-            "6389567448c830817fe9edcea15427179c605267e77879359b4da4267c1a10fd",
+            "451cf241c71b6658fbd12883c31df4f27ba89966c97e758f43e6a47bcfc4d4fe",
         iosBonjourFileTransferCallerPath:
             "8ba89fdfb5012b05aa913f751897ca83b153a23310ce340319dbad39b7ffac61"
     ]
@@ -1669,14 +1697,18 @@ private extension AppleCompatibilityVectorCaptureTests {
     }
 
     static func validateProductionSourceHashes(repositoryRoot: URL) throws {
+        var changedPaths: [String] = []
         for (path, expectedHash) in expectedProductionSourceSHA256.sorted(by: { $0.key < $1.key }) {
             let data = try Data(
                 contentsOf: repositoryRoot.appendingPathComponent(path),
                 options: .mappedIfSafe
             )
-            guard sha256Hex(data) == expectedHash else {
-                throw CaptureError.productionSourceDigestMismatch(path)
+            if sha256Hex(data) != expectedHash {
+                changedPaths.append(path)
             }
+        }
+        if !changedPaths.isEmpty {
+            throw CaptureError.productionSourceDigestMismatch(changedPaths)
         }
     }
 
@@ -2120,7 +2152,7 @@ private enum CaptureError: Error, Equatable {
     case invalidGitEvidence(String)
     case requiredSourceContentMismatch(String)
     case requiredSourceSetTooLarge
-    case productionSourceDigestMismatch(String)
+    case productionSourceDigestMismatch([String])
     case repositoryChangedDuringCapture
     case gitCommandFailed(String)
     case unsafePrivateDirectory(String)

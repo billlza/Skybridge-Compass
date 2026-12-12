@@ -96,12 +96,12 @@ public actor KeychainManager {
 
     private init() {}
 
-    private nonisolated static var useInMemoryKeychain: Bool {
+    nonisolated static var useInMemoryKeychain: Bool {
         #if DEBUG || SKYBRIDGE_TESTING
         let env = ProcessInfo.processInfo.environment
         if env["SKYBRIDGE_KEYCHAIN_IN_MEMORY"] == "1" { return true }
         if env["XCTestConfigurationFilePath"] != nil { return true }
-        return NSClassFromString("XCTestCase") != nil
+        return NSClassFromString("XCTestCase") != nil || ProcessInfo.processInfo.processName == "xctest"
         #else
         return false
         #endif
@@ -447,12 +447,60 @@ public actor KeychainManager {
         }
     }
 
+    /// A byte-identical compatibility item can only stand in for a software key
+    /// when both items use the same device-only Data Protection access boundary.
+    struct DeviceOnlySoftwareProtection {
+        fileprivate let accessControl: CFTypeRef?
+
+        func matches(_ other: Self) -> Bool {
+            switch (accessControl, other.accessControl) {
+            case (nil, nil): return true
+            case let (left?, right?): return CFEqual(left, right)
+            default: return false
+            }
+        }
+    }
+
+    nonisolated func deviceOnlySoftwareProtection(
+        at location: KeychainGenericPasswordLocation, scope: KeychainGenericPasswordScope
+    ) throws -> DeviceOnlySoftwareProtection {
+        guard let group = scope.writeAccessGroup, !group.isEmpty, scope.usesDataProtectionKeychain,
+              !scope.synchronizable else { throw KeychainGenericPasswordScopeError.invalidExplicitSharedIdentityScope }
+        if Self.useInMemoryKeychain { return .init(accessControl: nil) }
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: location.service, kSecAttrAccount as String: location.account,
+            kSecAttrAccessGroup as String: group, kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        applyDataProtectionKeychain(true, to: &query)
+        forbidKeychainAuthenticationUI(&query)
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { throw KeychainError.unexpectedError(status) }
+        guard let rows = result as? [[String: Any]], rows.count == 1, let row = rows.first,
+              row[kSecAttrAccessGroup as String] as? String == group,
+              row[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String,
+              (row[kSecAttrSynchronizable as String] as? Bool) != true else {
+            throw KeychainGenericPasswordScopeError.invalidExplicitSharedIdentityScope
+        }
+        if let acl = row[kSecAttrAccessControl as String] {
+            let value = acl as CFTypeRef
+            guard CFGetTypeID(value) == SecAccessControlGetTypeID() else {
+                throw KeychainGenericPasswordScopeError.invalidExplicitSharedIdentityScope
+            }
+            return .init(accessControl: value)
+        }
+        return .init(accessControl: nil)
+    }
+
     /// Scoped variant used by app/extension-shared immutable identities.
     nonisolated func insertKeyIfAbsent(
         data: Data,
         service: String,
         account: String,
-        scope: KeychainGenericPasswordScope
+        scope: KeychainGenericPasswordScope,
+        preserving protection: DeviceOnlySoftwareProtection? = nil
     ) throws -> KeychainInsertResult {
         if Self.useInMemoryKeychain {
             return Self.insertScopedInMemoryValueIfAbsent(
@@ -474,6 +522,10 @@ public actor KeychainManager {
         ]
         applyAccessGroup(scope.writeAccessGroup, to: &query)
         applyDataProtectionKeychain(scope.usesDataProtectionKeychain, to: &query)
+        if let acl = protection?.accessControl {
+            query.removeValue(forKey: kSecAttrAccessible as String)
+            query[kSecAttrAccessControl as String] = acl
+        }
 
         switch SecItemAdd(query as CFDictionary, nil) {
         case errSecSuccess:

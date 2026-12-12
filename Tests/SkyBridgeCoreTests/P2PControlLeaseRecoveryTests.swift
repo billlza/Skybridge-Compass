@@ -44,6 +44,20 @@ final class P2PControlLeaseRecoveryTests: XCTestCase {
         return connection
     }
 
+    func testExplicitReconnectMayRetireOnlyThePreviouslyAuthenticatedStablePeerAndRawKey() {
+        let id = "id:11111111-2222-4333-8444-555555555555"
+        let authority = AuthenticatedRemoteAuthority(protocolSigningAlgorithm: .mlDSA65,
+            protocolPublicKeyFingerprint: String(repeating: "a", count: 64), protocolPublicKey: Data([1, 2]))
+        let peer = P2PDiscoveryService.VerifiedLANReconnectPeer(deviceId: id, authority: authority)
+        let soa = PeerSessionArbiter.soaPeerId(from: id)
+        XCTAssertTrue(peer.owns(.init(authority: authority, authenticatedRemoteSOAPeerId: soa)))
+        XCTAssertFalse(peer.owns(.init(authority: authority, authenticatedRemoteSOAPeerId: nil)))
+        XCTAssertFalse(peer.owns(.init(authority: authority, authenticatedRemoteSOAPeerId: PeerSessionArbiter.soaPeerId(from: "id:other"))))
+        let changed = AuthenticatedRemoteAuthority(protocolSigningAlgorithm: authority.protocolSigningAlgorithm,
+            protocolPublicKeyFingerprint: authority.protocolPublicKeyFingerprint, protocolPublicKey: Data([9]))
+        XCTAssertFalse(peer.owns(.init(authority: changed, authenticatedRemoteSOAPeerId: soa)))
+    }
+
     func testRecoveryRequiresAnExistingFinishedBoundOwner() async throws {
         let connection = try connection(installFinished: false)
         XCTAssertThrowsError(try connection.testingPrepareClassicTransferSessionRecovery(keys: keys())) {

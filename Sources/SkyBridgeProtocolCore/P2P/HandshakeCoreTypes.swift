@@ -183,6 +183,42 @@ public enum HandshakeError: Error, LocalizedError, Sendable {
     case signatureAlgorithmMismatch(algorithm: String, keyHandleType: String)
     case invalidProviderType(message: String)
 
+    /// Stable event labels. Associated diagnostics can include peer-controlled text or key identifiers.
+    public var failureStageCode: String {
+        switch self {
+        case .alreadyInProgress: return "handshake-in-progress"
+        case .invalidState: return "invalid-state"
+        case .contextZeroized: return "context-retired"
+        case .noSigningCapability: return "no-signing-capability"
+        case .emptyOfferedSuites: return "empty-suite-offer"
+        case .homogeneityViolation: return "mixed-suite-offer"
+        case .providerAlgorithmMismatch: return "provider-algorithm-mismatch"
+        case .signatureAlgorithmMismatch: return "signature-algorithm-mismatch"
+        case .invalidProviderType: return "invalid-provider"
+        case .failed(let reason):
+            switch reason {
+            case .timeout: return "handshake-timeout"
+            case .peerRejected(let message): return message == "already_connected" ? "established-session" : "peer-rejected"
+            case .cryptoError: return "crypto-failed"
+            case .transportError: return "transport-failed"
+            case .cancelled: return "cancelled"
+            case .versionMismatch: return "version-mismatch"
+            case .suiteNegotiationFailed: return "suite-negotiation-failed"
+            case .signatureVerificationFailed: return "signature-invalid"
+            case .invalidMessageFormat: return "invalid-message"
+            case .identityMismatch: return "identity-mismatch"
+            case .replayDetected: return "replay"
+            case .secureEnclavePoPRequired: return "enclave-proof-required"
+            case .secureEnclaveSignatureInvalid: return "enclave-signature-invalid"
+            case .keyConfirmationFailed: return "key-confirmation-failed"
+            case .suiteSignatureMismatch: return "suite-signature-mismatch"
+            case .pqcProviderUnavailable: return "pqc-provider-unavailable"
+            case .suiteNotSupported: return "suite-not-supported"
+            case .supersededByConcurrentAttempt: return "competing-attempt"
+            }
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .alreadyInProgress:

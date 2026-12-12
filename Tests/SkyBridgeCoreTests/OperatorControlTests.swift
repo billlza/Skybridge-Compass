@@ -2250,6 +2250,103 @@ private struct WatchEventFrame: Decodable {
 
 @MainActor
 final class OperatorNavigationCoordinatorTests: XCTestCase {
+    func testColdRequestPublishesOnlyAfterFirstWindowAndStillNeedsPresentation() async throws {
+        let coordinator = OperatorNavigationCoordinator()
+        let started = expectation(description: "request reserved")
+        var authorizations = 0
+        let request = Task { @MainActor in
+            started.fulfill()
+            return try await coordinator.requestAfterInitialPresentation(to: "settings") { authorizations += 1 }
+        }
+        await fulfillment(of: [started], timeout: 1)
+        XCTAssertNil(coordinator.requestedDestination)
+        XCTAssertEqual(authorizations, 0)
+        coordinator.confirmPresented("dashboard")
+        let id = try await request.value
+        XCTAssertEqual(authorizations, 1)
+        XCTAssertEqual(coordinator.requestedDestination, "settings")
+        XCTAssertEqual(coordinator.presentedDestination, "dashboard")
+        coordinator.confirmPresented("settings")
+        let presented = await coordinator.awaitPresentation(of: "settings", requestID: id)
+        XCTAssertTrue(presented)
+    }
+
+    func testUnopenedWindowCannotReplayAnExpiredRequest() async {
+        let coordinator = OperatorNavigationCoordinator()
+        do {
+            _ = try await coordinator.requestAfterInitialPresentation(to: "settings", timeout: .milliseconds(10)) {
+                XCTFail("Authorization should only run at presentation")
+            }
+            XCTFail("An unopened dashboard cannot apply navigation")
+        } catch let failure as CrossnetControlFailure {
+            XCTAssertEqual(failure, .navigationApplyFailed)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        coordinator.confirmPresented("dashboard")
+        XCTAssertNil(coordinator.requestedDestination)
+        XCTAssertEqual(coordinator.presentedDestination, "dashboard")
+    }
+
+    func testNewerRequestSupersedesColdRequestWithoutApplyingIt() async {
+        let coordinator = OperatorNavigationCoordinator()
+        let started = expectation(description: "first request reserved")
+        let original = Task { @MainActor in
+            started.fulfill()
+            return try await coordinator.requestAfterInitialPresentation(to: "settings") {
+                XCTFail("A superseded request must not publish")
+            }
+        }
+        await fulfillment(of: [started], timeout: 1)
+        coordinator.requestNavigation(to: "devices")
+        coordinator.confirmPresented("devices")
+        do {
+            _ = try await original.value
+            XCTFail("The earlier request was superseded")
+        } catch let failure as CrossnetControlFailure {
+            XCTAssertEqual(failure, .navigationApplyFailed)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertNil(coordinator.requestedDestination)
+        XCTAssertEqual(coordinator.presentedDestination, "devices")
+    }
+
+    func testAccountChangeBeforePresentationDoesNotPublishNavigation() async {
+        let coordinator = OperatorNavigationCoordinator()
+        coordinator.confirmPresented("dashboard")
+        do {
+            _ = try await coordinator.requestAfterInitialPresentation(to: "settings") {
+                throw CrossnetControlFailure.tenantRequired
+            }
+            XCTFail("An account change must invalidate navigation")
+        } catch let failure as CrossnetControlFailure {
+            XCTAssertEqual(failure, .tenantRequired)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertNil(coordinator.requestedDestination)
+        XCTAssertEqual(coordinator.presentedDestination, "dashboard")
+    }
+
+    func testMountedViewCanSynchronouslyConfirmTheAlreadySelectedDestination() async {
+        let coordinator = OperatorNavigationCoordinator()
+        coordinator.confirmPresented("dashboard")
+        let subscription = coordinator.committedRequests.sink { destination in
+            if destination == "dashboard", coordinator.requestedDestination == destination {
+                coordinator.confirmPresented("dashboard")
+            }
+        }
+        defer { subscription.cancel() }
+        let first = coordinator.requestNavigation(to: "dashboard")
+        let second = coordinator.requestNavigation(to: "dashboard")
+        let superseded = await coordinator.awaitPresentation(of: "dashboard", requestID: first)
+        let presented = await coordinator.awaitPresentation(of: "dashboard", requestID: second)
+        XCTAssertFalse(superseded)
+        XCTAssertTrue(presented)
+        XCTAssertNil(coordinator.requestedDestination)
+    }
+
     func testRequestConfirmAndAwaitRoundTrip() async {
         let coordinator = OperatorNavigationCoordinator()
         coordinator.requestNavigation(to: "settings")

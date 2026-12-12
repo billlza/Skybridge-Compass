@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 @available(iOS 17.0, *)
 enum CrossNetworkWebRTCPQCHandshakePolicy {
@@ -325,5 +326,61 @@ extension CrossNetworkWebRTCManager {
             localDeviceId: localDeviceId,
             remoteDeviceId: remoteDeviceId
         )
+    }
+}
+
+/// Canonical input for a receipt signed by the peer that installed an ML-DSA-65 JOIN.
+@available(iOS 17.0, *)
+enum WebRTCJoinReceipt {
+    enum Admission: Equatable {
+        case notRequired, awaiting, verified
+
+        var readyToInitiate: Bool { self != .awaiting }
+
+        static func initial(offerer: Bool, algorithm: ProtocolSigningAlgorithm,
+                            platform: String?, version: UInt8?) throws -> Self {
+            guard offerer, algorithm == .mlDSA65 else { return .notRequired }
+            let linux = ["linux", "ubuntu"].contains(platform?.lowercased() ?? "")
+            guard linux || version != nil else { return .notRequired }
+            guard version == 1 else { throw CurrentPathJoinBootstrapError.invalidReceipt }
+            return .awaiting
+        }
+    }
+
+    static func transcript(
+        sessionID: String, sender: String, receiver: String, join: WebRTCSignalingEnvelope.Payload
+    ) throws -> Data {
+        guard let nonce = join.joinReceiptNonce, nonce.count == 32,
+              join.protocolSigningAlgorithm == .mlDSA65,
+              let fingerprint = join.protocolPublicKeyFingerprint,
+              let keys = join.kemPublicKeys, (1...16).contains(keys.count),
+              Set(keys.map(\.suiteWireId)).count == keys.count else {
+            throw CurrentPathJoinBootstrapError.invalidReceipt
+        }
+        var message = Data("SkyBridge/WebRTC/JoinReceipt/v1\0".utf8)
+        for field in [sessionID, sender, receiver, ProtocolSigningAlgorithm.mlDSA65.rawValue, fingerprint] {
+            let bytes = Data(field.utf8)
+            guard !bytes.isEmpty, bytes.count <= 160 else { throw CurrentPathJoinBootstrapError.invalidReceipt }
+            withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { message.append(contentsOf: $0) }
+            message.append(bytes)
+        }
+        message.append(nonce)
+        withUnsafeBytes(of: UInt16(keys.count).bigEndian) { message.append(contentsOf: $0) }
+        for key in keys.sorted(by: { $0.suiteWireId < $1.suiteWireId }) {
+            withUnsafeBytes(of: key.suiteWireId.bigEndian) { message.append(contentsOf: $0) }
+            message.append(contentsOf: SHA256.hash(data: key.publicKey))
+        }
+        return message
+    }
+
+    static func verify(
+        _ signature: Data, sessionID: String, sender: String, receiver: String,
+        join: WebRTCSignalingEnvelope.Payload, validatingPublicKey: Data
+    ) async throws {
+        guard signature.count == ProtocolSigningAlgorithm.mlDSA65.signatureByteCount,
+              try await ProtocolSignatureProviderSelector.select(for: .mlDSA65).verify(
+                transcript(sessionID: sessionID, sender: sender, receiver: receiver, join: join),
+                signature: signature, publicKey: validatingPublicKey
+              ) else { throw CurrentPathJoinBootstrapError.invalidReceipt }
     }
 }

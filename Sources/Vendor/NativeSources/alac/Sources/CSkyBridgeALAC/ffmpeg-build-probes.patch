@@ -1,12 +1,29 @@
+diff --git a/configure b/configure
+index 374bd5c..3756410 100755
 --- a/configure
 +++ b/configure
-@@ -1467 +1467 @@
+@@ -1474,7 +1474,7 @@ check_mathfunc(){
+     test_ld "cc" "$@" <<EOF && enable $func
+ #include <math.h>
+ float foo(float f, float g) { return $func($args); }
 -int main(void){ return (int) foo; }
 +int main(void){ float (*volatile probe)(float, float) = foo; return probe(1.0f, 1.0f) != 0.0f; }
-@@ -6098 +6098 @@
+ EOF
+ }
+ 
+@@ -6177,7 +6177,7 @@ case $target_os in
+     darwin)
+         enabled ppc && add_asflags -force_cpusubtype_ALL
+         install_name_dir_default='$(SHLIBDIR)'
 -        SHFLAGS='-dynamiclib -Wl,-single_module -Wl,-install_name,$(INSTALL_NAME_DIR)/$(SLIBNAME_WITH_MAJOR),-current_version,$(LIBVERSION),-compatibility_version,$(LIBMAJOR)'
 +        SHFLAGS='-dynamiclib -Wl,-install_name,$(INSTALL_NAME_DIR)/$(SLIBNAME_WITH_MAJOR),-current_version,$(LIBVERSION),-compatibility_version,$(LIBMAJOR)'
-@@ -7038,4 +7038,7 @@
+         enabled x86_32 && append SHFLAGS -Wl,-read_only_relocs,suppress
+         strip="${strip} -x"
+         add_ldflags -Wl,-dynamic,-search_paths_first
+@@ -7114,10 +7114,13 @@ enabled coreimage    && check_apple_framework CoreImage
+ enabled metal        && check_apple_framework Metal
+ enabled videotoolbox && check_apple_framework VideoToolbox
+ 
 -check_apple_framework CoreFoundation
 -check_apple_framework CoreMedia
 -check_apple_framework CoreVideo
@@ -18,11 +35,28 @@
 +    check_apple_framework CoreVideo
 +    check_apple_framework CoreAudio
 +fi
-@@ -7216 +7219 @@
+ 
+ enabled audiotoolbox && {
+     check_type AudioToolbox/AudioToolbox.h AudioObjectPropertyAddress
+@@ -7289,7 +7292,7 @@ enabled zlib_gzip && enabled gzip || disable resource_compression
+ # On some systems dynamic loading requires no extra linker flags
+ check_lib libdl dlfcn.h "dlopen dlsym" || check_lib libdl dlfcn.h "dlopen dlsym" -ldl
+ 
 -check_lib libm math.h sin -lm
 +check_lib libm math.h sin || check_lib libm math.h sin -lm
+ check_host_lib math.h sin -lm
+ 
+ atan2f_args=2
+diff --git a/ffbuild/common.mak b/ffbuild/common.mak
+index 059de5a..8d7449d 100644
 --- a/ffbuild/common.mak
 +++ b/ffbuild/common.mak
-@@ -58 +58 @@
+@@ -47,7 +47,7 @@ $(call PREPEND,CXXFLAGS, CPPFLAGS)
+ X86ASMFLAGS += $(IFLAGS:%=%/) -I$(<D)/ -Pconfig.asm
+ 
+ HOSTCCFLAGS = $(IFLAGS) $(HOSTCPPFLAGS) $(HOSTCFLAGS)
 -LDFLAGS    := $(ALLFFLIBS:%=$(LD_PATH)lib%) $(LDFLAGS)
 +LDFLAGS    := $(patsubst %,$(LD_PATH)lib%,$(filter $(FFLIBS) $(FFLIBS-yes),$(ALLFFLIBS))) $(LDFLAGS)
+ 
+ define COMPILE
+        $(call $(1)DEP,$(1))

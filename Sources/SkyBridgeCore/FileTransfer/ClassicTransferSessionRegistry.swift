@@ -60,6 +60,8 @@ struct ClassicTransferSessionSnapshot: Sendable {
     let endpointHostOrIP: String?
     let capabilities: [String]
     let capabilityEvidence: ClassicTransferPeerCapabilities?
+    /// The protocol key authenticated by this handshake and confirmed by its identity exchange.
+    let authenticatedFingerprint: String?
     let sessionKeys: SessionKeys
     let lastSeenAt: Date
 
@@ -72,6 +74,7 @@ struct ClassicTransferSessionSnapshot: Sendable {
         capabilities: [String],
         sessionKeys: SessionKeys,
         capabilityEvidence: ClassicTransferPeerCapabilities? = nil,
+        authenticatedFingerprint: String? = nil,
         lastSeenAt: Date = Date()
     ) {
         self.sessionId = sessionId
@@ -82,6 +85,13 @@ struct ClassicTransferSessionSnapshot: Sendable {
         self.capabilities = capabilities
         self.capabilityEvidence = capabilityEvidence
         self.sessionKeys = sessionKeys
+        // Pairing capabilities are committed under the same peer identity and secure
+        // session. A rekey awaiting its own exchange cannot inherit an old fingerprint.
+        if capabilityEvidence?.approvalSupport(sessionID: sessionKeys.sessionId, transcriptHash: sessionKeys.transcriptHash) != nil {
+            self.authenticatedFingerprint = BonjourInteropContract.normalizedPubKeyFingerprint(authenticatedFingerprint)
+        } else {
+            self.authenticatedFingerprint = nil
+        }
         self.lastSeenAt = lastSeenAt
     }
 
@@ -118,6 +128,7 @@ actor ClassicTransferSessionRegistry {
     /// Invalidation is synchronous: registry cleanup may await actors/transport, but
     /// no later read, registration or refresh may reuse this owner's snapshots.
     final class SessionLifetime: Sendable {
+        fileprivate let epochID = UUID()
         private let active = OSAllocatedUnfairLock(initialState: true)
 
         var isActive: Bool { active.withLock { $0 } }
@@ -162,6 +173,7 @@ actor ClassicTransferSessionRegistry {
     struct SessionReadHandle: Sendable {
         let snapshot: ClassicTransferSessionSnapshot
         fileprivate let generation: UUID
+        let recipientEpochID: UUID
     }
 
     private struct SessionRegistration {
@@ -313,7 +325,9 @@ actor ClassicTransferSessionRegistry {
         }
         return registration.lifetime.whileActive {
             let materialLifetime: SessionLifetime
-            if sameSessionMaterial(registration.snapshot.sessionKeys, snapshot.sessionKeys) {
+            if sameSessionMaterial(registration.snapshot.sessionKeys, snapshot.sessionKeys),
+               registration.snapshot.resolvedPeerDeviceId == snapshot.resolvedPeerDeviceId,
+               registration.snapshot.authenticatedFingerprint == snapshot.authenticatedFingerprint {
                 materialLifetime = registration.registrationLifetime
             } else {
                 registration.registrationLifetime.invalidate()
@@ -359,6 +373,7 @@ actor ClassicTransferSessionRegistry {
             ),
             sessionKeys: current.sessionKeys,
             capabilityEvidence: current.capabilityEvidence,
+            authenticatedFingerprint: current.authenticatedFingerprint,
             lastSeenAt: now
         )
         return registration.lifetime.whileActive {
@@ -390,16 +405,24 @@ actor ClassicTransferSessionRegistry {
     func activeSessionHandles(now: Date = Date()) -> [SessionReadHandle] {
         pruneExpiredSessions(now: now)
         return sessionsById.values.map {
-            SessionReadHandle(snapshot: $0.snapshot, generation: $0.generation)
+            SessionReadHandle(snapshot: $0.snapshot, generation: $0.generation, recipientEpochID: $0.registrationLifetime.epochID)
         }
     }
 
+    /// Resolve a UI selection only when sending, without retaining a key-bearing snapshot.
+    func currentRecipientHandle(sessionID: String, epoch: UUID, now: Date = Date()) -> SessionReadHandle? {
+        pruneExpiredSessions(now: now)
+        guard let current = sessionsById[sessionID], current.registrationLifetime.epochID == epoch else { return nil }
+        return SessionReadHandle(snapshot: current.snapshot, generation: current.generation, recipientEpochID: epoch)
+    }
+
     func currentKeyMaterial(
-        for handle: SessionReadHandle, transferId: String, now: Date = Date()
+        for handle: SessionReadHandle, transferId: String, expectedPeerID: String? = nil, now: Date = Date()
     ) -> ClassicTransferKeyMaterial? {
         pruneExpiredSessions(now: now)
         guard let registration = sessionsById[handle.snapshot.sessionId],
-              registration.generation == handle.generation else { return nil }
+              registration.generation == handle.generation,
+              expectedPeerID == nil || (registration.snapshot.resolvedPeerDeviceId == expectedPeerID && registration.registrationLifetime.epochID == handle.recipientEpochID) else { return nil }
         return registration.lifetime.whileActive {
             ClassicTransferKeyMaterial(
                 sessionKeys: registration.snapshot.sessionKeys,

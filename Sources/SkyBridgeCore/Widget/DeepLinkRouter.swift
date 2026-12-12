@@ -157,10 +157,7 @@ public final class DeepLinkRouter: ObservableObject {
             }
             
         case .settings:
- // 打开设置窗口
-            if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-                _ = NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-            }
+            OperatorNavigationCoordinator.shared.showSettingsInMainWindow()
         }
         #endif
     }

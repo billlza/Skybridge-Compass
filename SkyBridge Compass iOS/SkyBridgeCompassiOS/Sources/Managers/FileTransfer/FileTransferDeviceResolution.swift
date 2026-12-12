@@ -26,6 +26,11 @@ extension FileTransferManager {
         target: DiscoveredDevice,
         discovered: [DiscoveredDevice]
     ) -> DiscoveredDevice {
+        // An explicit stable recipient cannot be replaced by a richer same-name,
+        // same-address or same-platform advertisement from another identity.
+        let discovered = PeerIdentityAliasResolver.persistentDeviceId(from: target.id).map { selected in
+            discovered.filter { PeerIdentityAliasResolver.persistentDeviceId(from: $0.id) == selected }
+        } ?? discovered
         let scopedTargetAddresses = scopedLinkLocalTransferAddresses(for: target)
         if !scopedTargetAddresses.isEmpty {
             guard scopedTargetAddresses.count == 1,
@@ -91,7 +96,7 @@ extension FileTransferManager {
 
     private static func transferConnectionAddresses(for device: DiscoveredDevice) -> [String] {
         [device.ipAddress, addressFromTransferIdentifier(device.id)]
-            .compactMap(ConnectableAddressCanonicalizer.connectionTarget)
+            .compactMap(ConnectableAddressCanonicalizer.peerConnectionTarget)
     }
 
     private static func hasCompleteFileTransferRoute(_ device: DiscoveredDevice) -> Bool {
@@ -117,6 +122,11 @@ extension FileTransferManager {
     ) -> Bool {
         if lhs.id == rhs.id {
             return true
+        }
+
+        if let left = PeerIdentityAliasResolver.persistentDeviceId(from: lhs.id),
+           let right = PeerIdentityAliasResolver.persistentDeviceId(from: rhs.id) {
+            return left == right
         }
 
         let lhsAliases = Set(PeerIdentityAliasResolver.aliasKeys(for: lhs))

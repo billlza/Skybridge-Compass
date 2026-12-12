@@ -6,6 +6,104 @@ import XCTest
 @available(macOS 14.0, iOS 17.0, *)
 @MainActor
 final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
+    func testRoomAndCryptographicSessionHaveIndependentBindingsForRequestsAndReceipts() async throws {
+        let room = "signaling-room"
+        let keys = Self.derivedKeys()
+        XCTAssertNotEqual(room, keys.sessionId)
+        let receiver = WebRTCInboundFileTransferReceiver(
+            binding: .init(roomID: room, keys: keys, epoch: UUID(), isCurrent: { true }),
+            destinationBaseDirectory: { nil }, senderAuthorityProvider: { _ in Self.senderAuthority() }
+        )
+        let transferID = UUID().uuidString.lowercased()
+        let ack = CrossNetworkFileTransferMessage(op: .metadataAck, transferId: transferID)
+        var responses: [CrossNetworkFileTransferMessage] = []
+        var routed: [CrossNetworkFileTransferMessage] = []
+        try await receiver.handle(ack, sessionID: room, endpointDescription: "peer", keys: keys,
+                                  sendMessage: { message, _ in responses.append(message) },
+                                  failSenderWaiters: { _, _ in XCTFail("unexpected waiter failure") },
+                                  resumeSenderWaiter: { routed.append($0) })
+        XCTAssertEqual(routed.map(\.transferId), [transferID])
+        XCTAssertTrue(responses.isEmpty)
+        let handled = expectation(description: "metadata reached the independent file admission checks")
+        try receiver.enqueueInboundRequest(
+            metadata(transferId: transferID, fileName: "fixture.txt", fileSize: 1, chunkSize: 1, totalChunks: 1),
+            encodedPayloadByteCount: 100, sessionID: room, endpointDescription: "peer", keys: keys,
+            sendMessage: { message, _ in responses.append(message); handled.fulfill() },
+            failSenderWaiters: { _, _ in XCTFail("unexpected waiter failure") },
+            resumeSenderWaiter: { _ in XCTFail("unexpected acknowledgement") },
+            onFatalError: { error in XCTFail("unexpected error: \(error)") }
+        )
+        await fulfillment(of: [handled], timeout: 2)
+        XCTAssertEqual(responses.last?.message, "Downloads directory unavailable")
+        await receiver.cleanupOnChannelClosed().value
+    }
+
+    private static func derivedKeys(byte: UInt8 = 9) -> SessionKeys {
+        .init(sendKey: Data(repeating: byte, count: 32), receiveKey: Data(repeating: 8, count: 32),
+              negotiatedSuite: .x25519Ed25519, role: .initiator, transcriptHash: Data(repeating: 7, count: 32))
+    }
+
+    func testWrongRoomOwnerAndKeyEpochCannotDispatchResponsesOrQueueRequests() async throws {
+        let room = "room"
+        let keys = Self.derivedKeys()
+        var ownerIsLive = true
+        let channel = WebRTCFileTransferChannel { installed, epoch in
+            WebRTCInboundFileTransferReceiver(
+                binding: .init(roomID: room, keys: installed, epoch: epoch, isCurrent: { ownerIsLive }),
+                destinationBaseDirectory: { nil }, senderAuthorityProvider: { _ in Self.senderAuthority() }
+            )
+        }
+        channel.install(keys)
+        let first = try XCTUnwrap(channel.receiver)
+        let transferID = UUID().uuidString.lowercased()
+        func assertRejected(_ receiver: WebRTCInboundFileTransferReceiver, roomID: String, offeredKeys: SessionKeys) async {
+            do {
+                try await receiver.handle(.init(op: .completeAck, transferId: transferID), sessionID: roomID,
+                                          endpointDescription: "peer", keys: offeredKeys,
+                                          sendMessage: { _, _ in XCTFail("stale peer received a response") },
+                                          failSenderWaiters: { _, _ in XCTFail("stale failure reached a waiter") },
+                                          resumeSenderWaiter: { _ in XCTFail("stale acknowledgement reached a waiter") })
+                XCTFail("stale response admitted")
+            } catch { XCTAssertTrue(error is CancellationError) }
+            XCTAssertThrowsError(try receiver.enqueueInboundRequest(
+                metadata(transferId: transferID, fileSize: 1, chunkSize: 1, totalChunks: 1), encodedPayloadByteCount: 100,
+                sessionID: roomID, endpointDescription: "peer", keys: offeredKeys,
+                sendMessage: { _, _ in XCTFail("stale file action") }, failSenderWaiters: { _, _ in },
+                resumeSenderWaiter: { _ in }, onFatalError: { _ in XCTFail("stale worker started") }
+            )) { XCTAssertTrue($0 is CancellationError) }
+            XCTAssertEqual(receiver.retainedInboundOperationCount, 0)
+        }
+        await assertRejected(first, roomID: "different-room", offeredKeys: keys)
+        let otherSession = SessionKeys(sendKey: keys.sendKey, receiveKey: keys.receiveKey,
+                                      negotiatedSuite: keys.negotiatedSuite, role: keys.role,
+                                      transcriptHash: keys.transcriptHash, sessionId: "different-crypto-session")
+        await assertRejected(first, roomID: room, offeredKeys: otherSession)
+        let rotatedKeys = Self.derivedKeys(byte: 10)
+        XCTAssertEqual(rotatedKeys.sessionId, keys.sessionId)
+        await assertRejected(first, roomID: room, offeredKeys: rotatedKeys)
+        ownerIsLive = false
+        await assertRejected(first, roomID: room, offeredKeys: keys)
+        ownerIsLive = true
+        channel.install(rotatedKeys)
+        let rotated = try XCTUnwrap(channel.receiver)
+        XCTAssertNotEqual(first.binding.epoch, rotated.binding.epoch)
+        channel.retireEpoch()
+        channel.install(keys)
+        let restored = try XCTUnwrap(channel.receiver)
+        XCTAssertNotEqual(first.binding.epoch, restored.binding.epoch)
+        await assertRejected(first, roomID: room, offeredKeys: keys)
+        await assertRejected(rotated, roomID: room, offeredKeys: rotatedKeys)
+        var accepted = 0
+        try await restored.handle(.init(op: .metadataAck, transferId: transferID), sessionID: room,
+                                  endpointDescription: "peer", keys: keys,
+                                  sendMessage: { _, _ in XCTFail("unexpected error") },
+                                  failSenderWaiters: { _, _ in XCTFail("unexpected failure") },
+                                  resumeSenderWaiter: { _ in accepted += 1 })
+        XCTAssertEqual(accepted, 1)
+        await channel.cleanupOnChannelClosed().value
+        channel.install(keys)
+        XCTAssertNil(channel.receiver)
+    }
     func testMetadataAckCannotEnterInboundRequestQueue() {
         assertInvalidQueuedOperationRejected(.metadataAck)
     }
@@ -79,6 +177,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
 
         let transferId = UUID().uuidString
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() }
         )
@@ -107,6 +206,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let transferId = UUID().uuidString
         var approvalCalled = false
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in
@@ -140,6 +240,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let transferId = UUID().uuidString
         var approvalCalled = false
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in
@@ -173,6 +274,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let transferId = UUID().uuidString
         var approvalCalled = false
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in
@@ -211,6 +313,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let transferId = UUID().uuidString
         var capturedRequest: WebRTCInboundFileTransferApprovalRequest?
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { request in
@@ -249,6 +352,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let approvalStarted = expectation(description: "approval started")
         var approvalContinuation: CheckedContinuation<WebRTCInboundFileTransferApprovalDecision, Never>?
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in
@@ -294,6 +398,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         var resumedWaiterCount = 0
         var fatalErrorCount = 0
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in
@@ -384,6 +489,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let suspendedApprovalStarted = expectation(description: "suspended approval started")
         let independentResponseSent = expectation(description: "independent transfer received a response")
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { request in
@@ -466,6 +572,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let secondApprovalStarted = expectation(description: "second approval started")
         var cancelledApprovalIDs = Set<String>()
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { request in
@@ -523,6 +630,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         defer { fixture.cleanup() }
         let approvalStarted = expectation(description: "approval started")
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             maxConcurrentInboundTransfers: 1,
             maxGlobalConcurrentInboundTransfers: 1,
@@ -657,6 +765,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         defer { fixture.cleanup() }
         let responseSent = expectation(description: "rejection response sent")
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in .rejected(reason: "operator_rejected") }
@@ -699,6 +808,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let fatalReported = expectation(description: "fatal error reported")
         var resumeFatalSend: CheckedContinuation<Void, Never>?
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { nil },
             maxConcurrentInboundTransfers: 1,
             maxGlobalConcurrentInboundTransfers: 1,
@@ -782,8 +892,8 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         let source = try repositorySource("Sources/SkyBridgeCore/RemoteConnection/CrossNetworkConnectionManager.swift")
 
         XCTAssertTrue(
-            source.contains("let inboundFileTransferReceiver = WebRTCInboundFileTransferReceiver(") &&
-                source.contains("senderAuthorityProvider: { [weak self] requestedSessionID in") &&
+            source.contains("let inboundFileTransferReceiver = WebRTCFileTransferChannel {") &&
+                source.contains("senderAuthorityProvider: { [weak self, weak session] requestedSessionID in") &&
                 source.contains("isCurrentWebRTCControlLoopOwner(") &&
                 source.contains("controlTaskToken: controlTaskToken") &&
                 source.contains("currentPathExpectedRemoteAuthorityBySessionId[requestedSessionID]") &&
@@ -791,7 +901,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
                 source.contains("await FileTransferManager.shared.approveInboundWebRTCFileTransfer(request)"),
             "CrossNetworkConnectionManager must route WebRTC inbound metadata through the product approval provider instead of leaving the receiver on its default reject-only policy."
         )
-        XCTAssertTrue(source.contains("let inboundFileTransferReceiver: WebRTCInboundFileTransferReceiver"))
+        XCTAssertTrue(source.contains("let inboundFileTransferReceiver: WebRTCFileTransferChannel"))
         XCTAssertTrue(
             source.contains(
                 "_ = controlTask.inboundFileTransferReceiver.cleanupOnChannelClosed()"
@@ -915,12 +1025,12 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
 
         let ledger = WebRTCInboundFileTransferAdmissionLedger()
         let firstReceiver = approvedReceiver(
-            destinationBaseDirectory: { firstFixture.directory },
+            room: "session-a", destinationBaseDirectory: { firstFixture.directory },
             maxGlobalConcurrentInboundTransfers: 1,
             admissionLedger: ledger
         )
         let secondReceiver = approvedReceiver(
-            destinationBaseDirectory: { secondFixture.directory },
+            room: "session-b", destinationBaseDirectory: { secondFixture.directory },
             maxGlobalConcurrentInboundTransfers: 1,
             admissionLedger: ledger
         )
@@ -1060,6 +1170,66 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         )
     }
 
+    func testWatchdogCreditsOnlyNewVerifiedFileProgressInTheCurrentRoomAndKeyEpoch() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let heartbeat = Date(timeIntervalSince1970: 1_000)
+        var clock = heartbeat
+        let receiver = approvedReceiver(destinationBaseDirectory: { fixture.directory }, now: { clock })
+        let keys = Self.sessionKeys()
+        let id = UUID().uuidString
+        var responses: [CrossNetworkFileTransferOp] = []
+        func deliver(_ message: CrossNetworkFileTransferMessage) async throws {
+            try await receiver.handle(message, sessionID: "session", endpointDescription: "peer", keys: keys,
+                sendMessage: { message, _ in responses.append(message.op) },
+                failSenderWaiters: { _, _ in XCTFail("unexpected sender failure") },
+                resumeSenderWaiter: { _ in XCTFail("unexpected sender response") })
+        }
+        func activity(_ room: String = "session", _ epoch: SessionKeys? = nil) -> Date {
+            receiver.lastPeerActivity(heartbeatAt: heartbeat, roomID: room, keys: epoch ?? keys)
+        }
+        try await deliver(metadata(transferId: id, fileSize: 8, chunkSize: 4, totalChunks: 2))
+        XCTAssertEqual(responses.last, .metadataAck)
+        XCTAssertEqual(activity(), heartbeat)
+
+        clock = heartbeat.addingTimeInterval(9)
+        let bytes = Data("part".utf8)
+        let chunk = CrossNetworkFileTransferMessage(op: .chunk, transferId: id, chunkIndex: 0,
+            chunkData: bytes, chunkSha256: Data(SHA256.hash(data: bytes)), rawSize: bytes.count)
+        try await deliver(chunk)
+        XCTAssertEqual(responses.last, .chunkAck)
+        let verifiedAt = clock
+        XCTAssertEqual(activity(), verifiedAt)
+        XCTAssertEqual(activity("another-room"), heartbeat)
+        XCTAssertEqual(activity("session", Self.sessionKeys(sessionID: "another-key-session")), heartbeat)
+        let rotated = SessionKeys(
+            sendKey: keys.sendKey, receiveKey: Data(repeating: 0x04, count: 32),
+            negotiatedSuite: keys.negotiatedSuite, role: keys.role,
+            transcriptHash: keys.transcriptHash, sessionId: keys.sessionId
+        )
+        XCTAssertEqual(activity("session", rotated), heartbeat)
+
+        clock = heartbeat.addingTimeInterval(13)
+        XCTAssertGreaterThan(clock.timeIntervalSince(heartbeat), 12)
+        XCTAssertLessThan(clock.timeIntervalSince(activity()), 12)
+        try await deliver(chunk)
+        XCTAssertEqual(responses.last, .chunkAck)
+        XCTAssertEqual(activity(), verifiedAt)
+        try await deliver(CrossNetworkFileTransferMessage(op: .chunk, transferId: id, chunkIndex: 1,
+            chunkData: bytes, chunkSha256: Data(repeating: 0, count: 32), rawSize: bytes.count))
+        XCTAssertEqual(responses.last, .error)
+        XCTAssertEqual(activity(), verifiedAt)
+        try await deliver(CrossNetworkFileTransferMessage(op: .chunk, transferId: id, chunkIndex: 1,
+            chunkData: bytes, rawSize: bytes.count))
+        XCTAssertEqual(responses.last, .chunkAck)
+        XCTAssertEqual(activity(), verifiedAt)
+        clock = verifiedAt.addingTimeInterval(13)
+        XCTAssertGreaterThan(clock.timeIntervalSince(activity()), 12)
+        XCTAssertEqual(receiver.lastPeerActivity(heartbeatAt: clock, roomID: "session", keys: keys), clock)
+        await receiver.cleanupOnChannelClosed().value
+        XCTAssertEqual(activity(), heartbeat)
+    }
+
     func testChunkHashMismatchSendsErrorWithoutDroppingTransfer() async throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
@@ -1163,6 +1333,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: displaced)) }
         let originalIdentity = try FileManager.default.attributesOfItem(atPath: fixture.directory.path)[.systemFileNumber]
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { fixture.directory },
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { request in
@@ -1584,6 +1755,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         line: UInt = #line
     ) {
         let receiver = WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(),
             destinationBaseDirectory: { nil },
             senderAuthorityProvider: { _ in Self.senderAuthority() }
         )
@@ -1624,6 +1796,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
     }
 
     private func approvedReceiver(
+        room: String = "session",
         destinationBaseDirectory: @escaping () -> URL?,
         maxConcurrentInboundTransfers: Int = 8,
         maxGlobalConcurrentInboundTransfers: Int = 16,
@@ -1634,6 +1807,7 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
         admissionLedger: WebRTCInboundFileTransferAdmissionLedger = .shared
     ) -> WebRTCInboundFileTransferReceiver {
         WebRTCInboundFileTransferReceiver(
+            binding: Self.testBinding(room: room),
             destinationBaseDirectory: destinationBaseDirectory,
             maxConcurrentInboundTransfers: maxConcurrentInboundTransfers,
             maxGlobalConcurrentInboundTransfers: maxGlobalConcurrentInboundTransfers,
@@ -1645,6 +1819,10 @@ final class WebRTCInboundFileTransferReceiverTests: XCTestCase {
             senderAuthorityProvider: { _ in Self.senderAuthority() },
             approvalProvider: { _ in .approved }
         )
+    }
+
+    private static func testBinding(room: String = "session") -> WebRTCInboundFileTransferReceiver.Binding {
+        .init(roomID: room, keys: sessionKeys(sessionID: room), epoch: UUID(), isCurrent: { true })
     }
 
     private static func sessionKeys(sessionID: String = "session") -> SessionKeys {

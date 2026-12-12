@@ -485,6 +485,7 @@ public class P2PDiscoveryService: BaseManager {
         var task: Task<Void, Never>?
         var aliases: Set<String>
         var authenticatedAuthority: AuthenticatedRemoteAuthority?
+        var peerBinding: AuthenticatedHandshakePeerBinding?
         let classicTransferLifetime: ClassicTransferSessionRegistry.SessionLifetime
         let audioCarrier: P2PAudioCarrier
         var audioCapabilityRefresh: P2PAudioCapabilityRefresh?
@@ -925,16 +926,45 @@ public class P2PDiscoveryService: BaseManager {
         }
     }
 
+    struct VerifiedLANReconnectPeer {
+        let deviceId: String
+        let authority: AuthenticatedRemoteAuthority
+
+        func owns(_ binding: AuthenticatedHandshakePeerBinding) -> Bool {
+            binding.authority == authority && authority.protocolPublicKey?.isEmpty == false &&
+                binding.authenticatedRemoteSOAPeerId == PeerSessionArbiter.soaPeerId(from: deviceId)
+        }
+    }
+
+    private struct VerifiedLANRefresh {
+        let endpoint: NWEndpoint?
+        let peer: VerifiedLANReconnectPeer
+    }
+
+    private func retireObservedInbound(for peer: VerifiedLANReconnectPeer,
+                                       observed: [UUID: AuthenticatedHandshakePeerBinding]) async throws {
+        let owners = observed.filter { peer.owns($0.value) }
+        logger.notice("P2P reconnect stage=match-verified-inbound observed=\(observed.count, privacy: .public) matched=\(owners.count, privacy: .public)")
+        guard owners.count <= 1 else { throw P2PDiscoveryError.targetAuthorityConflict }
+        guard let (id, binding) = owners.first, let current = inboundControlSessions[id] else { return }
+        guard current.peerBinding == binding, !NativeHandshakeConfiguration.isBusy else { throw P2PDiscoveryError.connectionCancelled }
+        logger.notice("P2P reconnect stage=retire-verified-inbound result=started")
+        await cancelInboundControlSessions(matching: [id])
+        logger.notice("P2P reconnect stage=retire-verified-inbound result=complete")
+    }
+
     private func upsertInboundControlSession(
         id: UUID,
         connection: NWConnection,
         aliases rawAliases: [String?],
-        authenticatedAuthority: AuthenticatedRemoteAuthority?
+        authenticatedAuthority: AuthenticatedRemoteAuthority?,
+        peerBinding: AuthenticatedHandshakePeerBinding?
     ) {
         let aliases = Self.normalizedInboundControlAliases(rawAliases)
         guard !aliases.isEmpty else { return }
 
-        guard var session = inboundControlSessions[id] else { return }
+        guard var session = inboundControlSessions[id], session.connection === connection else { return }
+        session.peerBinding = peerBinding
         session.aliases.formUnion(aliases)
         if let authenticatedAuthority {
             session.authenticatedAuthority = authenticatedAuthority
@@ -2251,7 +2281,8 @@ public class P2PDiscoveryService: BaseManager {
         return matches.first?.udid
     }
 
-    private func connectOverUSB(_ device: DiscoveredDevice, udid: String) async throws {
+    private func connectOverUSB(_ device: DiscoveredDevice, udid: String, replacingInboundSession: Bool = false) async throws {
+        let observedInbound = replacingInboundSession ? inboundControlSessions.compactMapValues(\.peerBinding) : [:]
         let localIdentity = try await CanonicalBonjourAdvertisementIdentityProvider.current(allowCreateDeviceId: true)
         if let evidence = P2PDiscoveryBonjourPolicy.localTargetEvidence(
             for: device, localIdentity: localIdentity,
@@ -2276,11 +2307,15 @@ public class P2PDiscoveryService: BaseManager {
         do {
             // All bootstrap exchanges use fresh USB-only mux connections. The
             // existing PIB/SKR messages, signatures, expiry and pins are reused.
-            _ = try await ensureStrictPQCOutboundPreflightReady(
+            let refresh = try await ensureStrictPQCOutboundPreflightReady(
                 for: device, endpointAttempts: [endpoint],
-                preferredServiceType: Self.controlServiceType, usbRoute: .apple(udid: udid)
+                preferredServiceType: Self.controlServiceType, usbRoute: .apple(udid: udid), reconnectBindings: Array(observedInbound.values)
             )
             try requireCurrent()
+            if let refresh, replacingInboundSession {
+                try await retireObservedInbound(for: refresh.peer, observed: observedInbound)
+                try requireCurrent()
+            }
             let connection = try await USBMultiplexTransport.openControl(udid: udid)
             ownedConnection = connection
             try requireCurrent()
@@ -2315,20 +2350,29 @@ public class P2PDiscoveryService: BaseManager {
 
     /// 连接到指定设备：USB 可用时优先，网络连接保留原有精确路由与认证规则。
     public func connectToDevice(_ device: DiscoveredDevice) async throws {
-        let preferredRoute: ConnectionRoutePreference = SettingsManager.shared.enableP2PDirectConnection
-            ? .automatic
-            : .managedRelayOnly
-        try await connectToDevice(device, routePreference: preferredRoute)
+        try await connectToDevice(device, routePreference: configuredConnectionRoute)
     }
 
-    /// 连接到指定设备（可指定路由偏好，例如 USB 优先）。
-    public func connectToDevice(
+    public func reconnectToDevice(_ device: DiscoveredDevice) async throws {
+        try await connectToDevice(device, routePreference: configuredConnectionRoute, replacingInboundSession: true)
+    }
+
+    private var configuredConnectionRoute: ConnectionRoutePreference {
+        SettingsManager.shared.enableP2PDirectConnection ? .automatic : .managedRelayOnly
+    }
+
+    public func connectToDevice(_ device: DiscoveredDevice, routePreference: ConnectionRoutePreference) async throws {
+        try await connectToDevice(device, routePreference: routePreference, replacingInboundSession: false)
+    }
+
+    private func connectToDevice(
         _ device: DiscoveredDevice,
-        routePreference: ConnectionRoutePreference
+        routePreference: ConnectionRoutePreference,
+        replacingInboundSession: Bool
     ) async throws {
         #if os(macOS)
         if case .usbOnly(let udid) = routePreference {
-            try await connectOverUSB(device, udid: udid)
+            try await connectOverUSB(device, udid: udid, replacingInboundSession: replacingInboundSession)
             return
         }
         if routePreference == .automatic || routePreference == .preferUSB,
@@ -2338,16 +2382,17 @@ public class P2PDiscoveryService: BaseManager {
             let probe: NWConnection
             do { probe = try await USBMultiplexTransport.openControl(udid: udid) }
             catch USBMultiplexError.deviceUnavailable, USBMultiplexError.portUnavailable {
-                return try await connectToDevice(device, routePreference: .networkOnly)
+                return try await connectToDevice(device, routePreference: .networkOnly, replacingInboundSession: replacingInboundSession)
             }
             probe.cancel()
-            try await connectOverUSB(device, udid: udid)
+            try await connectOverUSB(device, udid: udid, replacingInboundSession: replacingInboundSession)
             return
         }
         #else
         if case .usbOnly = routePreference { throw P2PDiscoveryError.noConnectableEndpoint }
         #endif
         let device = resolveLatestConnectableDevice(from: device)
+        let observedInbound = replacingInboundSession ? inboundControlSessions.compactMapValues(\.peerBinding) : [:]
         let localIdentity = try await CanonicalBonjourAdvertisementIdentityProvider
             .current(allowCreateDeviceId: true)
         let localInterfaceAddresses = localInterfaceCacheSnapshot(forceRefresh: true).addresses
@@ -2394,7 +2439,8 @@ public class P2PDiscoveryService: BaseManager {
         connections[deviceKey]?.cancel()
         connections.removeValue(forKey: deviceKey)
         if let existingAuthenticated = authenticatedConnections.removeValue(forKey: deviceKey) {
-            existingAuthenticated.disconnect()
+            await existingAuthenticated.disconnectAndWait()
+            try requireCurrentAttempt()
         }
 
         await repairPeerKEMBootstrapAliasesIfNeeded(for: device)
@@ -2510,11 +2556,18 @@ public class P2PDiscoveryService: BaseManager {
             throw P2PDiscoveryError.noLiveControlRoute
         }
 
-        let provenPreflightEndpoint = try await ensureStrictPQCOutboundPreflightReady(
+        let refresh = try await ensureStrictPQCOutboundPreflightReady(
             for: device,
             endpointAttempts: endpointAttempts,
-            preferredServiceType: preferredServiceType
+            preferredServiceType: preferredServiceType,
+            reconnectBindings: Array(observedInbound.values)
         )
+        try requireCurrentAttempt()
+        let provenPreflightEndpoint = refresh?.endpoint
+        if let refresh, replacingInboundSession {
+            try await retireObservedInbound(for: refresh.peer, observed: observedInbound)
+            try requireCurrentAttempt()
+        }
         endpointAttempts = Self.prioritizingProvenEndpoint(
             provenPreflightEndpoint,
             in: endpointAttempts
@@ -3432,8 +3485,9 @@ public class P2PDiscoveryService: BaseManager {
         for device: DiscoveredDevice,
         endpointAttempts: [NWEndpoint],
         preferredServiceType: String?,
-        usbRoute: P2PUSBControlRoute? = nil
-    ) async throws -> NWEndpoint? {
+        usbRoute: P2PUSBControlRoute? = nil,
+        reconnectBindings: [AuthenticatedHandshakePeerBinding] = []
+    ) async throws -> VerifiedLANRefresh? {
         try usbRoute?.checkCurrent()
         let compatibilityModeEnabled = UserDefaults.standard.bool(forKey: "Settings.EnableCompatibilityMode")
         let policy = HandshakePolicy.recommendedDefault(compatibilityModeEnabled: compatibilityModeEnabled)
@@ -3499,13 +3553,15 @@ public class P2PDiscoveryService: BaseManager {
         )
         let signedRefreshEvidence = await PeerKEMBootstrapStore.shared
             .signedRefreshEvidence(forCandidates: candidates)
+        let targetSOA = PeerSessionArbiter.soaPeerId(from: targetDeviceId)
+        let mustRefreshForReconnect = reconnectBindings.contains { $0.authenticatedRemoteSOAPeerId == targetSOA }
         let preflightAction = Self.strictPQCOutboundPreflightAction(
             trustedPeerKEMSuites: trustedKEMSuites,
             signedRefreshEvidence: signedRefreshEvidence,
             pinnedProtocolFingerprints: pinnedFingerprints,
             preferredTargetSuite: preferredTargetSuite
         )
-        guard preflightAction != .proceed else { return nil }
+        guard preflightAction != .proceed || mustRefreshForReconnect else { return nil }
 
         let bootstrapEndpoints = usbRoute == nil
             ? Self.strictPQCBootstrapEndpointCandidates(from: endpointAttempts)
@@ -3515,7 +3571,7 @@ public class P2PDiscoveryService: BaseManager {
         }
 
         var refreshFailure: Error?
-        if preflightAction == .attemptSignedLANRefresh {
+        if preflightAction == .attemptSignedLANRefresh || (mustRefreshForReconnect && preflightAction == .proceed) {
             do {
                 return try await attemptOutboundSignedLANKEMRefresh(
                     for: device,
@@ -3845,7 +3901,7 @@ public class P2PDiscoveryService: BaseManager {
         preferredTargetSuite: CryptoSuite?,
         recoveryReference: String? = nil,
         usbRoute: P2PUSBControlRoute? = nil
-    ) async throws -> NWEndpoint? {
+    ) async throws -> VerifiedLANRefresh {
         let modePolicy = try PQCModePolicyStore.standard.snapshot()
         let inventory = try CryptoProviderFactory.captureLANInventory(identityAlgorithm: try await SettingsManager.shared.committedProtocolIdentityConfiguration().algorithm, policy: modePolicy)
         let negotiate = !modePolicy.selection.strictlyMatchSelectedMode
@@ -3882,7 +3938,7 @@ public class P2PDiscoveryService: BaseManager {
             throw Self.signedLANRefreshFailure("canonical SKR request hash is invalid")
         }
         let recoveryLabel = recoveryReference ?? "-"
-        let requestLine = "🔐 SKR-1 signed LAN KEM refresh request: peer=\(Self.protocolIdentityLogRedaction) endpoint=\(Self.protocolIdentityLogRedaction) skr_ref=\(requestReference) recovery_ref=\(recoveryLabel) requesterProtocolIdentity=\(Self.protocolIdentityLogRedaction) suites=\(requestedSuites.map(\.rawValue).joined(separator: ",")) suiteWireIds=\(requestedSuites.map { String(format: "0x%04X", $0.wireId) }.joined(separator: ",")) responseTimeoutSeconds=\(Int(responseTimeoutSeconds)) pinnedProtocolIdentity=\(pinnedProtocolFingerprints.isEmpty ? 0 : 1) missingPeerKEM=1 lifecycle=missing-kem>request"
+        let requestLine = "🔐 SKR-1 signed LAN KEM refresh request: phase=prepared peer=\(Self.protocolIdentityLogRedaction) endpoint=\(Self.protocolIdentityLogRedaction) skr_ref=\(requestReference) recovery_ref=\(recoveryLabel) requesterProtocolIdentity=\(Self.protocolIdentityLogRedaction) suites=\(requestedSuites.map(\.rawValue).joined(separator: ",")) suiteWireIds=\(requestedSuites.map { String(format: "0x%04X", $0.wireId) }.joined(separator: ",")) responseTimeoutSeconds=\(Int(responseTimeoutSeconds)) pinnedProtocolIdentity=\(pinnedProtocolFingerprints.isEmpty ? 0 : 1) missingPeerKEM=1 lifecycle=missing-kem>request"
         logger.info("\(requestLine, privacy: .public)")
         RemoteControlSmokeStatusWriter.append(requestLine)
         let exchange = try await exchangeBootstrapControlMessage(
@@ -3952,7 +4008,14 @@ public class P2PDiscoveryService: BaseManager {
         guard negotiate || Self.signedRefreshEvidenceSatisfiesStrictPQC(evidence, preferredTargetSuite: preferredTargetSuite) else {
             throw Self.signedLANRefreshFailure("SKR-1 completed but strict suite still unsatisfied")
         }
-        return try PQCModePolicyStore.standard.withCurrent(modePolicy) { exchange.endpoint }
+        guard let signer = ProtocolSigningAlgorithm(rawValue: validated.protocolSigningAlgorithm) else {
+            throw Self.signedLANRefreshFailure("invalid signed refresh protocol algorithm")
+        }
+        return try PQCModePolicyStore.standard.withCurrent(modePolicy) {
+            VerifiedLANRefresh(endpoint: exchange.endpoint, peer: VerifiedLANReconnectPeer(deviceId: validated.deviceId,
+                authority: AuthenticatedRemoteAuthority(protocolSigningAlgorithm: signer,
+                    protocolPublicKeyFingerprint: validated.protocolIdentityFingerprint, protocolPublicKey: validated.protocolIdentityPublicKey)))
+        }
     }
 
     func exchangeBootstrapControlMessage(
@@ -3982,6 +4045,15 @@ public class P2PDiscoveryService: BaseManager {
                 connectLatencyMs: latency, attemptCount: 1, failedAttemptCount: 0)
         }
         #endif
+        let operation: String
+        switch message {
+        case .kemRefreshRequest: operation = "kem-refresh"
+        case .protocolIdentityBindingRequest: operation = "identity-request"
+        case .protocolIdentityBindingConfirm: operation = "identity-confirm"
+        case .usbPeerDiscoveryRequest: operation = "peer-discovery"
+        case .handshakeConfigurationRequest: operation = "handshake-configuration"
+        default: operation = "control"
+        }
         var lastError: Error?
         var localNetworkPermissionError: Error?
         var failedAttemptCount = 0
@@ -3997,8 +4069,10 @@ public class P2PDiscoveryService: BaseManager {
             } else {
                 connection = makeConnection(to: endpoint, securityPlan: .plainTCP, interfacePreference: .automatic)
             }
+            let connectionID = UUID().uuidString
+            var stage = "connect"
             let connectStartedAt = Date()
-            logger.info("bootstrap-control-attempt index=\(index) endpointClass=\(Self.smokeEndpointClass(endpoint), privacy: .public) peerToPeer=\(Self.shouldIncludePeerToPeer(for: endpoint)) endpointRef=\(SkyBridgeDiagnosticRedaction.stableIdentifierLabel(endpoint.debugDescription), privacy: .public)")
+            logger.info("bootstrap-control-attempt connection=\(connectionID, privacy: .public) operation=\(operation, privacy: .public) index=\(index) endpointClass=\(Self.smokeEndpointClass(endpoint), privacy: .public) peerToPeer=\(Self.shouldIncludePeerToPeer(for: endpoint)) endpointRef=\(SkyBridgeDiagnosticRedaction.stableIdentifierLabel(endpoint.debugDescription), privacy: .public)")
             RemoteControlSmokeStatusWriter.append(
                 "bootstrap-control-attempt index=\(index) endpointClass=\(Self.smokeEndpointClass(endpoint)) peerToPeer=\(Self.shouldIncludePeerToPeer(for: endpoint) ? 1 : 0) endpoint=\(SkyBridgeDiagnosticRedaction.stableIdentifierLabel(endpoint.debugDescription))"
             )
@@ -4011,6 +4085,7 @@ public class P2PDiscoveryService: BaseManager {
                         timeoutSeconds: min(10, max(3, timeoutSeconds))
                     )
                 }
+                stage = "verify-target"
                 // A USB connection's socket peer is the OS multiplexer. The
                 // remote device is still checked by the signed PIB/handshake ID.
                 if usbRoute == nil, let evidence = readyConnectionLocalTargetEvidence(
@@ -4032,13 +4107,18 @@ public class P2PDiscoveryService: BaseManager {
                         connectLatencyMs
                     )
                 )
-                try await sendBootstrapFrame(try JSONEncoder().encode(message), over: connection)
-                logger.info("bootstrap-control-request-sent index=\(index)")
+                stage = "encode-request"
+                let frame = try JSONEncoder().encode(message)
+                stage = "send-request"
+                try await sendBootstrapFrame(frame, over: connection)
+                logger.info("bootstrap-control-request-sent connection=\(connectionID, privacy: .public) operation=\(operation, privacy: .public) index=\(index)")
+                stage = "receive-response"
                 let responseFrame = try await Self.receiveBootstrapFrame(
                     over: connection,
                     timeoutSeconds: timeoutSeconds
                 )
                 connection.cancel()
+                stage = "decode-response"
                 let decoded = try AppMessage.decodeWireMessage(
                     from: Self.normalizeInboundControlFrame(responseFrame)
                 )
@@ -4056,6 +4136,7 @@ public class P2PDiscoveryService: BaseManager {
                     connection.cancel()
                     throw CancellationError()
                 }
+                logger.warning("bootstrap control exchange failed connection=\(connectionID, privacy: .public) operation=\(operation, privacy: .public) stage=\(stage, privacy: .public) candidate=\(index) endpointClass=\(Self.smokeEndpointClass(endpoint), privacy: .public) error=\(SkyBridgeDiagnosticRedaction.errorSummary(error), privacy: .public)")
                 if let discoveryError = error as? P2PDiscoveryError,
                    discoveryError.preventsCandidateFallback {
                     connection.stateUpdateHandler = nil
@@ -4069,9 +4150,6 @@ public class P2PDiscoveryService: BaseManager {
                     localNetworkPermissionError = discoveryError
                 }
                 connection.cancel()
-                logger.warning(
-                    "⚠️ bootstrap control exchange failed endpoint=\(Self.protocolIdentityLogRedaction, privacy: .public) error=\(SkyBridgeDiagnosticRedaction.errorSummary(error), privacy: .public)"
-                )
                 RemoteControlSmokeStatusWriter.append(
                     "bootstrap-control-failed index=\(index) endpointClass=\(Self.smokeEndpointClass(endpoint)) error=\(SkyBridgeDiagnosticRedaction.errorSummary(error))"
                 )
@@ -5065,7 +5143,7 @@ public class P2PDiscoveryService: BaseManager {
                 }
             } catch {
                 isAdvertising = false
-                logger.error("❌ 启动广播服务失败: \(error.localizedDescription)")
+                logger.error("P2P control advertisement startup failed: \(SkyBridgeDiagnosticRedaction.errorSummary(error), privacy: .public)")
                 throw error
             }
     }
@@ -6440,7 +6518,8 @@ public class P2PDiscoveryService: BaseManager {
                         endpointHostOrIPForClassicTransfer,
                         endpointDescriptionForPresence
                     ],
-                    authenticatedAuthority: authenticatedRemoteAuthority
+                    authenticatedAuthority: authenticatedRemoteAuthority,
+                    peerBinding: authenticatedPeerBinding
                 )
             }
         }
@@ -6924,7 +7003,8 @@ public class P2PDiscoveryService: BaseManager {
                 endpointHostOrIP: endpointHostOrIPForClassicTransfer,
                 capabilities: latestPeerCapabilities,
                 sessionKeys: keys,
-                capabilityEvidence: acceptedClassicCapabilities
+                capabilityEvidence: acceptedClassicCapabilities,
+                authenticatedFingerprint: declaredPeerId == nil ? nil : authenticatedRemoteAuthority?.protocolPublicKeyFingerprint
             )
             if let activeLease = classicTransferSessionLease {
                 guard await ClassicTransferSessionRegistry.shared
@@ -7815,6 +7895,7 @@ public class P2PDiscoveryService: BaseManager {
                             $0.isRekeying = false
                         }
                     }
+                    await refreshInboundControlSessionAliases()
                     previousSessionKeysBeforeRekey = nil
                     previousAuthenticatedRemoteAuthorityBeforeRekey = nil
                     previousPeerBindingBeforeRekey = nil; previousLocalBindingBeforeRekey = nil
@@ -7896,6 +7977,9 @@ public class P2PDiscoveryService: BaseManager {
         // protection has been removed.
         connection.cancel()
         if let driver {
+            if let finishedLease = await driver.getEstablishedArbiterLease(), finishedLease != establishedArbiterLease {
+                _ = await PeerSessionArbiter.shared.clearEstablished(finishedLease)
+            }
             if !didMarkEstablished {
                 await driver.cancel()
             } else {

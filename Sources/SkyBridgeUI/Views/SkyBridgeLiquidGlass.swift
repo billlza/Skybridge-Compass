@@ -1,3 +1,4 @@
+import SkyBridgeCore
 import SwiftUI
 
 @available(iOS 17.0, macOS 14.0, *)
@@ -13,25 +14,12 @@ private struct SkyBridgeLiquidGlassMaterialBackgroundModifier: ViewModifier {
     let fallbackMaterial: Material
     let borderColor: Color
     let nativeStrokeColor: Color
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let normalBackdropOpacity: Double?
 
     func body(content: Content) -> some View {
         content.background {
             if #available(iOS 26.0, macOS 26.0, *) {
-                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                shape
-                    .fill(.clear)
-                    .glassEffect(reduceTransparency || contrast == .increased ? .regular : .clear, in: shape)
-                    // The contrast layer belongs behind the optical surface. Putting a
-                    // filled shape in front of it obscures the refracted scene.
-                    .background(
-                        (colorScheme == .dark ? Color.black : Color.white)
-                            .opacity(reduceTransparency ? 1 : (colorScheme == .dark ? 0.24 : 0.18)),
-                        in: shape
-                    )
-                    .overlay(shape.strokeBorder(nativeStrokeColor, lineWidth: 1))
+                SkyBridgePanelGlass(cornerRadius: cornerRadius, backdropOpacity: normalBackdropOpacity, strokeColor: nativeStrokeColor)
             } else {
                 RoundedRectangle(cornerRadius: fallbackCornerRadius, style: .continuous)
                     .fill(fallbackMaterial)
@@ -51,23 +39,11 @@ private struct SkyBridgeLiquidGlassColorBackgroundModifier: ViewModifier {
     let fallbackColor: Color
     let borderColor: Color
     let nativeStrokeColor: Color
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         content.background {
             if #available(iOS 26.0, macOS 26.0, *) {
-                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                shape
-                    .fill(.clear)
-                    .glassEffect(reduceTransparency || contrast == .increased ? .regular : .clear, in: shape)
-                    .background(
-                        (colorScheme == .dark ? Color.black : Color.white)
-                            .opacity(reduceTransparency ? 1 : (colorScheme == .dark ? 0.24 : 0.18)),
-                        in: shape
-                    )
-                    .overlay(shape.strokeBorder(nativeStrokeColor, lineWidth: 1))
+                SkyBridgePanelGlass(cornerRadius: cornerRadius, strokeColor: nativeStrokeColor)
             } else {
                 RoundedRectangle(cornerRadius: fallbackCornerRadius, style: .continuous)
                     .fill(fallbackColor)
@@ -135,7 +111,8 @@ public extension View {
         fallbackCornerRadius: CGFloat? = nil,
         fallbackMaterial: Material,
         borderColor: Color,
-        nativeStrokeColor: Color = SkyBridgeLiquidGlass.defaultNativeStrokeColor
+        nativeStrokeColor: Color = SkyBridgeLiquidGlass.defaultNativeStrokeColor,
+        normalBackdropOpacity: Double? = nil
     ) -> some View {
         modifier(
             SkyBridgeLiquidGlassMaterialBackgroundModifier(
@@ -143,7 +120,8 @@ public extension View {
                 fallbackCornerRadius: fallbackCornerRadius ?? cornerRadius,
                 fallbackMaterial: fallbackMaterial,
                 borderColor: borderColor,
-                nativeStrokeColor: nativeStrokeColor
+                nativeStrokeColor: nativeStrokeColor,
+                normalBackdropOpacity: normalBackdropOpacity
             )
         )
     }

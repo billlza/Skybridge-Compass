@@ -1,0 +1,48 @@
+name: feature-regression
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  apple-feature-regression:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: candidate
+          persist-credentials: false
+      - name: Check Apple name-write policy and test-result comparison
+        run: |
+          python3 candidate/Scripts/check_apple_name_writes.py --root candidate
+          python3 candidate/Scripts/test_apple_name_writes.py
+          python3 candidate/Tools/AppleDeviceOperator/test_operate.py
+          python3 candidate/Scripts/test_feature_regression.py
+          python3 candidate/Scripts/test_verify_macos_linked_sdk.py
+      - name: Select one simulator model and runtime for both revisions
+        working-directory: candidate
+        run: |
+          set -eu
+          source Scripts/ios_simulator_helpers.sh
+          sim="$(skybridge_pick_bootable_ios_simulator_id)"
+          echo "FEATURE_SIMULATOR=$sim" >> "$GITHUB_ENV"
+      - name: Run the target branch baseline
+        run: |
+          python3 candidate/Scripts/check_feature_regression.py before --root baseline \
+            --simulator "$FEATURE_SIMULATOR" --out "$RUNNER_TEMP/feature-before"
+      - name: Run and compare the proposed merge
+        run: |
+          python3 candidate/Scripts/check_feature_regression.py after --root candidate \
+            --baseline "$RUNNER_TEMP/feature-before" --simulator "$FEATURE_SIMULATOR" --out "$RUNNER_TEMP/feature-after"

@@ -41,6 +41,13 @@ final class CrossNetworkFileTransferWireEncoderTests: XCTestCase {
 }
 
 final class CrossNetworkFileTransferShippingCodecContractTests: XCTestCase {
+    func testMacAllocatesCanonicalWireIDBeforeRegisteringTransferOrWaiters() throws {
+        let outbound = try repositorySource(
+            "Sources/SkyBridgeCore/RemoteConnection/CrossNetworkConnectionManager+WebRTCFileTransfer.swift"
+        )
+        XCTAssertTrue(outbound.contains("let transferId = WebRTCOutboundFileTransferSupport.wireTransferID(for: UUID())"))
+    }
+
     func testMacShippingSendPathsUseCanonicalWireEncoder() throws {
         let outbound = try repositorySource(
             "Sources/SkyBridgeCore/RemoteConnection/CrossNetworkConnectionManager+WebRTCFileTransfer.swift"

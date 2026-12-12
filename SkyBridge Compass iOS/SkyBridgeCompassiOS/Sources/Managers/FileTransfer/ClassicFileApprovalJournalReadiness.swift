@@ -12,6 +12,57 @@ enum ClassicFileApprovalJournalReadiness {
     // At most 3 s is spent here, preserving the existing preparation/transport margin.
     static let waitBudget: Duration = .seconds(3)
 
+    /// One outbound file can encounter the same pairing transaction after any actor hop,
+    /// including between encoding metadata and handing the frame to Network.framework.
+    /// All those reads share one budget and the exact originally authenticated lease.
+    @MainActor
+    final class OutboundPreparation {
+        private let validateOwner: @MainActor () throws -> Void
+        private var remaining: Duration
+
+        init(budget: Duration = waitBudget, validateOwner: @escaping @MainActor () throws -> Void) {
+            remaining = budget
+            self.validateOwner = validateOwner
+        }
+
+        func read<Value>(_ read: () throws -> Value) async throws -> Value {
+            let clock = ContinuousClock()
+            let started = clock.now
+            defer { remaining = max(.zero, remaining - started.duration(to: clock.now)) }
+            return try await PairingIdentityAuthorityMutationBarrier.readAfterActiveMutation(
+                timeout: remaining, validateCurrent: validateOwner, read
+            )
+        }
+    }
+
+    /// The strict check and the synchronous effect execute in the same MainActor turn.
+    @MainActor
+    struct Submission {
+        let preparation: OutboundPreparation?
+        let check: @MainActor () throws -> Void
+
+        init(preparation: OutboundPreparation? = nil, check: @escaping @MainActor () throws -> Void) {
+            self.preparation = preparation
+            self.check = check
+        }
+
+        func perform<Value>(_ effect: () throws -> Value) async throws -> Value {
+            if let preparation {
+                return try await preparation.read {
+                    try check()
+                    return try effect()
+                }
+            }
+            try Task.checkCancellation()
+            try check()
+            return try effect()
+        }
+
+        func validate() async throws {
+            try await perform {}
+        }
+    }
+
     /// One file retains its original authority and a cumulative wait budget. Neither
     /// another preparation boundary nor a later user decision replenishes that budget.
     @MainActor

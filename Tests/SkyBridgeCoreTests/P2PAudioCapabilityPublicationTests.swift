@@ -349,6 +349,45 @@ final class P2PAudioCapabilityPublicationTests: XCTestCase {
         }
     }
 
+    func testClassicFileKeyAndApprovalEvidenceBelongToTheSelectedEpochAndTransfer() async throws {
+        let pair = try NativePair()
+        do {
+            try await pair.start()
+            let fixture = try makeUSBFixture(pair)
+            defer { fixture.registry.remove(ifOwnedBy: fixture.receiver) }
+            let connection = fixture.connection
+            let transferID = UUID().uuidString
+            let unapproved = try connection.classicTransferKeyMaterial(transferId: transferID)
+            XCTAssertNil(unapproved.approvalCapability)
+            _ = try fixture.commit(sequence: connection.testingAudioPairingOperationSequence)
+            connection.testingSetAuthenticatedRemoteAuthority(fixture.authority)
+            let recipient = try XCTUnwrap(connection.classicFileRecipientIdentity())
+            let material = try connection.classicTransferKeyMaterial(transferId: transferID, requiringEpoch: recipient.epoch)
+            XCTAssertTrue(material.matches(ClassicTransferKeyMaterial(sessionKeys: fixture.keys, transferId: transferID)))
+            XCTAssertEqual(material.sessionReference, recipient.reference)
+            XCTAssertEqual(material.approvalCapability, true)
+            XCTAssertFalse(material.matches(ClassicTransferKeyMaterial(sessionKeys: fixture.keys, transferId: UUID().uuidString)))
+            XCTAssertThrowsError(try connection.classicTransferKeyMaterial(transferId: transferID, requiringEpoch: UUID())) {
+                guard case FileTransferError.secureSessionRequired = $0 else {
+                    return XCTFail("Unexpected stale-epoch outcome: \($0)")
+                }
+            }
+            await connection.disconnectAndWait()
+            XCTAssertThrowsError(try connection.classicTransferKeyMaterial(transferId: transferID, requiringEpoch: recipient.epoch)) {
+                guard case P2PConnectionError.noSessionKeys = $0 else {
+                    return XCTFail("A retired connection returned an unexpected error: \($0)")
+                }
+            }
+            try await pair.close()
+        } catch {
+            let primary = error
+            do { try await pair.close() }
+            catch { throw NSError(domain: "CapabilityNativeTestCleanup", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Primary: \(primary); cleanup: \(error)"]) }
+            throw primary
+        }
+    }
+
     func testUncommittedOrStalePairingCannotPublishUSBReadiness() async throws {
         let pair = try NativePair()
         do {

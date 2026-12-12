@@ -1,4 +1,5 @@
 import XCTest
+@testable import SkyBridgeCore
 
 final class SettingsRuntimeTruthSourceContractTests: XCTestCase {
     func testSettingsManagerDrivesRuntimeConsumers() throws {
@@ -106,6 +107,52 @@ final class SettingsRuntimeTruthSourceContractTests: XCTestCase {
         XCTAssertTrue(vncClient.contains("VNCConnectionContinuationGate"))
         XCTAssertTrue(vncClient.contains("configuration.connectionTimeout"))
         XCTAssertTrue(vncClient.contains("VNCClientError.timeout"))
+    }
+
+    func testSettingsEntryPointsUseTheDashboardAndRetainTheirSpecialistControls() throws {
+        let app = try readSource("Sources/SkyBridgeCompassApp/SkyBridgeCompassApp.swift")
+        XCTAssertFalse(app.contains("PreferencesSceneContent()"))
+        XCTAssertFalse(app.contains("        Settings {"))
+        for file in [
+            "Sources/SkyBridgeCompassApp/SkyBridgeCommands.swift",
+            "Sources/SkyBridgeUI/MenuBar/MenuBarController.swift",
+            "Sources/SkyBridgeUI/MenuBar/MenuBarViewModel.swift",
+            "Sources/SkyBridgeCore/Widget/DeepLinkRouter.swift"
+        ] {
+            let source = try readSource(file)
+            XCTAssertTrue(source.contains("showSettingsInMainWindow()"), file)
+            XCTAssertFalse(source.contains("showSettingsWindow:"), file)
+            XCTAssertFalse(source.contains("showPreferencesWindow:"), file)
+        }
+        let preferences = try readSource("Sources/SkyBridgeCompassApp/PreferencesView.swift")
+        for page in ["GeneralPreferencesView", "NetworkPreferencesView", "DevicePreferencesView",
+                     "PermissionPreferencesView", "AdvancedPreferencesView", "AboutPreferencesView"] {
+            XCTAssertTrue(preferences.contains(page + "()"), page)
+        }
+        XCTAssertTrue(preferences.contains("ModernTransferSettingsView(isEmbedded: true)"))
+        XCTAssertFalse(preferences.contains("Text(\"settings.general.language.label\", bundle: .module)"))
+        XCTAssertTrue(preferences.contains("SettingsGlassSection(title)"))
+        let sidebar = try readSource("Sources/SkyBridgeCore/Views/SettingsView.swift")
+        XCTAssertTrue(sidebar.contains("SettingsGlassSection(title, content: content)"))
+        for language in ["en", "zh-Hans", "ja"] {
+            let table = try readSource("Sources/SkyBridgeCore/Resources/\(language).lproj/Localizable.strings")
+            for key in ["general.language.label", "language.system", "detail.background", "detail.connections",
+                        "detail.devices", "detail.permissions", "detail.advanced", "detail.about", "detail.transfers"] {
+                XCTAssertTrue(table.contains("\"settings.\(key)\" = "), "\(language): \(key)")
+            }
+        }
+    }
+
+    @MainActor
+    func testSettingsCommandConfirmsTheMountedDashboardSelection() async {
+        let navigation = OperatorNavigationCoordinator()
+        navigation.confirmPresented("dashboard")
+        navigation.showSettingsInMainWindow()
+        XCTAssertEqual(navigation.requestedDestination, "settings")
+        XCTAssertEqual(navigation.presentedDestination, "dashboard")
+        navigation.confirmPresented("settings")
+        XCTAssertEqual(navigation.presentedDestination, "settings")
+        XCTAssertNil(navigation.requestedDestination)
     }
 
     func testPreferencesPermissionWeatherAndFPSRowsAreTruthful() throws {

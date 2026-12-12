@@ -94,6 +94,7 @@ def main():
         raise RuntimeError('qualification requires assertions enabled')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--library', type=Path, required=True)
+    parser.add_argument('--provider-lock', type=Path, required=True)
     parser.add_argument('--fixtures', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
     args = parser.parse_args()
@@ -111,8 +112,9 @@ def main():
     lib.sbalac_decoder_destroy.restype = None
     lib.sbalac_linked_version.restype = C.c_char_p
     lib.sbalac_provider_contract_version.restype = C.c_uint
-    assert lib.sbalac_linked_version() == b'8.1.3'
-    assert lib.sbalac_provider_contract_version() == 1
+    provider = json.loads(args.provider_lock.read_text())
+    assert lib.sbalac_linked_version() == provider['version'].encode('ascii')
+    assert lib.sbalac_provider_contract_version() == provider['providerContract']
     rows = []
     receipt = {'scope': 'isolated macOS C ABI; no product, platform SDK, or playback acceptance',
                'librarySha256': digest(args.library.read_bytes()), 'cases': rows, 'status': 'running'}

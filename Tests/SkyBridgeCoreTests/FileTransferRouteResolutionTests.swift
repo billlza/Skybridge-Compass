@@ -1083,9 +1083,11 @@ final class FileTransferRouteResolutionTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(source.contains("ensureClassicTransferIdentityBridgeReady(for: resolvedDevice)"))
-        XCTAssertTrue(source.contains("connectionManager.requestPairingIdentityExchangeBootstrapReadiness("))
-        XCTAssertTrue(source.contains("requirement: .acceptedIdentity"))
+        XCTAssertTrue(source.contains("ensureClassicTransferIdentityBridgeReady(for: device)"))
+        XCTAssertTrue(source.contains("connectionManager.prepareFileTransferPairingIdentity(with: device)"))
+        XCTAssertTrue(p2pSource.contains("with: owner, requirement: .acceptedIdentity, timeout: .seconds(6), expectedOwner: exactOwner"))
+        XCTAssertTrue(p2pSource.contains("if let expectedOwner { try requireCurrentAuthenticatedConnection(expectedOwner) }"))
+        XCTAssertTrue(source.contains("selected != PeerIdentityAliasResolver.persistentDeviceId(from: receipt.declaredDeviceId)"))
         XCTAssertTrue(source.contains("guard let receipt = readiness.receipt else"))
         XCTAssertTrue(p2pSource.contains("pairingIdentityObservationAliases(for: deviceId)"))
         XCTAssertTrue(
@@ -1141,7 +1143,7 @@ final class FileTransferRouteResolutionTests: XCTestCase {
             source[bridgeStart.lowerBound..<bridgeEnd.lowerBound]
         )
         let requestReadiness = try XCTUnwrap(
-            bridgeBody.range(of: "requestPairingIdentityExchangeBootstrapReadiness(")
+            bridgeBody.range(of: "prepareFileTransferPairingIdentity(with: device)")
         )
         let requireReceipt = try XCTUnwrap(bridgeBody.range(of: "guard let receipt = readiness.receipt else"))
         let requireCurrent = try XCTUnwrap(
@@ -1602,25 +1604,16 @@ final class FileTransferRouteResolutionTests: XCTestCase {
         }
     }
 
-    func testFileTransferViewRetainsFailedSelectionsAfterOfflineSendAttempt() throws {
+    func testFileTransferViewSendsOnlyThroughExplicitBatchRecipient() throws {
         let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: root.appendingPathComponent("Sources/SkyBridgeUI/FileTransfer/FileTransferView.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(source.contains("var failedFiles: [URL] = []"))
-        XCTAssertTrue(source.contains("failedFiles.append(fileURL)"))
-        XCTAssertTrue(source.contains("let newlyQueuedFiles = selectedFiles.filter"))
-        XCTAssertTrue(source.contains("selectedFiles = failedFiles"))
-        XCTAssertTrue(source.contains("待发送文件已保留，请重新连接后重试"))
-        XCTAssertFalse(
-            source.contains("selectedFiles.removeAll()\n        }\n    }\n\n    private func fileIcon"),
-            "A failed offline send must not clear the pending file list; otherwise the UI makes the file look sent while nothing was delivered."
-        )
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent(
+            "Sources/SkyBridgeUI/FileTransfer/FileTransferView.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("batch.startSending(to: target, using:"))
+        XCTAssertTrue(source.contains("sendFile(at: url, to: recipient, attempt: attempt)"))
+        XCTAssertFalse(source.contains("sendFileToFirstActivePeer"))
+        XCTAssertFalse(source.contains("sendFileToConnectedPeer"))
+        // FileTransferBatchTests exercises retained failed selections and concurrent additions.
     }
 
     func testP2PReceiveLoopFailureRunsFullDisconnectCleanup() throws {

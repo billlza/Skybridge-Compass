@@ -34,10 +34,9 @@ public class FileTransfer: ObservableObject, Identifiable {
   public var fileHash: String?
   public var localPath: URL?
   public var receiptDeliveryStatus: FileTransferReceiptDeliveryStatus?
-  /// Set only by the outbound classic-transfer receipt validation path.
-  /// Old persisted history and other transports do not acquire this proof.
+  /// The sender verified the receiver's terminal acknowledgement for this transfer.
   public internal(set) var receiverReceiptVerified = false
-  /// Observed carrier of the current operation; historical rows make no claim.
+  /// Carrier observed during the transfer. It is absent in older history.
   public internal(set) var actualTransport: String?
   /// 压缩算法：nil/"" 表示不压缩；当前支持 "zlib"
   public var compression: String?

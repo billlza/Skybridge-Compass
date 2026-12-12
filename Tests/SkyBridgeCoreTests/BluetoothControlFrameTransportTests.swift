@@ -9,7 +9,7 @@ import os
 /// accepted: CoC publication, peer/account admission, codecs and physical output remain separate.
 @MainActor
 final class BluetoothControlFrameTransportTests: XCTestCase {
-    private enum TestFailure: Error { case revoked, nativeCleanupTimeout, missingNativeClose }
+    private enum TestFailure: Error { case revoked, nativeCleanupTimeout, missingNativeClose, ownersNotAdmitted }
 
     func testReadyNativeIOProgressesWhileMainActorIsBusy() async throws {
         for writing in [false, true] {
@@ -215,18 +215,9 @@ final class BluetoothControlFrameTransportTests: XCTestCase {
     func testCancellationRetiresBothOwnedDirectionsAndClosesNativeStreams() async throws {
         let pair = try makePair(bufferBytes: 8)
         defer { pair.close() }
-        let readStarted = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let writeStarted = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let reading = Task { @MainActor in
-            readStarted.continuation.yield(()); readStarted.continuation.finish()
-            return try await pair.left.readFrame(maximumBytes: 128, timeout: .seconds(5))
-        }
-        let writing = Task { @MainActor in
-            writeStarted.continuation.yield(()); writeStarted.continuation.finish()
-            try await pair.left.writeFrame(Data(repeating: 7, count: 128), timeout: .seconds(5))
-        }
-        for await _ in readStarted.stream { }
-        for await _ in writeStarted.stream { }
+        let reading = Task { try await pair.left.readFrame(maximumBytes: 128, timeout: .seconds(5)) }
+        let writing = Task { try await pair.left.writeFrame(Data(repeating: 7, count: 128), timeout: .seconds(5)) }
+        try await waitForReadAndWriteOwners(of: pair.left)
         writing.cancel()
         let writeError = await failure { try await writing.value }
         let readError = await failure { try await reading.value }
@@ -240,18 +231,10 @@ final class BluetoothControlFrameTransportTests: XCTestCase {
     func testConcurrentDuplicateOperationsDoNotCloseTheirOriginalOwners() async throws {
         let pair = try makePair(bufferBytes: 8)
         defer { pair.close() }
-        let started = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(2))
         let body = Data(repeating: 6, count: 128), reply = Data([3, 2, 1])
-        let reading = Task { @MainActor in
-            started.continuation.yield(())
-            return try await pair.left.readFrame(maximumBytes: 128, timeout: .seconds(5))
-        }
-        let writing = Task { @MainActor in
-            started.continuation.yield(())
-            try await pair.left.writeFrame(body, timeout: .seconds(5))
-        }
-        var iterator = started.stream.makeAsyncIterator()
-        _ = await iterator.next(); _ = await iterator.next(); started.continuation.finish()
+        let reading = Task { try await pair.left.readFrame(maximumBytes: 128, timeout: .seconds(5)) }
+        let writing = Task { try await pair.left.writeFrame(body, timeout: .seconds(5)) }
+        try await waitForReadAndWriteOwners(of: pair.left)
         let readError = await failure { try await pair.left.readFrame(maximumBytes: 128, timeout: .seconds(5)) }
         let writeError = await failure { try await pair.left.writeFrame(reply, timeout: .seconds(5)) }
         XCTAssertEqual(readError as? BluetoothControlStreamError, .readInProgress)
@@ -376,10 +359,15 @@ final class BluetoothControlFrameTransportTests: XCTestCase {
 
     func testUnusedTransportDeinitializationClosesItsNativeStreamPair() async throws {
         let input = InputStream(data: Data()), output = OutputStream(toMemory: ())
+        let opened = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let closed = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let statuses = OSAllocatedUnfairLock<(UInt, UInt)?>(initialState: nil)
         var transport: BluetoothControlFrameTransport? = BluetoothControlFrameTransport(input: input, output: output,
             observeNativeIO: { event in
+                if case .openRequested = event {
+                    opened.continuation.yield(())
+                    opened.continuation.finish()
+                }
                 if case let .closed(inputStatus, outputStatus) = event {
                     statuses.withLock { $0 = (inputStatus, outputStatus) }
                     closed.continuation.yield(()); closed.continuation.finish()
@@ -387,6 +375,9 @@ final class BluetoothControlFrameTransportTests: XCTestCase {
             })
         weak let owner = transport
         XCTAssertNotNil(owner)
+        // Foundation reports .closed only for streams that actually opened.
+        // No payload is exchanged before ownership is released.
+        try await awaitNativeEvent(opened.stream)
         transport = nil
         try await awaitNativeEvent(closed.stream)
         // open() and a concurrent StreamDelegate callback may temporarily hold a
@@ -396,6 +387,43 @@ final class BluetoothControlFrameTransportTests: XCTestCase {
         let result = try XCTUnwrap(statuses.withLock { $0 })
         XCTAssertEqual(result.0, Stream.Status.closed.rawValue)
         XCTAssertEqual(result.1, Stream.Status.closed.rawValue)
+    }
+
+    func testImmediateOwnerReleaseClosesTheNativePairBeforeTheWorkerExitNotification() async throws {
+        let trace = OSAllocatedUnfairLock(initialState: [BluetoothControlFrameTransport.NativeEvent]())
+        let willExit = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        var transport: BluetoothControlFrameTransport? = BluetoothControlFrameTransport(
+            input: InputStream(data: Data()), output: OutputStream.toMemory(), observeNativeIO: { event in
+                trace.withLock { $0.append(event) }
+                if case .willExit = event {
+                    willExit.continuation.yield(())
+                    willExit.continuation.finish()
+                }
+            }
+        )
+        weak let owner = transport
+        XCTAssertNotNil(owner)
+        transport = nil
+        try await awaitNativeEvent(willExit.stream)
+        XCTAssertNil(owner)
+        let events = trace.withLock { $0 }
+        // Both paths close the stream pair on its owner thread. Foundation retains
+        // .notOpen when close runs before open, including for a real memory stream.
+        let opened: Bool
+        switch events.first {
+        case .openRequested?: opened = true
+        case .closed?: opened = false
+        default: return XCTFail("Unexpected native work on an unused transport")
+        }
+        let terminal = (opened ? Stream.Status.closed : Stream.Status.notOpen).rawValue
+        let expectedCount = opened ? 3 : 2
+        guard events.count == expectedCount,
+              case let .closed(inputStatus, outputStatus) = events[expectedCount - 2],
+              case .willExit = events[expectedCount - 1] else {
+            return XCTFail("Expected one close of the native pair followed by its exit notification")
+        }
+        XCTAssertEqual(inputStatus, terminal)
+        XCTAssertEqual(outputStatus, terminal)
     }
 
     private func memoryTransport(_ input: Data) -> BluetoothControlFrameTransport {
@@ -450,6 +478,20 @@ final class BluetoothControlFrameTransportTests: XCTestCase {
         let leftInput: InputStream
         let leftOutput: OutputStream
         func close() { left.close(); right.close() }
+    }
+
+    /// The first read has no incoming bytes and the first write is backpressured. Both stay
+    /// admitted until this test explicitly cancels them or lets the peer drain the stream.
+    private func waitForReadAndWriteOwners(of transport: BluetoothControlFrameTransport,
+                                          file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !transport.hasAdmittedReadAndWrite {
+            guard !transport.isClosed, ContinuousClock.now < deadline else {
+                XCTFail("Original Bluetooth read and write did not acquire the stream", file: file, line: line)
+                throw TestFailure.ownersNotAdmitted
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
     }
 
     private func makePair(bufferBytes: Int) throws -> Pair {

@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import SkyBridgeWeatherRendering
 import CoreLocation
 
 // MARK: - Weather Info
@@ -33,7 +34,8 @@ public struct WeatherInfo: Sendable, Codable {
         aqi: Int? = nil,
         description: String,
         location: String,
-        source: String
+        source: String,
+        timestamp: Date = Date()
     ) {
         self.temperature = temperature
         self.condition = condition
@@ -43,7 +45,7 @@ public struct WeatherInfo: Sendable, Codable {
         self.aqi = aqi
         self.description = description
         self.location = location
-        self.timestamp = Date()
+        self.timestamp = timestamp
         self.source = source
     }
 }
@@ -51,29 +53,9 @@ public struct WeatherInfo: Sendable, Codable {
 // MARK: - Weather Condition
 
 /// 天气状态
-public enum WeatherCondition: String, Codable, Sendable {
-    case clear = "晴朗"
-    case cloudy = "多云"
-    case rainy = "雨天"
-    case snowy = "雪天"
-    case foggy = "雾天"
-    case haze = "雾霾"
-    case stormy = "暴风雨"
-    case unknown = "未知"
-    
-    public var iconName: String {
-        switch self {
-        case .clear: return "sun.max.fill"
-        case .cloudy: return "cloud.fill"
-        case .rainy: return "cloud.rain.fill"
-        case .snowy: return "cloud.snow.fill"
-        case .foggy: return "cloud.fog.fill"
-        case .haze: return "aqi.medium"
-        case .stormy: return "cloud.bolt.rain.fill"
-        case .unknown: return "questionmark.circle"
-        }
-    }
+public typealias WeatherCondition = SkyBridgeWeatherRendering.DashboardWeatherCondition
 
+extension DashboardWeatherCondition {
     public var localizationKey: String {
         switch self {
         case .clear: return "weather.condition.clear"
@@ -168,6 +150,7 @@ public final class WeatherService: ObservableObject {
     // MARK: - Private Properties
     
     private let cacheValidityDuration: TimeInterval = 3600 // 1小时缓存（比 macOS 更长）
+    private var wttrRetryAfter = Date.distantPast
     private let requestTimeout: TimeInterval = 5.0 // 单源快速超时，配合多源并行兜底
     private let requestUserAgent = "SkyBridgeCompass/1.0 (iOS Weather; support@skybridge.local)"
     
@@ -189,7 +172,8 @@ public final class WeatherService: ObservableObject {
         isLoading = true
         error = nil
         
-        var weatherInfo = await fetchWeatherFromProviders(location: location)
+        let liveWeather = await fetchWeatherFromProviders(location: location)
+        var weatherInfo = liveWeather
 
         // 策略2: 使用新鲜缓存
         if weatherInfo == nil, let cached = loadCachedWeather() {
@@ -206,6 +190,11 @@ public final class WeatherService: ObservableObject {
         if let weather = weatherInfo {
             currentWeather = weather
             cacheWeather(weather)
+            if weather.aqi == nil && liveWeather != nil {
+                Task { [weak self] in
+                    await self?.enrichAirQuality(for: weather, latitude: location.latitude, longitude: location.longitude)
+                }
+            }
         } else {
             error = .networkError
         }
@@ -219,6 +208,9 @@ public final class WeatherService: ObservableObject {
     }
 
     private func fetchWeatherFromProviders(location: LocationInfo) async -> WeatherInfo? {
+        if Date() >= wttrRetryAfter, let weather = await fetchFromWttr(location: location) {
+            return weather
+        }
         if let weather = await fetchFromOpenMeteo(location: location) {
             return weather
         }
@@ -241,21 +233,26 @@ public final class WeatherService: ObservableObject {
             
             let response = try JSONDecoder().decode(WttrResponse.self, from: data)
             
-            guard let current = response.current_condition.first else { return nil }
+            guard let current = response.current_condition.first,
+                  let temperature = Double(current.temp_C), temperature.isFinite,
+                  let humidity = Double(current.humidity), humidity.isFinite,
+                  let windSpeed = Double(current.windspeedKmph), windSpeed.isFinite else {
+                throw WeatherError.invalidResponse
+            }
             
-            let condition = parseWeatherCondition(
-                code: Int(current.weatherCode) ?? 0,
+            let condition = WeatherCondition.reported(
+                code: Int(current.weatherCode),
                 description: current.weatherDesc.first?.value
             )
             
-            let aqi = calculateAQI(pm25: Double(current.pm2_5 ?? "0") ?? 0)
+            let aqi = current.pm2_5.flatMap(Double.init).flatMap(DashboardAirQuality.index(pm25:))
             let locationName = location.city ?? response.nearest_area?.first?.areaName?.first?.value ?? formatCoordinates(location.latitude, location.longitude)
             
             return WeatherInfo(
-                temperature: Double(current.temp_C) ?? 0,
+                temperature: temperature,
                 condition: condition,
-                humidity: Double(current.humidity) ?? 0,
-                windSpeed: Double(current.windspeedKmph) ?? 0,
+                humidity: humidity,
+                windSpeed: windSpeed,
                 visibility: Double(current.visibility),
                 aqi: aqi,
                 description: localizedConditionDescription(for: condition),
@@ -264,6 +261,11 @@ public final class WeatherService: ObservableObject {
             )
             
         } catch {
+            if let network = error as? URLError,
+               [.timedOut, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,
+                .dnsLookupFailed, .cannotFindHost, .internationalRoamingOff].contains(network.code) {
+                wttrRetryAfter = Date().addingTimeInterval(30 * 60)
+            }
             SkyBridgeLogger.shared.warning("🌧️ wttr.in 请求失败: \(error.localizedDescription)")
             return nil
         }
@@ -279,7 +281,7 @@ public final class WeatherService: ObservableObject {
             let data = try await fetchData(url, provider: .openMeteo)
             
             let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
-            let condition = parseWeatherCondition(code: response.current.weather_code, description: nil)
+            let condition = WeatherCondition.reported(code: response.current.weather_code, description: nil)
             let visibilityKm = response.current.visibility.map { $0 / 1000 }
             let locationName = location.city ?? formatCoordinates(location.latitude, location.longitude)
             
@@ -316,14 +318,14 @@ public final class WeatherService: ObservableObject {
 
             let description = first.data.next_1_hours?.summary.symbol_code ?? first.data.next_6_hours?.summary.symbol_code
             let normalizedDescription = description?.replacingOccurrences(of: "_", with: " ")
-            let condition = parseWeatherCondition(code: 0, description: normalizedDescription)
+            let condition = WeatherCondition.reported(code: nil, description: normalizedDescription)
             let locationName = location.city ?? formatCoordinates(location.latitude, location.longitude)
 
             return WeatherInfo(
                 temperature: details.air_temperature,
                 condition: condition,
                 humidity: details.relative_humidity,
-                windSpeed: details.wind_speed,
+                windSpeed: details.wind_speed * 3.6,
                 visibility: details.visibility.map { $0 / 1000 },
                 aqi: nil,
                 description: localizedConditionDescription(for: condition),
@@ -436,49 +438,25 @@ public final class WeatherService: ObservableObject {
     
     // MARK: - Helper Methods
     
-    private func parseWeatherCondition(code: Int, description: String?) -> WeatherCondition {
-        // 优先通过描述判断
-        if let desc = description?.lowercased() {
-            if desc.contains("haze") || desc.contains("smoke") || desc.contains("mist") {
-                return .haze
-            }
-            if desc.contains("fog") { return .foggy }
-            if desc.contains("thunder") || desc.contains("storm") { return .stormy }
-            if desc.contains("rain") || desc.contains("drizzle") || desc.contains("shower") { return .rainy }
-            if desc.contains("snow") || desc.contains("sleet") || desc.contains("blizzard") { return .snowy }
-            if desc.contains("cloud") || desc.contains("overcast") { return .cloudy }
-            if desc.contains("clear") || desc.contains("sunny") || desc.contains("fair") { return .clear }
-        }
-        
-        // wttr.in 和 WMO 代码映射
-        switch code {
-        case 113, 0: return .clear
-        case 116, 119, 122, 1...3: return .cloudy
-        case 143, 248, 260, 45, 48: return .foggy
-        case 176, 263, 266, 281...314, 353...359, 51...67: return .rainy
-        case 179, 227, 230, 320...377, 71...77, 85, 86: return .snowy
-        case 200, 386...395, 95...99: return .stormy
-        default: return .unknown
-        }
-    }
+
 
     private func localizedConditionDescription(for condition: WeatherCondition) -> String {
         LocalizationManager.instance.localized(condition.localizationKey)
     }
     
-    private func calculateAQI(pm25: Double) -> Int? {
-        guard pm25 > 0 else { return nil }
-        
-        switch pm25 {
-        case 0..<35: return Int(pm25 * 50 / 35)
-        case 35..<75: return Int(50 + (pm25 - 35) * 50 / 40)
-        case 75..<115: return Int(100 + (pm25 - 75) * 50 / 40)
-        case 115..<150: return Int(150 + (pm25 - 115) * 50 / 35)
-        case 150..<250: return Int(200 + (pm25 - 150) * 100 / 100)
-        default: return Int(300 + (pm25 - 250) * 200 / 250)
-        }
+    private func enrichAirQuality(for weather: WeatherInfo, latitude: Double, longitude: Double) async {
+        guard let reading = await DashboardAirQuality.supplement(latitude: latitude, longitude: longitude,
+                                                                 visibility: weather.visibility),
+              currentWeather?.timestamp == weather.timestamp else { return }
+        let updated = WeatherInfo(temperature: weather.temperature, condition: weather.condition,
+                                  humidity: weather.humidity, windSpeed: weather.windSpeed,
+                                  visibility: weather.visibility, aqi: reading.index, description: weather.description,
+                                  location: weather.location, source: weather.source + " + " + reading.source,
+                                  timestamp: weather.timestamp)
+        currentWeather = updated
+        cacheWeather(updated)
     }
-    
+
     private func formatCoordinates(_ latitude: Double, _ longitude: Double) -> String {
         let latDir = latitude >= 0 ? "N" : "S"
         let lonDir = longitude >= 0 ? "E" : "W"

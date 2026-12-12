@@ -61,7 +61,8 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
 
     /// Combine订阅
     private var iCloudCancellables = Set<AnyCancellable>()
-    private var kvStoreChangeObserver: NSObjectProtocol?
+    private var directoryAccount = ICloudDirectoryAccountBinding()
+    private var discoveryRun: UUID?
 
  // MARK: - 生命周期管理方法
 
@@ -72,7 +73,7 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
 
  /// 停止iCloud设备发现管理器
     public func stop() async {
-        guard isStarted else { return }
+        guard discoveryRun != nil else { return }
 
         logger.info("⏹️ 停止iCloud设备发现管理器")
         isStarted = false
@@ -91,7 +92,8 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
 
  // 清理订阅
         iCloudCancellables.removeAll()
-        removeiCloudNotifications()
+        discoveryRun = nil
+        directoryAccount = ICloudDirectoryAccountBinding()
 
  // 清理设备列表
         discoveredDevices.removeAll()
@@ -132,63 +134,60 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
     public func startDiscovery() async {
         if isStarted {
             await sendHeartbeat()
-            fetchDevices()
+            if isStarted { fetchDevices() }
             return
         }
-
-        logger.info("🚀 启动iCloud设备发现（使用KV Store）")
-        isStarted = true
+        guard discoveryRun == nil else { return }
         discoveryStatus = .checking
 
- // 1. 检查iCloud KV Store是否可用
-        guard FileManager.default.ubiquityIdentityToken != nil else {
-            logger.error("❌ iCloud未登录")
-            discoveryStatus = .error("请在系统偏好设置中登录iCloud")
-            isStarted = false
-            return
-        }
-
-        // 1.1 检查是否启用了 iCloud / Ubiquity 相关 entitlement。
-        // 若缺失，底层可能会产生类似 “FSFindFolder failed with error=-43” 的日志噪音，
-        // 且 KV Store 同步也不会真正工作。
         guard Self.hasUbiquityKVStoreEntitlement() else {
-            logger.error("❌ iCloud KV Store 不可用：缺少 iCloud entitlement（请在 Xcode -> Signing & Capabilities -> iCloud 勾选 CloudKit / iCloud Documents，并配置容器）")
-            discoveryStatus = .error("iCloud 未启用：缺少 iCloud/CloudKit entitlement（请在 Xcode Signing & Capabilities 中开启 iCloud 能力）")
-            isStarted = false
+            failDiscovery("missingEntitlement")
             return
         }
-
-        // 1.2 KV Store 不依赖 iCloud Drive 文档容器。容器缺失只降级提示，
-        // 不能阻止在线心跳，否则已开启 KVS 的正式包会被误判为离线。
-        if FileManager.default.url(forUbiquityContainerIdentifier: nil) == nil {
-            logger.warning("⚠️ iCloud Documents 容器不可用，继续使用 iCloud KV Store 做设备在线心跳")
-        }
-
+        setupiCloudNotifications()
+        guard hasCurrentDirectoryAccount() else { return }
+        let run = UUID()
+        discoveryRun = run
         discoveryStatus = .discovering
 
- // 2. 注册当前设备
+        // Documents are optional for KVS. Container setup can block, so check it off the UI thread.
+        let documentsAvailable = await Task.detached(priority: .utility) {
+            FileManager.default.url(forUbiquityContainerIdentifier: nil) != nil
+        }.value
+        guard discoveryRun == run else { return }
+        if !documentsAvailable {
+            logger.info("iCloud Documents 容器不可用，继续使用 iCloud KV Store 做设备在线心跳")
+        }
+
         do {
             try await refreshCurrentDeviceIdentityHints()
         } catch {
-            logger.error(
-                "❌ iCloud device discovery identity unavailable: \(error.localizedDescription, privacy: .public)"
-            )
-            discoveryStatus = .error("本机身份不可用")
-            isStarted = false
+            guard discoveryRun == run else { return }
+            failDiscovery("publishUnavailable")
             return
         }
-        registerCurrentDevice()
-
- // 3. 同步并获取设备列表
-        fetchDevices()
-
- // 4. 启动心跳
+        guard discoveryRun == run, registerCurrentDevice(), fetchDevices() else { return }
+        isStarted = true
         startHeartbeat()
+        logger.info("iCloud device discovery started")
+    }
 
- // 5. 监听iCloud变化
-        setupiCloudNotifications()
+    private func hasCurrentDirectoryAccount() -> Bool {
+        switch directoryAccount.validate(FileManager.default.ubiquityIdentityToken) {
+        case .available:
+            return true
+        case .missing:
+            failDiscovery("identityUnavailable")
+        case .changed:
+            failDiscovery("accountChanged")
+        }
+        return false
+    }
 
-        logger.info("✅ iCloud设备发现已启动")
+    private func failDiscovery(_ reason: String) {
+        stopDiscovery()
+        discoveryStatus = .error(LocalizationManager.shared.localizedString("discovery.icloud." + reason))
+        logger.error("iCloud device directory unavailable (\(reason, privacy: .public))")
     }
 
     private static func hasUbiquityKVStoreEntitlement() -> Bool {
@@ -203,18 +202,17 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
 
  /// 停止设备发现
     public func stopDiscovery() {
-        logger.info("⏹️ 停止iCloud设备发现")
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
-        removeiCloudNotifications()
-        discoveryStatus = .idle
+        discoveryRun = nil
         isStarted = false
+        discoveredDevices.removeAll()
+        discoveryStatus = .idle
     }
 
- /// 手动刷新设备列表
+    /// Manual refresh goes through the same account and identity checks as the initial read.
     public func refreshDevices() async {
-        logger.info("🔄 刷新iCloud设备列表")
-        fetchDevices() // fetchDevices 是同步方法，不需要 await
+        if isStarted { fetchDevices() } else { await startDiscovery() }
     }
 
  /// 更新本机心跳
@@ -234,23 +232,43 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
  // MARK: - 私有方法
 
  /// 设置iCloud通知监听
-    private func setupiCloudNotifications() {
-        guard kvStoreChangeObserver == nil else { return }
-        kvStoreChangeObserver = NotificationCenter.default.addObserver(
-            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
-            object: kvStore,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.fetchDevices() // fetchDevices 是 @MainActor 方法，需要确保在主线程调用
+    /// KVS posts on its own queue. Extract the reason on the posting thread and deliver only
+    /// the Boolean to main-actor discovery state.
+    static func accountChanges(for store: NSUbiquitousKeyValueStore,
+                               in center: NotificationCenter = .default) -> AnyPublisher<Bool, Never> {
+        center.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: store)
+            .map { @Sendable notification in
+                (notification.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int)
+                    == NSUbiquitousKeyValueStoreAccountChange
             }
-        }
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
     }
 
-    private func removeiCloudNotifications() {
-        guard let observer = kvStoreChangeObserver else { return }
-        NotificationCenter.default.removeObserver(observer)
-        kvStoreChangeObserver = nil
+    private func setupiCloudNotifications() {
+        guard iCloudCancellables.isEmpty else { return }
+        Self.accountChanges(for: kvStore)
+            .sink { [weak self] accountChanged in
+                guard let self else { return }
+                if accountChanged {
+                    directoryAccount.storeDidChangeAccount()
+                    if discoveryRun != nil { failDiscovery("accountChanged") }
+                } else if isStarted {
+                    fetchDevices()
+                }
+            }
+            .store(in: &iCloudCancellables)
+        NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if discoveryRun != nil {
+                    _ = hasCurrentDirectoryAccount()
+                } else if FileManager.default.ubiquityIdentityToken == nil {
+                    _ = directoryAccount.validate(nil)
+                }
+            }
+            .store(in: &iCloudCancellables)
     }
 
  /// 设置当前设备信息
@@ -274,33 +292,29 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
     }
 
  /// 注册当前设备到iCloud KV Store
-    private func registerCurrentDevice() {
-        guard let device = currentDevice else {
-            logger.error("❌ 当前设备信息未初始化")
-            return
-        }
-
- // 编码设备信息为JSON
+    private func registerCurrentDevice() -> Bool {
+        guard discoveryRun != nil, hasCurrentDirectoryAccount() else { return false }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-
-        guard let deviceData = try? encoder.encode(device) else {
-            logger.error("❌ 编码设备信息失败")
-            return
+        guard let device = currentDevice, let bytes = try? encoder.encode(device) else {
+            failDiscovery("publishUnavailable")
+            return false
         }
-
- // 保存到iCloud KV Store
-        let key = deviceKeyPrefix + device.id
-        kvStore.set(deviceData, forKey: key)
-        kvStore.synchronize()
-
-        logger.info("✅ 设备已注册到iCloud KV Store: \(device.name)")
+        kvStore.set(bytes, forKey: deviceKeyPrefix + device.id)
+        guard kvStore.synchronize() else {
+            failDiscovery("syncUnavailable")
+            return false
+        }
+        return true
     }
 
- /// 获取设备列表
-    private func fetchDevices() {
- // 同步iCloud数据
-        kvStore.synchronize()
+    @discardableResult
+    private func fetchDevices() -> Bool {
+        guard discoveryRun != nil, hasCurrentDirectoryAccount() else { return false }
+        guard kvStore.synchronize() else {
+            failDiscovery("syncUnavailable")
+            return false
+        }
 
         var devices: [iCloudDevice] = []
         let decoder = JSONDecoder()
@@ -325,10 +339,12 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
         }
 
  // 更新设备列表
+        guard hasCurrentDirectoryAccount() else { return false }
         self.discoveredDevices = devices.sorted { $0.lastSeen > $1.lastSeen }
         self.discoveryStatus = .ready(deviceCount: devices.count)
 
         logger.info("✅ 发现 \(devices.count) 台iCloud设备")
+        return true
     }
 
  /// 启动心跳定时器
@@ -347,7 +363,7 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
 
  /// 发送设备心跳
     private func sendHeartbeat() async {
-        guard var device = currentDevice else { return }
+        guard let run = discoveryRun, isStarted, var device = currentDevice else { return }
 
  // 更新最后活跃时间
         device.lastSeen = Date()
@@ -356,13 +372,12 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
         do {
             try await refreshCurrentDeviceIdentityHints()
         } catch {
-            logger.error(
-                "❌ iCloud heartbeat identity unavailable: \(error.localizedDescription, privacy: .public)"
-            )
+            guard discoveryRun == run else { return }
+            failDiscovery("publishUnavailable")
             return
         }
-
-        registerCurrentDevice()
+        guard discoveryRun == run else { return }
+        _ = registerCurrentDevice()
     }
 
     private func refreshCurrentDeviceIdentityHints() async throws {
@@ -465,6 +480,38 @@ public final class iCloudDeviceDiscoveryManager: ObservableObject, @unchecked Se
  /// 这里不再维护第二份 getifaddrs 拷贝。
     private func getLocalIPAddress() -> String? {
         LocalNetworkAdvertisementAddressProvider.routableLANAddresses().first
+    }
+}
+
+/// Keep the opaque OS identity in memory. Only the KVS account-change event releases a previous
+/// binding, so a refresh cannot expose records left in the store during an account switch.
+struct ICloudDirectoryAccountBinding {
+    enum Availability { case available, missing, changed }
+    private var identity: (any NSObjectProtocol)?
+    private var storeChanged = false
+    private var observedSignOut = false
+
+    mutating func validate(_ current: (any NSObjectProtocol)?) -> Availability {
+        guard let current else {
+            observedSignOut = true
+            return .missing
+        }
+        if let identity {
+            if identity.isEqual(current) {
+                guard storeChanged else { return .available }
+                guard observedSignOut else { return .changed }
+            } else if !storeChanged {
+                return .changed
+            }
+        }
+        identity = current
+        storeChanged = false
+        observedSignOut = false
+        return .available
+    }
+
+    mutating func storeDidChangeAccount() {
+        storeChanged = true
     }
 }
 

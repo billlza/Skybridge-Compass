@@ -22,6 +22,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from check_major_release_interop import FIRST_BETA, FILES as INTEROP_FILES, validate_first_beta, validate_pair
+import check_apple_upgrade_interop as apple_interop
 from macos_release_candidate_identity import (
     CandidateIdentityError,
     canonical_bytes as canonical_candidate_bytes,
@@ -85,7 +87,8 @@ def _patterns(*values: str) -> tuple[re.Pattern[str], ...]:
 
 CONTRACTS: dict[str, Contract] = {
     kind: Contract(
-        exact=FORMAL_PRODUCT_FILES,
+        exact=(FORMAL_PRODUCT_FILES | frozenset(INTEROP_FILES + apple_interop.FILES + apple_interop.TRANSFER_FILES)
+               if kind == "connectivity" else FORMAL_PRODUCT_FILES),
         patterns=(),
         required_exact=FORMAL_PRODUCT_FILES,
     )
@@ -253,7 +256,30 @@ def _validate_fixed_product_artifacts(
         _fail(str(exc))
 
 
-def _manifest(kind: str, files: dict[str, bytes]) -> bytes:
+def _manifest(kind: str, files: dict[str, bytes], qualification_release: str = "stable") -> bytes:
+    if qualification_release not in ("stable", FIRST_BETA):
+        _fail("unknown physical qualification release")
+    if kind == "connectivity":
+        try:
+            candidate = json.loads(files["macos-release-candidate.json"])
+            if any(name in files for name in apple_interop.TRANSFER_FILES):
+                acceptance = json.loads(files["release-acceptance.json"], object_pairs_hook=apple_interop.unique_object)
+                binding = validate_archive_binding(acceptance["iosReleaseArchive"])
+                apple_interop.validate_current_transfers(files, current_mac=candidate["product"]["cdHash"],
+                                                       current_ipad=binding["releaseTestingIpaSha256"])
+            if qualification_release == FIRST_BETA:
+                validate_first_beta(files, candidate)
+            elif any(name in files for name in (*INTEROP_FILES, *apple_interop.FILES)):
+                validate_pair(files, candidate)
+                if any(name in files for name in apple_interop.FILES):
+                    manifest = json.loads(files["release-acceptance.json"])
+                    binding = validate_archive_binding(manifest["iosReleaseArchive"])
+                    android_mac = json.loads(files[INTEROP_FILES[0]])
+                    apple_interop.validate(files, current_mac=candidate["product"]["cdHash"],
+                                           previous_mac=android_mac["previous"]["image"],
+                                           current_ipad=binding["releaseTestingIpaSha256"])
+        except (ValueError, KeyError, TypeError) as exc:
+            _fail(f"invalid interoperability captures: {exc}")
     payload = {
         "schemaVersion": SCHEMA_VERSION,
         "artifactKind": kind,
@@ -266,6 +292,8 @@ def _manifest(kind: str, files: dict[str, bytes]) -> bytes:
             for name, content in sorted(files.items())
         ],
     }
+    if qualification_release == FIRST_BETA:
+        payload["qualificationRelease"] = FIRST_BETA
     return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
@@ -276,6 +304,7 @@ def stage(
     *,
     ios_archive_identity: Path | None,
     release_testing_ipa: Path | None,
+    qualification_release: str = "stable",
 ) -> None:
     if ios_archive_identity is None or release_testing_ipa is None:
         _fail("initial formal staging requires the sealed iOS identity and IPA")
@@ -308,7 +337,7 @@ def stage(
                     os.fsync(handle.fileno())
             finally:
                 os.close(descriptor)
-        manifest_content = _manifest(kind, files)
+        manifest_content = _manifest(kind, files, qualification_release)
         manifest_path = temporary / FILE_SET_MANIFEST
         descriptor = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -330,6 +359,7 @@ def verify(
     *,
     ios_archive_identity: Path | None,
     release_testing_ipa: Path | None,
+    qualification_release: str = "stable",
 ) -> None:
     contract = CONTRACTS[kind]
     root = _validate_root(artifact_dir, "staged evidence directory")
@@ -384,7 +414,7 @@ def verify(
         byte_count, digest = expected[name]
         if len(content) != byte_count or hashlib.sha256(content).hexdigest() != digest:
             _fail(f"staged evidence content does not match its manifest: {name}")
-    if _manifest(kind, files) != manifest_content:
+    if _manifest(kind, files, qualification_release) != manifest_content:
         _fail("file-set manifest is not in canonical form")
     _validate_fixed_product_artifacts(kind, root, release_manifest)
 
@@ -398,6 +428,7 @@ def main() -> int:
     parser.add_argument("--destination", type=Path)
     parser.add_argument("--ios-archive-identity", type=Path)
     parser.add_argument("--release-testing-ipa", type=Path)
+    parser.add_argument("--qualification-release", choices=("stable", FIRST_BETA), default="stable")
     args = parser.parse_args()
     try:
         if args.source is not None:
@@ -414,6 +445,7 @@ def main() -> int:
                 args.destination,
                 ios_archive_identity=args.ios_archive_identity,
                 release_testing_ipa=args.release_testing_ipa,
+                qualification_release=args.qualification_release,
             )
         else:
             if args.destination is not None:
@@ -427,6 +459,7 @@ def main() -> int:
                 args.verify_dir,
                 ios_archive_identity=args.ios_archive_identity,
                 release_testing_ipa=args.release_testing_ipa,
+                qualification_release=args.qualification_release,
             )
     except (ArchiveIdentityError, ContractError) as exc:
         print(f"release evidence file-set contract rejected: {exc}", file=sys.stderr)

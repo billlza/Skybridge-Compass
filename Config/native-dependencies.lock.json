@@ -5,21 +5,21 @@
       "sources": [
         {
           "name": "freerdp",
-          "version": "3.30.0",
-          "ref": "3.30.0",
-          "commit": "6b107f0aadbabc47941c5a5b893b88c01792af6d",
+          "version": "3.33.1",
+          "ref": "3.33.1",
+          "commit": "65bcca1913a28cbdd7eb913599f692bd2b707991",
           "repository": "https://github.com/FreeRDP/FreeRDP.git",
-          "git_tree": "fd0ebd1311aad2111b96f49945af81d26fda8cb0",
-          "source_archive_sha256": "6bb30fd22f359124d60b839cba6b7b7aa4f5f56b00d6703a439332cc4d484354"
+          "git_tree": "3d599d68c60947f1228bafc94245505fb87770c2",
+          "source_archive_sha256": "ddcd9763a95f76c8c48cec074c78993d17bbf6219c420975b90d79b225ce11bc"
         },
         {
           "name": "openssl",
-          "version": "4.0.1",
-          "ref": "openssl-4.0.1",
-          "commit": "1e963a8680ec78ad2072792c7a1a71f3c530bd2e",
+          "version": "4.1.0",
+          "ref": "openssl-4.1.0",
+          "commit": "2f4e3a5fec05394068cfa7379890ab552483a8a6",
           "repository": "https://github.com/openssl/openssl.git",
-          "git_tree": "6b7ac39dd2fb86943398c625a90dd13662f46196",
-          "source_archive_sha256": "f682b3dbe3410a67c1f742c3088e549ec99066cb526cf77dba3c7921a1578a6d"
+          "git_tree": "c5418fec4da52e7ac2c89f593b9ecb260c4b3fee",
+          "source_archive_sha256": "31ba0b0cc0fe38b7c26ce558ff92e03db386e75b8aba0ed10f044ffb2420cd89"
         },
         {
           "name": "jansson",
@@ -32,21 +32,21 @@
         },
         {
           "name": "uriparser",
-          "version": "1.0.2",
-          "ref": "uriparser-1.0.2",
-          "commit": "9b2bed92f5deecf740819f9bf27724bee2fe9c12",
+          "version": "1.0.3",
+          "ref": "uriparser-1.0.3",
+          "commit": "fe754ef0d62c882747222c4455cb028b03dca33b",
           "repository": "https://github.com/uriparser/uriparser.git",
-          "git_tree": "c1743fa4db3b5531fbff7df0d2c8e5357c458b83",
-          "source_archive_sha256": "53ac88ba224509bee94a937d1fe001c6374ef11fb3ba4571e9fd7b0b009cbbd9"
+          "git_tree": "854fa334e397223a50ffb64ea12f9922f75fa4b3",
+          "source_archive_sha256": "bc1278a144973a2d586822619b0ea81c07458d45a454e7ed3d72f7cfa301c02b"
         },
         {
           "name": "googletest",
-          "version": "1.17.0",
-          "ref": "v1.17.0",
-          "commit": "52eb8108c5bdec04579160ae17225d66034bd723",
+          "version": "1.18.0",
+          "ref": "v1.18.0",
+          "commit": "063de7e9578f82b369302001269680b4b1553359",
           "repository": "https://github.com/google/googletest.git",
-          "git_tree": "ad23b2ceac4a6eef2278c48545b62ffc1f0c134a",
-          "source_archive_sha256": "3a8fea2f310f73e090dbf10dc16260ab959cccf77bc5482f453d1f4bc3af4bcb"
+          "git_tree": "22ba34626d4cffc7ca30cfc9989cd76159041563",
+          "source_archive_sha256": "080653414b45e6dbe93380c3a65a2c6a6cbf376f9dbc488587c78d73d1b05b77"
         }
       ],
       "build_inputs": {
@@ -66,13 +66,13 @@
         "dsp_ffmpeg": "disabled",
         "fdk_aac": "disabled",
         "feature_scope": "freerdp-core-winpr-software-gdi-bgra-classic-bitmap-nscodec-basic-input-no-client-common-no-channel-plugins",
-        "freerdp_local_patch_sha256": "48f7bf519a230a01ab25f178ff00968e78066511b76fb9db6f1a35a8691262f3",
+        "freerdp_local_patch_sha256": "b2acd5b5198b35bfa0203dcd0f6e70f1102e6c899248fa397151fd86eb6ba179",
         "freerdp_3x_deprecated": "disabled",
         "freerdp_test_scope": "winpr-synch-all",
         "jansson_local_patch_sha256": "eb7c26d605d020c60c9f25b62b43b0e229e12f0953b0fd0ba9b995026415b2a8",
         "linkage": "dynamic",
         "openssl_abi": "4",
-        "openssl_local_patch_sha256": "4e3c460e9b7f0619c80ae02bba2800ef172e4fdba07bf0b97144311774b7fb7b",
+        "openssl_local_patch_sha256": "272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014",
         "openssl_sonames": "libssl.4.dylib;libcrypto.4.dylib",
         "openssl_test_harness_jobs": "1",
         "pcsc": "disabled",
@@ -83,16 +83,16 @@
         "runtime_remotefx": "disabled",
         "smartcard": "disabled",
         "source_revision": "embedded-and-verified",
-        "uriparser_local_patch_sha256": "65f13fb1c134ae4b06f1022d080f04124f592bf47317c389b345d948b612dca9",
+        "uriparser_local_patch_sha256": "dbec236472468d7d13c41e926798abce553b5390f6b9254cb8d87410fa09a50b",
         "warning_suppressions": "forbidden",
         "winpr_3x_deprecated": "disabled"
       },
       "toolchain": {
-        "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
-        "cmake": "cmake version 4.3.3",
-        "macos_sdk": "26.5",
+        "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+        "cmake": "cmake version 4.4.5",
+        "macos_sdk": "27.2",
         "ninja": "1.13.2",
-        "xcode": "Xcode 26.6; Build version 17F113"
+        "xcode": "Xcode 27.2; Build version 27B52"
       }
     },
     "liboqs": {
@@ -130,24 +130,24 @@
       "sources": [
         {
           "name": "webrtc",
-          "version": "150.0.0",
-          "ref": "150.0.0",
-          "commit": "6ed87f05368632f71dc95c89c14c051561710925",
+          "version": "158.0.0",
+          "ref": "158.0.0",
+          "commit": "3b7fca3bf68209386d7c9818235bd178281f90af",
           "repository": "https://github.com/stasel/WebRTC.git"
         }
       ],
       "release_asset": {
-        "name": "WebRTC-M150.xcframework.zip",
-        "sha256": "f9890492b0016e4c88ab20f07867b8b420054caedc8a692b2ec6ac041f3cf6b2",
+        "name": "WebRTC-M158.xcframework.zip",
+        "sha256": "dd26ba28fb9c8dbc82f4be3085e8d112a4e2a4e654e1786a9977a748c24c4912",
         "license_sha256": "ab00a482b6a3902e40211b43c5d0441962ea99b6cc7c25c0f243fa270b78d482"
       },
       "binaries": {
-        "ios-arm64": "2884d8adb224656b2570794aae4c429ef5064c2e3e2ab9a30eafd41daee2f7d3",
-        "ios-simulator-arm64-x86_64": "af97ac874a22271c0fe751c9c98f62d6171155263f2773ac084c3c3587ac113f",
-        "macos-arm64-x86_64": "8a6936a1beceab72283c54a0396c905313084ed1f9094781c02e3a9f39d55fe3"
+        "ios-arm64": "bf713c8b3469c31f000fe44cd9ebc48a1c872706e3540bdd6d3699e63a6c2cc9",
+        "ios-simulator-arm64-x86_64": "67d4f3a466b81b92e869ab0e63ffc493b4a1b9d0faab0188c1adb20a450a101d",
+        "macos-arm64-x86_64": "e66bedb4d1b6ea155097e7b19551e47c2c51ec68aee9f2099c4380b1ca404bff"
       },
       "header_overlays": {
-        "Sources/Vendor/WebRTCM150AudioDeviceHeader/WebRTC/RTCAudioDevice.h": "8b4bdd60ab38c0a092da4b1ad6064946a77b0ffe95c2e116a1643c8d8ca3d83d"
+        "Sources/Vendor/WebRTCAudioDeviceHeader/WebRTC/RTCAudioDevice.h": "8b4bdd60ab38c0a092da4b1ad6064946a77b0ffe95c2e116a1643c8d8ca3d83d"
       }
     },
     "libflac": {
@@ -195,16 +195,16 @@
       "sources": [
         {
           "name": "ffmpeg-alac",
-          "version": "8.1.3",
-          "ref": "n8.1.3",
-          "commit": "1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7",
+          "version": "9.0.2",
+          "ref": "n9.0.2",
+          "commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
           "repository": "https://github.com/FFmpeg/FFmpeg.git",
-          "git_tree": "4617f177ba2b559e393d7ca16cb8bba1bbde6ed2",
-          "source_archive_sha256": "801838344d51651d45ab3ce6502a2627da7746492475711ff2adfb723aeaf7b6"
+          "git_tree": "f314f188666de54687c464fc975e5ee43fae26e1",
+          "source_archive_sha256": "d250dbe3301b5645d45adadc19a10d5c57a046f22ea731c7e2bc68d43aa6cdee"
         }
       ],
       "build_inputs": {
-        "source_lock_sha256": "53c6da34a3abfb5fc19358ce71647b10dcae02f4103dbb96eb9b57e7aadcb074",
+        "source_lock_sha256": "6c823fd85ba88c7520430be54e77705f6eaf5e0a34f34e3f6232b4de22b4da12",
         "provider_recipe_sha256": "141f80d1f29df3654adbaf3ed1ecfdc919756212f5721bdd5b30276f4cfd2107",
         "framework_recipe_sha256": "951908e395c62e44f61b2c7219a2a7bd5484b595b204abf308162b5f65586429",
         "bridge_sha256": "a57fdcebba08c760a00deee349ac9b63fcc4e34c689a8596c69a4545a7fd77be",
@@ -212,8 +212,8 @@
         "architectures": "macos-arm64,ios-arm64,ios-simulator-arm64,ios-simulator-x86_64",
         "macos_deployment_target": "14.0",
         "ios_deployment_target": "17.0",
-        "ios_sdk": "27.1",
-        "ios_simulator_sdk": "27.1",
+        "ios_sdk": "27.2",
+        "ios_simulator_sdk": "27.2",
         "linkage": "dynamic-framework-with-private-codec-objects",
         "codec": "alac-only",
         "native_exports": "six-sbalac-entry-points",
@@ -221,11 +221,11 @@
         "build_jobs": "1"
       },
       "toolchain": {
-        "xcode": "Xcode 27.1; Build version 27A9275",
-        "macos_sdk": "27.0",
-        "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
-        "cmake": "cmake version 4.3.3",
-        "ninja": "1.13.2"
+        "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+        "cmake": "cmake version 4.4.5",
+        "macos_sdk": "27.2",
+        "ninja": "1.13.2",
+        "xcode": "Xcode 27.2; Build version 27B52"
       }
     }
   }

@@ -46,7 +46,7 @@ public struct DashboardView: View {
     @ObservedObject private var localizationManager = LocalizationManager.shared
 
  // 雾霾交互管理器
-    @StateObject private var weatherInteraction = WeatherInteractionOwner()
+    @StateObject private var weatherInteraction = WeatherInteractionOwner(automaticallyStarts: false)
     private var hazeClearManager: InteractiveClearManager { weatherInteraction.manager }
     @State private var rainScene = WeatherRainScene()
     // Only the small FPS indicator observes publications; do not invalidate the dashboard per sample.
@@ -61,6 +61,8 @@ public struct DashboardView: View {
     @State private var selectedNavigation: NavigationItem
     /// 主控台面板请求设备发现页预选的标签（消费即清空）。
     @State private var requestedDiscoveryMode: DiscoveryMode?
+    @StateObject private var fileBatch = FileTransferBatch<FileTransferManager.Recipient>()
+    @State private var choosingFileConnection = false
     @State private var showingUserProfile = false
     @State private var showingUserProfileOverlay = false
     @State private var showingAccountDevices = false
@@ -81,11 +83,6 @@ public struct DashboardView: View {
  // 应用前后台与窗口可见性监听器
     @State private var appDidBecomeActiveObserver: Any?
     @State private var appDidResignActiveObserver: Any?
-    @State private var windowOcclusionObserver: Any?
-    @State private var windowMiniObserver: Any?
-    @State private var windowDeminiObserver: Any?
-    @State private var wasPausedByInactive: Bool = false
-    @State private var wasPausedByOcclusion: Bool = false
     @State private var didSetupLifecycle = false
     @State private var weatherStartupTask: Task<Void, Never>?
     @State private var presentationPhase: DashboardPresentationPhase = .shell
@@ -116,16 +113,15 @@ public struct DashboardView: View {
                         }
                     }
                 ))
-                .opacity(themeConfiguration.glassOpacity)
                 .onReceive(NotificationCenter.default.publisher(for: .init("ShowUserProfile"))) { _ in
                     DispatchQueue.main.async {
                         showingUserProfileOverlay = true
                     }
                 }
             .onReceive(
-                OperatorNavigationCoordinator.shared.$requestedDestination
+                OperatorNavigationCoordinator.shared.committedRequests
             ) { requested in
-                guard let requested,
+                guard let requested, OperatorNavigationCoordinator.shared.requestedDestination == requested,
                       let item = NavigationItem(operatorWire: requested) else { return }
                 if item == selectedNavigation {
                     // Already there: confirm without a redundant state change so
@@ -214,6 +210,7 @@ public struct DashboardView: View {
             }
             .ignoresSafeArea()
         }
+        .skyBridgeContentGlassSettings(enabled: themeConfiguration.enableGlassEffect, opacity: themeConfiguration.glassOpacity)
         .tint(themeConfiguration.accentColor)
         .sheet(isPresented: $showingAccountDevices) {
             ScrollView { AccountDevicesSectionView().padding(20) }
@@ -225,13 +222,6 @@ public struct DashboardView: View {
         .animation(themeConfiguration.springAnimation, value: themeConfiguration.currentTheme)
         .animation(themeConfiguration.easeAnimation, value: themeConfiguration.backgroundIntensity)
         .animation(themeConfiguration.easeAnimation, value: themeConfiguration.glassOpacity)
-        .onReceive(NotificationCenter.default.publisher(for: GlobalMouseTracker.mouseMovedNotification)) { notification in
-            if let locationValue = notification.userInfo?["location"] as? NSValue {
-                let pt = locationValue.pointValue
-                let flipped = CGPoint(x: pt.x, y: pt.y)
-                hazeClearManager.handleMouseMove(flipped)
-            }
-        }
         .onReceive(Timer.publish(every: 30.0, on: .main, in: .common).autoconnect()) { _ in
             guard signalSortTimerEnabled else { return }
             guard !filteredDevices.isEmpty else { return }
@@ -240,6 +230,9 @@ public struct DashboardView: View {
                 searchText: deviceSearchText,
                 sortBySignalStrength: SettingsManager.shared.sortBySignalStrength
             )
+        }
+        .onChange(of: selectedNavigation) { _, newValue in
+            if newValue != .deviceManagement { choosingFileConnection = false }
         }
         .onDisappear {
             weatherStartupTask?.cancel()
@@ -322,14 +315,29 @@ public struct DashboardView: View {
                 .scrollIndicators(.hidden)
                 .weatherGlassClippingRegion()
             case .deviceManagement:
-                EnhancedDeviceDiscoveryView(requestedMode: $requestedDiscoveryMode)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .scrollIndicators(.hidden)
+                VStack(alignment: .leading, spacing: 8) {
+                    if choosingFileConnection {
+                        Button(localizationManager.localizedString("fileTransfer.batch.returnToFiles")) {
+                            choosingFileConnection = false
+                            selectedNavigation = .fileTransfer
+                        }
+                        .accessibilityIdentifier("files.returnFromPairing")
+                    }
+                    EnhancedDeviceDiscoveryView(requestedMode: $requestedDiscoveryMode)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .scrollIndicators(.hidden)
+                }
             case .usbDeviceManagement:
                 USBDeviceManagementView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .fileTransfer:
-                FileTransferView()
+                FileTransferView(batch: fileBatch, connect: { device in
+                    try await OnlineDeviceConnectionCoordinator.connectForFileTransfer(to: device)
+                }, showInvitation: {
+                    choosingFileConnection = true
+                    requestedDiscoveryMode = .qrCode
+                    selectedNavigation = .deviceManagement
+                })
             case .remoteDesktop:
                 RemoteDesktopView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -341,7 +349,8 @@ public struct DashboardView: View {
                 SystemMonitorView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .settings:
-                SettingsView(onShowAccountDevices: { showingAccountDevices = true })
+                SettingsView(onShowAccountDevices: { showingAccountDevices = true },
+                             additionalPages: DashboardPreferences.pages)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -398,9 +407,6 @@ public struct DashboardView: View {
 
     private func setupOnAppear() {
         OperatorNavigationCoordinator.shared.confirmPresented(selectedNavigation.operatorWire)
-        appModel.onNavigateToSettings = {
-            selectedNavigation = .settings
-        }
         guard !didSetupLifecycle else { return }
         didSetupLifecycle = true
 
@@ -424,8 +430,6 @@ public struct DashboardView: View {
 
         appDidResignActiveObserver = center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
-                self.wasPausedByInactive = true
-                self.hazeClearManager.stopUpdateLoop()
                 GlobalMouseTracker.shared.stopTracking()
             }
         }
@@ -433,40 +437,6 @@ public struct DashboardView: View {
         appDidBecomeActiveObserver = center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 if SettingsManager.shared.enableRealTimeWeather {
-                    GlobalMouseTracker.shared.startTracking()
-                    self.hazeClearManager.resumeUpdateLoop()
-                }
-                self.wasPausedByInactive = false
-            }
-        }
-
-        windowOcclusionObserver = center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { note in
-            guard let window = note.object as? NSWindow else { return }
-            Task { @MainActor in
-                let visible = window.occlusionState.contains(.visible)
-                if visible {
-                    if SettingsManager.shared.enableRealTimeWeather {
-                        self.hazeClearManager.resumeUpdateLoop()
-                        GlobalMouseTracker.shared.startTracking()
-                    }
-                    self.wasPausedByOcclusion = false
-                } else {
-                    self.hazeClearManager.stopUpdateLoop()
-                    self.wasPausedByOcclusion = true
-                }
-            }
-        }
-
-        windowMiniObserver = center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in
-                self.hazeClearManager.stopUpdateLoop()
-            }
-        }
-
-        windowDeminiObserver = center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in
-                if SettingsManager.shared.enableRealTimeWeather {
-                    self.hazeClearManager.resumeUpdateLoop()
                     GlobalMouseTracker.shared.startTracking()
                 }
             }
@@ -477,8 +447,5 @@ public struct DashboardView: View {
         let center = NotificationCenter.default
         if let o = appDidBecomeActiveObserver { center.removeObserver(o) }
         if let o = appDidResignActiveObserver { center.removeObserver(o) }
-        if let o = windowOcclusionObserver { center.removeObserver(o) }
-        if let o = windowMiniObserver { center.removeObserver(o) }
-        if let o = windowDeminiObserver { center.removeObserver(o) }
     }
 }

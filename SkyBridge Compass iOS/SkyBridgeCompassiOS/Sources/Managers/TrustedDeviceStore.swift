@@ -216,6 +216,8 @@ public final class TrustedDeviceStore: ObservableObject {
             public var publicKeyBase64: String
             public var approvedAt: Date
             public var source: String
+            /// Exact signed peer ID for PIB-1. Older bindings only authorize their stored current ID.
+            public var pibApprovedDeclaredDeviceId: String?
 
             public init(
                 schemaVersion: Int = Self.currentSchemaVersion,
@@ -223,7 +225,8 @@ public final class TrustedDeviceStore: ObservableObject {
                 fingerprint: String,
                 publicKeyBytes: Data,
                 approvedAt: Date = Date(),
-                source: String
+                source: String,
+                pibApprovedDeclaredDeviceId: String? = nil
             ) {
                 self.schemaVersion = schemaVersion
                 self.algorithm = algorithm.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -231,6 +234,7 @@ public final class TrustedDeviceStore: ObservableObject {
                 self.publicKeyBase64 = publicKeyBytes.base64EncodedString()
                 self.approvedAt = approvedAt
                 self.source = source.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.pibApprovedDeclaredDeviceId = pibApprovedDeclaredDeviceId
             }
 
             public var publicKeyBytes: Data? {
@@ -541,7 +545,7 @@ public final class TrustedDeviceStore: ObservableObject {
             modelName: device.modelName,
             platform: device.platform,
             osVersion: device.osVersion,
-            ipAddress: device.ipAddress ?? mergedContext.lastResolvedIPAddress ?? matched.ipAddress,
+            ipAddress: ConnectableAddressCanonicalizer.bestLANAddress([device.ipAddress, mergedContext.lastResolvedIPAddress, matched.ipAddress]),
             bonjourServiceType: bonjourRoute?.type,
             bonjourServiceDomain: bonjourRoute?.domain,
             services: mergedServices,
@@ -668,6 +672,19 @@ public final class TrustedDeviceStore: ObservableObject {
         protocolPublicKeyFingerprint: String
     ) -> CurrentPathTrustConflict? {
         guard isAuthorityPersistenceAvailable else { return .quarantinedIdentity }
+        return currentPathBindingConflict(deviceId: deviceId, protocolPublicKeyFingerprint: protocolPublicKeyFingerprint)
+    }
+
+    func validateWebRTCBinding(_ authority: ValidatedPairingIdentityAuthority,
+                               outerPermit: PairingIdentityAuthorityMutationPermit?) throws {
+        try requireAuthorityPersistenceAvailable(outerPermit: outerPermit)
+        guard currentPathBindingConflict(deviceId: authority.declaredDeviceId,
+                                         protocolPublicKeyFingerprint: authority.protocolPublicKeyFingerprint) == nil else {
+            throw P2PConnectionManager.PairingTrustResolutionError.sessionNoLongerCurrent
+        }
+    }
+
+    private func currentPathBindingConflict(deviceId: String, protocolPublicKeyFingerprint: String) -> CurrentPathTrustConflict? {
         guard let normalized = normalizedFingerprint(protocolPublicKeyFingerprint) else { return nil }
 
         let fingerprintMatches = trustedDevices.filter { authorityFingerprints(for: $0).contains(normalized) }
@@ -814,11 +831,23 @@ public final class TrustedDeviceStore: ObservableObject {
         }
     }
 
+    func hasActiveWebRTCKey(_ authority: ValidatedPairingIdentityAuthority) throws -> Bool {
+        try requireAuthorityPersistenceAvailable(outerPermit: nil)
+        guard let stableID = normalizedTrustedDeviceIdentifier(authority.declaredDeviceId) else { return false }
+        let records = trustedDevices.filter { resolvedCurrentDeviceId(for: $0) == stableID }
+        guard records.count == 1, let record = records.first, isActive(record) else { return false }
+        return protocolIdentityKeyBindings(for: record).contains {
+            $0.algorithm == authority.protocolSigningAlgorithm.rawValue &&
+            $0.fingerprint == authority.protocolPublicKeyFingerprint && $0.publicKeyBytes == authority.protocolPublicKey
+        }
+    }
+
     func prepareTrustResolvedPeer(
         _ device: DiscoveredDevice,
         declaredDeviceId: String,
         protocolSigningAlgorithm: String? = nil,
         protocolPublicKeyFingerprint: String? = nil,
+        verifiedPublicKey: Data? = nil,
         outerPermit: PairingIdentityAuthorityMutationPermit?
     ) throws -> PreparedTrustMutation {
         try requireAuthorityPersistenceAvailable(outerPermit: outerPermit)
@@ -912,6 +941,22 @@ public final class TrustedDeviceStore: ObservableObject {
                     connectableContext: latestConnectableContext
                 )
             )
+        }
+        if let verifiedPublicKey {
+            guard let normalizedAlgorithm, let normalizedFingerprint,
+                  let index = candidateTrustedDevices.firstIndex(where: { stableDeviceIdentifiers(for: $0).contains(normalizedDeclaredDeviceId) }) else {
+                throw AuthorityUpdateError.invalidProtocolPublicKeyFingerprint
+            }
+            let binding = try validatedProtocolIdentityKeyBinding(
+                algorithm: normalizedAlgorithm, fingerprint: normalizedFingerprint,
+                publicKeyBytes: verifiedPublicKey, source: Self.authenticatedHandshakePinSource
+            )
+            var bindings = protocolIdentityKeyBindings(for: candidateTrustedDevices[index])
+            if !bindings.contains(where: { $0.algorithm == binding.algorithm && $0.publicKeyBytes == verifiedPublicKey && $0.fingerprint == binding.fingerprint }) {
+                bindings.removeAll { $0.algorithm == binding.algorithm }
+                bindings.append(binding)
+                candidateTrustedDevices[index].protocolIdentityKeyBindings = bindings
+            }
         }
         guard let committedRecord = candidateTrustedDevices.first(where: { record in
             stableDeviceIdentifiers(for: record).contains(normalizedDeclaredDeviceId)
@@ -1146,6 +1191,7 @@ public final class TrustedDeviceStore: ObservableObject {
             protocolPublicKeyBytes: protocolPublicKeyBytes,
             preferredCurrentDeviceId: stableCurrentDeviceId,
             pinSource: Self.pibOperatorApprovalPinSource,
+            pibApprovedDeclaredDeviceId: deviceId,
             activation: .operatorApproved,
             recordMatchPolicy: .operatorApprovedStableIdentifierOrAuthority
         )
@@ -1563,7 +1609,7 @@ public final class TrustedDeviceStore: ObservableObject {
 
     private nonisolated static let authenticatedHandshakePinSource = "authenticated-handshake"
     private nonisolated static let legacyMigrationPinSource = "legacy-migration"
-    private static let pibOperatorApprovalPinSource = "pib-1-operator-approval"
+    private nonisolated static let pibOperatorApprovalPinSource = "pib-1-operator-approval"
 
     private nonisolated func normalizedFingerprint(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -1651,7 +1697,8 @@ public final class TrustedDeviceStore: ObservableObject {
         fingerprint rawFingerprint: String,
         publicKeyBytes: Data,
         approvedAt: Date = Date(),
-        source: String
+        source: String,
+        pibApprovedDeclaredDeviceId: String? = nil
     ) throws -> TrustedDevice.ProtocolIdentityKeyBinding {
         guard let algorithm = ProtocolSigningAlgorithm(
             rawValue: rawAlgorithm.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1676,12 +1723,20 @@ public final class TrustedDeviceStore: ObservableObject {
         guard computedFingerprint == fingerprint else {
             throw AuthorityUpdateError.protocolPublicKeyFingerprintMismatch
         }
+        if let declared = pibApprovedDeclaredDeviceId {
+            guard source == Self.pibOperatorApprovalPinSource,
+                  declared == declared.trimmingCharacters(in: .whitespacesAndNewlines),
+                  normalizedTrustedDeviceIdentifier(declared) != nil else {
+                throw AuthorityUpdateError.missingStableDeviceIdentifier
+            }
+        }
         return TrustedDevice.ProtocolIdentityKeyBinding(
             algorithm: algorithm.rawValue,
             fingerprint: fingerprint,
             publicKeyBytes: publicKeyBytes,
             approvedAt: approvedAt,
-            source: source.isEmpty ? Self.authenticatedHandshakePinSource : source
+            source: source.isEmpty ? Self.authenticatedHandshakePinSource : source,
+            pibApprovedDeclaredDeviceId: pibApprovedDeclaredDeviceId
         )
     }
 
@@ -1695,7 +1750,8 @@ public final class TrustedDeviceStore: ObservableObject {
                 fingerprint: binding.fingerprint,
                 publicKeyBytes: publicKeyBytes,
                 approvedAt: binding.approvedAt,
-                source: binding.source
+                source: binding.source,
+                pibApprovedDeclaredDeviceId: binding.pibApprovedDeclaredDeviceId
               ) else {
             return nil
         }
@@ -1808,14 +1864,16 @@ public final class TrustedDeviceStore: ObservableObject {
         guard !declaredDeviceId.isEmpty else { return nil }
 
         let matchingBindings = trustedDevices.compactMap { device -> TrustedDevice.ProtocolIdentityKeyBinding? in
-            guard isActive(device),
-                resolvedCurrentDeviceId(for: device) == declaredDeviceId
-            else {
-                return nil
-            }
-            let exact = protocolIdentityKeyBindings(for: device).filter {
-                $0.algorithm == algorithm.rawValue
-                    && $0.source == Self.pibOperatorApprovalPinSource
+            guard isActive(device) else { return nil }
+            let currentID = resolvedCurrentDeviceId(for: device)
+            let exact = protocolIdentityKeyBindings(for: device).filter { binding in
+                guard binding.algorithm == algorithm.rawValue,
+                      binding.source == Self.pibOperatorApprovalPinSource else { return false }
+                guard let approvedID = binding.pibApprovedDeclaredDeviceId else {
+                    return currentID == declaredDeviceId
+                }
+                return approvedID == declaredDeviceId
+                    && normalizedTrustedDeviceIdentifier(approvedID) == currentID
             }
             guard exact.count == 1 else { return nil }
             return exact[0]
@@ -1899,6 +1957,7 @@ public final class TrustedDeviceStore: ObservableObject {
         preferredCurrentDeviceId: String?,
         connectableContext: TrustedDevice.ConnectableContext? = nil,
         pinSource: String,
+        pibApprovedDeclaredDeviceId: String? = nil,
         activation: AuthorityActivation,
         recordMatchPolicy: AuthorityRecordMatchPolicy
     ) throws -> Bool {
@@ -1906,7 +1965,8 @@ public final class TrustedDeviceStore: ObservableObject {
             algorithm: protocolSigningAlgorithm,
             fingerprint: protocolPublicKeyFingerprint,
             publicKeyBytes: protocolPublicKeyBytes,
-            source: pinSource
+            source: pinSource,
+            pibApprovedDeclaredDeviceId: pibApprovedDeclaredDeviceId
         )
         var candidateTrustedDevices = trustedDevices
         let matchingIndices = candidateTrustedDevices.indices.filter { index in
@@ -2040,9 +2100,25 @@ public final class TrustedDeviceStore: ObservableObject {
                 addingFingerprint: protocolPublicKeyFingerprint,
                 source: pinSource
             )
+            // A repeated handshake proves the key again. It cannot issue, transfer, or erase the
+            // operator's approval for the same active stable identity and exact protocol key.
+            let previousApprovals = matchingRecords.filter {
+                isActive($0) && resolvedCurrentDeviceId(for: $0) == canonicalCurrentDeviceId
+            }.flatMap(protocolIdentityKeyBindings(for:)).filter {
+                $0.source == Self.pibOperatorApprovalPinSource
+                    && $0.algorithm == authenticatedKeyBinding.algorithm
+                    && $0.fingerprint == authenticatedKeyBinding.fingerprint
+                    && $0.publicKeyBase64 == authenticatedKeyBinding.publicKeyBase64
+            }
             var keyBindings = protocolIdentityKeyBindings(for: mergedRecord)
             keyBindings.removeAll { $0.algorithm == authenticatedKeyBinding.algorithm }
-            keyBindings.append(authenticatedKeyBinding)
+            if pinSource != Self.pibOperatorApprovalPinSource,
+               Set(previousApprovals.map { $0.pibApprovedDeclaredDeviceId ?? canonicalCurrentDeviceId }).count == 1,
+               let approval = previousApprovals.max(by: { $0.approvedAt < $1.approvedAt }) {
+                keyBindings.append(approval)
+            } else {
+                keyBindings.append(authenticatedKeyBinding)
+            }
             mergedRecord.protocolIdentityKeyBindings = normalizedProtocolIdentityKeyBindings(keyBindings)
             mergedRecord.protocolSigningAlgorithm = protocolSigningAlgorithm
             mergedRecord.protocolPublicKeyFingerprint = protocolPublicKeyFingerprint
@@ -2393,7 +2469,7 @@ public final class TrustedDeviceStore: ObservableObject {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty })).sorted()
         let portMap = device.portMap.filter { !$0.key.isEmpty && $0.value > 0 }
-        let ipAddress = device.ipAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ipAddress = ConnectableAddressCanonicalizer.peerConnectionTarget(device.ipAddress)
 
         guard bonjourRoute != nil
                 || !services.isEmpty
@@ -2433,8 +2509,9 @@ public final class TrustedDeviceStore: ObservableObject {
         let portMap = (existing?.portMap ?? [:]).merging(update?.portMap ?? [:]) {
             _, latest in latest
         }
-        let lastResolvedIPAddress = existing?.lastResolvedIPAddress
-            ?? update?.lastResolvedIPAddress
+        let lastResolvedIPAddress = ConnectableAddressCanonicalizer.bestLANAddress([
+            update?.lastResolvedIPAddress, existing?.lastResolvedIPAddress
+        ])
         guard selectedRoute != nil
                 || !services.isEmpty
                 || !portMap.isEmpty

@@ -1,6 +1,6 @@
 # Signed Q LAN bootstrap (SKR-2)
 
-Q-Periapt ABI2 connections use an explicit version 2 signed LAN KEM refresh before MessageA when a trusted peer key is unavailable. This application protocol does not change the q-periapt 0.1.5 SDK ABI or its immutable release artifacts.
+Q-Periapt ABI2 connections use an explicit version 2 signed LAN KEM refresh before MessageA when a trusted peer key is unavailable. This application protocol does not change the q-periapt 0.2.0 SDK ABI or its immutable release artifacts.
 
 ## Versioned contract
 

@@ -3,17 +3,17 @@
     "licenses": {
       "file_count": 3,
       "path": "Sources/Vendor/NativeLicenses/alac",
-      "tree_sha256": "f469b04796216657272fa59813cce5ab7e743b98f8dda3fca110e3975b56e8ac"
+      "tree_sha256": "15b26d588542a336d821f8e04c566a9262077dd35e46559309e1a8f15b235490"
     },
     "source": {
       "file_count": 11,
       "path": "Sources/Vendor/NativeSources/alac",
-      "tree_sha256": "e32d3c01e6d38d6353dd66bcf8a0feffacb223323c4ad83131bed5a24bc95b20"
+      "tree_sha256": "988265c276e1866bac73b8378e10d943c47434b1a12f6980b08f4348cc3bed1c"
     },
     "xcframework": {
       "file_count": 18,
       "path": "Sources/Vendor/alac.xcframework",
-      "tree_sha256": "1d47293dcdab4c626369b51a00a2fe8b3b22908e19b8c84a41a60ce40f80267e"
+      "tree_sha256": "38facb776df0531e2e035368c7fa6a4dbb576e959da234547678453c326c8505"
     }
   },
   "binaries": [
@@ -33,8 +33,8 @@
       "platforms": [
         "ios"
       ],
-      "sha256": "3533c2edc954243bc4e1ec7713769a123a92f58c68e75cebe965754c77b0e47f",
-      "size": 366352
+      "sha256": "2ee20b300d19216daff9733dc9d6b07e702d14374bdc3b8fd395ad1f017b7fb4",
+      "size": 366392
     },
     {
       "architectures": [
@@ -53,8 +53,8 @@
       "platforms": [
         "ios-simulator"
       ],
-      "sha256": "746169838a15cd4bc4ce32f8cb091d5b0671e8281195ba20f31d734e65721612",
-      "size": 696864
+      "sha256": "e3acc371ffec502a946ccaaed480d94bed50f6d82ccfcc53afefabc51fc40e26",
+      "size": 696896
     },
     {
       "architectures": [
@@ -72,8 +72,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "2b75c0c3f6950fb1999bf6b8ad54e5c5002175c54814563638b549604ab61c2b",
-      "size": 352848
+      "sha256": "082ee37754c73eed9cfed88d74fb6521c712e4c76d8bc163bdcd8d2b4be5c807",
+      "size": 352896
     }
   ],
   "build": {
@@ -85,42 +85,42 @@
       "codec": "alac-only",
       "framework_recipe_sha256": "951908e395c62e44f61b2c7219a2a7bd5484b595b204abf308162b5f65586429",
       "ios_deployment_target": "17.0",
-      "ios_sdk": "27.1",
-      "ios_simulator_sdk": "27.1",
+      "ios_sdk": "27.2",
+      "ios_simulator_sdk": "27.2",
       "linkage": "dynamic-framework-with-private-codec-objects",
       "macos_deployment_target": "14.0",
       "native_exports": "six-sbalac-entry-points",
       "provider_recipe_sha256": "141f80d1f29df3654adbaf3ed1ecfdc919756212f5721bdd5b30276f4cfd2107",
-      "source_lock_sha256": "53c6da34a3abfb5fc19358ce71647b10dcae02f4103dbb96eb9b57e7aadcb074",
+      "source_lock_sha256": "6c823fd85ba88c7520430be54e77705f6eaf5e0a34f34e3f6232b4de22b4da12",
       "werror": "true"
     },
     "recipe": "Scripts/build_alac_xcframework.py",
-    "recipe_sha256": "9f37b364c5767c94877221d5c54a7b814952230af38ada76e9ed089877ce1945",
+    "recipe_sha256": "069e9de4c8191cc1191d9f9ae08e9249a4f99a9ff6f670e02009407b0bf604f7",
     "toolchain": {
-      "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
-      "cmake": "cmake version 4.3.3",
-      "macos_sdk": "27.0",
+      "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+      "cmake": "cmake version 4.4.5",
+      "macos_sdk": "27.2",
       "ninja": "1.13.2",
-      "xcode": "Xcode 27.1; Build version 27A9275"
+      "xcode": "Xcode 27.2; Build version 27B52"
     }
   },
   "family": "alac",
   "native_dependency_lock": {
     "family": "alac",
-    "family_sha256": "4df3868b84f154460ff1a366e046d88b0715d463049f8d76483aa4120f66d2f4",
+    "family_sha256": "70f5f9f191e403e492ca8991c07caa1023271d8e19ad41d1c10fc1c6f6ce0ebf",
     "path": "Config/native-dependencies.lock.json",
     "schema_version": 2
   },
   "schema_version": 2,
   "sources": [
     {
-      "commit": "1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7",
-      "git_tree": "4617f177ba2b559e393d7ca16cb8bba1bbde6ed2",
+      "commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+      "git_tree": "f314f188666de54687c464fc975e5ee43fae26e1",
       "name": "ffmpeg-alac",
-      "ref": "n8.1.3",
+      "ref": "n9.0.2",
       "repository": "https://github.com/FFmpeg/FFmpeg.git",
-      "source_archive_sha256": "801838344d51651d45ab3ce6502a2627da7746492475711ff2adfb723aeaf7b6",
-      "version": "8.1.3"
+      "source_archive_sha256": "d250dbe3301b5645d45adadc19a10d5c57a046f22ea731c7e2bc68d43aa6cdee",
+      "version": "9.0.2"
     }
   ]
 }

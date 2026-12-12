@@ -8,7 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var localizationManager: LocalizationManager
     
     @StateObject private var settingsManager = SettingsManager.instance
-    @StateObject private var pqcManager = PQCCryptoManager.instance
+    @ObservedObject private var dashboard = DashboardViewModel.shared
     @State private var showLogoutConfirmation = false
     @State private var showLogoutError = false
     @State private var logoutErrorMessage = ""
@@ -162,22 +162,6 @@ struct SettingsView: View {
     
     private var securitySettingsSection: some View {
         Section(t("settings.section.security")) {
-            NavigationLink(destination: PQCSecuritySettingsView()) {
-                let pqcPolicyStatus = Self.pqcPolicyStatusPresentation(
-                    enforcePQCHandshake: pqcManager.enforcePQCHandshake,
-                    currentTier: pqcManager.currentTier,
-                    currentSuite: pqcManager.currentSuite,
-                    hasKeyPair: pqcManager.hasKeyPair
-                )
-                HStack {
-                    Label(t("settings.pqc"), systemImage: "lock.shield.fill")
-                    Spacer()
-                    Text(pqcPolicyStatus.label)
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                }
-            }
-            
             NavigationLink(destination: TrustedDevicesView()) {
                 Label(t("settings.trusted_devices"), systemImage: "checkmark.shield")
             }
@@ -190,13 +174,7 @@ struct SettingsView: View {
             }
             
             LabeledContent {
-                let pqcPolicyStatus = Self.pqcPolicyStatusPresentation(
-                    enforcePQCHandshake: pqcManager.enforcePQCHandshake,
-                    currentTier: pqcManager.currentTier,
-                    currentSuite: pqcManager.currentSuite,
-                    hasKeyPair: pqcManager.hasKeyPair
-                )
-                Text(pqcPolicyStatus.detail)
+                Text(DashboardView.securityBadgePresentation(for: dashboard.topConnectionPresentation).userLabel)
                     .foregroundColor(LiquidGlass.supportingText)
             } label: {
                 Label(t("settings.e2ee"), systemImage: "lock.fill")
@@ -232,6 +210,10 @@ struct SettingsView: View {
     
     private var advancedSettingsSection: some View {
         Section(t("settings.section.advanced")) {
+            NavigationLink(destination: PQCSecuritySettingsView()) {
+                Label(t("settings.pqc"), systemImage: "lock.shield.fill")
+            }
+
             NavigationLink(destination: PerformanceSettingsView()) {
                 Label(t("settings.performance"), systemImage: "speedometer")
             }
@@ -390,6 +372,7 @@ struct SettingsView: View {
 @available(iOS 17.0, *)
 struct PQCSecuritySettingsView: View {
     @EnvironmentObject private var authManager: AuthenticationManager
+    @ObservedObject private var dashboard = DashboardViewModel.shared
     @StateObject private var pqcManager = PQCCryptoManager.instance
     @State private var errorMessage: String?
     @StateObject private var managementTrust = TrustedDeviceStore.shared
@@ -441,6 +424,9 @@ struct PQCSecuritySettingsView: View {
                     Text("策略状态")
                 }
                 LabeledContent("运行状态", value: pqcPolicyStatus.detail)
+                if let detail = dashboard.topConnectionPresentation.detailText {
+                    LabeledContent(RuntimeLocalization.string("会话详情"), value: detail)
+                }
                 LabeledContent("当前套件", value: pqcManager.currentSuite.rawValue)
                 LabeledContent("Provider", value: pqcManager.providerInfo)
                 LabeledContent("安全层级", value: pqcManager.currentTier.rawValue)

@@ -406,7 +406,7 @@ enum P2PConnectionEndpointPolicy {
     }
 
     static func connectableAddress(_ raw: String?) -> String? {
-        ConnectableAddressCanonicalizer.connectionTarget(raw)
+        ConnectableAddressCanonicalizer.peerConnectionTarget(raw)
     }
 
     static func endpointHostAddress(_ endpoint: NWEndpoint?) -> String? {

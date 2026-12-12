@@ -90,7 +90,7 @@
 "sidebar.settings" = "設定";
 
 /* Quantum */
-"quantum.title" = "量子通信";
+"quantum.title" = "量子耐性セキュリティ";
 "quantum.subtitle" = "ファイル転送とリモートデスクトップに統合";
 
 /* Dashboard Stats */
@@ -157,6 +157,13 @@
 
 /* Settings */
 "settings.header.title" = "設定";
+"settings.detail.background" = "起動と背景";
+"settings.detail.connections" = "帯域幅と接続";
+"settings.detail.devices" = "クリップボードとデバイス通知";
+"settings.detail.transfers" = "転送環境設定";
+"settings.detail.permissions" = "システム権限";
+"settings.detail.advanced" = "天気と SSH";
+"settings.detail.about" = "SkyBridge について";
 "settings.tab.general" = "一般";
 "settings.tab.network" = "ネットワーク";
 "settings.tab.devices" = "デバイス";
@@ -262,6 +269,13 @@
 "discovery.mode.subtitle.connectionCode" = "短期コード";
 
 /* Cloud Link Section */
+"discovery.icloud.status.idle" = "未更新";
+"discovery.icloud.status.unavailable" = "iCloud の一覧を利用できません";
+"discovery.icloud.identityUnavailable" = "macOS から SkyBridge に iCloud の識別情報が提供されていません。「システム設定 → Apple Account → iCloud」の案内に従って設定を完了し、ここで更新してください。";
+"discovery.icloud.missingEntitlement" = "このビルドには SkyBridge の iCloud 一覧の読み取りに必要な署名権限がありません。";
+"discovery.icloud.accountChanged" = "この Mac の iCloud アカウントが変更されました。アカウントの切り替えが完了したら更新してください。";
+"discovery.icloud.syncUnavailable" = "iCloud で SkyBridge のデバイス情報を同期できませんでした。iCloud の状態を確認して更新してください。";
+"discovery.icloud.publishUnavailable" = "SkyBridge はこの Mac のデバイス情報を公開できませんでした。";
 "discovery.icloud.status.syncing" = "同期中...";
 "discovery.icloud.status.synced" = "同期済み";
 "discovery.icloud.noDevices.title" = "デバイスが見つかりません";
@@ -884,7 +898,7 @@
 "monitor.action.stop" = "監視を停止";
 "monitor.waiting.cpuStable" = "CPU負荷の安定を待っています...";
 "monitor.waiting.tip" = "負荷が安定すると自動で監視を開始します\n（約10〜15秒）";
-"monitor.helper.suggest" = "管理者権限が必要な『高度監視』を有効にすると、GPU電力/温度/ファンなどのデータを取得できます。";
+"monitor.helper.suggest" = "現在のアカウントでは一部のセンサーを読み取れません。必要に応じてヘルパーを許可すると追加の測定値を取得できます。";
 "monitor.helper.enable" = "高度監視を有効化…";
 "monitor.helper.uninstall.tip" = "昇格Helperをアンインストールして既定状態に戻せます。";
 "monitor.helper.uninstall" = "Helper をアンインストール…";
@@ -1241,3 +1255,81 @@
 "audio.pcm.system.approval" = "今回の PCM システム再生のみ許可します。転送で非可逆圧縮は追加しませんが、出力はシステムのミキシングを許可します。音楽の原ファイルからスピーカーまでのサンプル一致は保証しません。";
 "audio.pcm.system.playing" = "PCM をそのまま受信してシステムで再生しています。システムのミキシング、音量、機器の処理で最終サンプルが変わる場合があります。このウインドウを閉じると停止します。";
 "audio.pcm.system.format_mismatch" = "現在の出力形式が受信した PCM と一致しません。「Audio MIDI 設定」で一致するサンプルレートとチャンネルを選択するか、別の出力機器で再開してください。";
+
+// Recipient selection and file delivery receipts
+"fileTransfer.batch.possiblyDelivered" = "このファイルはすでに届いている可能性があります";
+"fileTransfer.batch.retryConfirmed" = "確認したうえで再送する";
+"fileTransfer.batch.checkReceiptFirst" = "相手の受信履歴を確認してください。再送すると重複する可能性があります。";
+"fileTransfer.batch.transferStatus" = "転送状況";
+"fileTransfer.batch.invitation" = "QR または接続コードを使う";
+"fileTransfer.batch.recipient" = "受信端末";
+"fileTransfer.batch.ready" = "安全に接続済み";
+"fileTransfer.batch.disconnected" = "切断されました。同じ端末に再接続してください。";
+"fileTransfer.batch.hideList" = "端末一覧を閉じる";
+"fileTransfer.batch.chooseDevice" = "端末を選択";
+"fileTransfer.batch.changeConnection" = "接続を選択";
+"fileTransfer.batch.chooseNearby" = "近くの端末を選択するか、接続コードを使ってください。";
+"fileTransfer.batch.authenticated" = "安全に接続済み";
+"fileTransfer.batch.nearby" = "近くの端末";
+"fileTransfer.batch.chooseAuthenticated" = "接続済みの受信端末を選択してください。";
+"fileTransfer.batch.connecting" = "接続中…";
+"fileTransfer.batch.connect" = "接続";
+"fileTransfer.batch.lan" = "ローカルネットワーク";
+"fileTransfer.batch.remote" = "リモート接続";
+"fileTransfer.batch.checkedReceipt" = "相手の受信履歴を確認…";
+"fileTransfer.batch.clearPending" = "送信待ちをクリア";
+"fileTransfer.batch.regularFilesOnly" = "送信するファイルを選択してください。フォルダは ZIP に圧縮して選択してください。";
+"fileTransfer.batch.dropFailed" = "ドロップされたファイルを読み込めませんでした。";
+"fileTransfer.batch.localNetworkPermission" = "システム設定 → プライバシーとセキュリティ → ローカルネットワークで SkyBridge を許可してください。";
+"fileTransfer.batch.secureConnectionLost" = "安全な接続が終了しました。同じ端末に再接続してください。";
+"fileTransfer.batch.refreshOriginal" = "元の端末で SkyBridge を開き、受信端末を確認してください。";
+"fileTransfer.batch.interrupted" = "転送が中断されました。元の端末の接続と受信履歴を確認してください。";
+"fileTransfer.batch.folderContents" = "フォルダからファイルを選択";
+"fileTransfer.batch.resumeTo" = "%@ への送信を再開";
+"fileTransfer.batch.resumeProgress" = "中断前に %@ を送信しました。受信側が確認した位置から送信を再開します。";
+"fileTransfer.batch.sendTo" = "%@ に送信（%ld ファイル）";
+"fileTransfer.batch.sending" = "%@ を送信中 · 確認済み %ld 件";
+"fileTransfer.batch.received" = "%@ が %ld ファイルの受信を確認しました";
+"fileTransfer.batch.noReceipt" = "%@ の受領確認が届いていません";
+"fileTransfer.batch.stopped" = "%@ の送信を停止しました";
+"fileTransfer.batch.retained" = "%ld 件確認済み。残りのファイルはここで送信待ちになります。";
+"fileTransfer.batch.returnToFiles" = "ファイル転送に戻る";
+"fileTransfer.batch.advancedConnection" = "接続の詳細";
+"fileTransfer.batch.identityConflict" = "保存された端末情報と一致しません。両端で再確認してください。ファイルは送信待ちです。";
+"fileTransfer.batch.incompatible" = "共通の安全な接続方式がありません。両端の詳細設定を確認してください。";
+"fileTransfer.batch.unreachable" = "端末に接続できません。相手側で SkyBridge を開くか接続コードを使ってください。";
+"fileTransfer.batch.cancelled" = "接続をキャンセルしました。ファイルは送信待ちです。";
+"fileTransfer.batch.verificationFailed" = "安全な接続を確認できません。両端のペア設定を確認してください。";
+"fileTransfer.batch.noReceiveChannel" = "%@ に接続済みですが、この接続ではファイル受信経路をまだ確認できません。接続コードも試せます。ファイルは送信待ちのままです。";
+
+"monitor.live.title" = "ライブモニター";
+"monitor.live.summary" = "システム資源、通信量、ハードウェアセンサー";
+"monitor.live.noSample" = "測定値なし";
+"monitor.live.cpuInterval" = "測定期間内の使用率";
+"monitor.live.memory" = "使用中のメモリ";
+"monitor.live.disk" = "ディスク使用率";
+"monitor.live.volume" = "ホームフォルダのボリューム";
+"monitor.live.throughput" = "ネットワーク転送速度";
+"monitor.live.primary" = "IPv4 / IPv6 デフォルト経路、送受信別";
+"monitor.live.thermalPressure" = "システムの熱負荷";
+"monitor.live.resources" = "リソース状態";
+"monitor.live.thresholds" = "CPU、メモリ、ディスクのしきい値とシステム負荷から評価";
+"monitor.live.memoryPressure" = "メモリプレッシャー";
+"monitor.live.memoryPressureSource" = "macOS カーネルによる報告";
+"monitor.live.normal" = "正常";
+"monitor.live.elevated" = "高め";
+"monitor.live.critical" = "危険";
+"monitor.live.dieTemperature" = "チップ温度";
+"monitor.live.temperatureSource" = "CPU・GPU 温度センサー";
+"monitor.live.fans" = "ファン回転数";
+"monitor.live.fanSource" = "毎分の実測回転数";
+"monitor.live.traffic" = "受信と送信";
+"monitor.live.power" = "チップ電力";
+"monitor.live.powerSource" = "ハードウェアカウンターによる電力";
+"monitor.live.trend" = "推移";
+"monitor.live.exceeded" = "警告しきい値に到達";
+"monitor.live.within" = "しきい値内";
+"monitor.live.paused" = "一時停止中";
+"monitor.live.start" = "監視を開始";
+"monitor.live.firstSample" = "最初のサンプルを取得しています";
+"monitor.live.optionalService" = "追加センサーサービス…";

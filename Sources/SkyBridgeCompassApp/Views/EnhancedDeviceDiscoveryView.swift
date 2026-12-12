@@ -986,8 +986,6 @@ public struct EnhancedDeviceDiscoveryView: View {
  // 顶部：连接方式切换
             connectionModePicker
 
-            Divider()
-
             // 主内容区
             ScrollView {
                 LazyVStack(spacing: 20) {
@@ -1006,6 +1004,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }
                 .padding(20)
             }
+            .skyBridgeContentGlassViewport()
         }
         .navigationTitle(LocalizationManager.shared.localizedString("discovery.title"))
         .onAppear { applyRequestedModeIfNeeded() }
@@ -1228,12 +1227,14 @@ public struct EnhancedDeviceDiscoveryView: View {
                 connectionModeButton(mode)
             }
         }
-        .dashboardGlassSurface(cornerRadius: 12)
-        .overlay(
-            Rectangle()
-                .stroke(themeConfiguration.borderColor, lineWidth: 1)
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(themeConfiguration.borderColor, lineWidth: 1)
                 .allowsHitTesting(false)
-        )
+                .accessibilityHidden(true)
+        }
     }
 
     private func connectionModeButton(_ mode: DiscoveryMode) -> some View {
@@ -1261,44 +1262,45 @@ public struct EnhancedDeviceDiscoveryView: View {
         let onSelect: () -> Void
         let onHoverChanged: (Bool) -> Void
         var body: some View {
-            VStack(spacing: 6) {
-                Image(systemName: mode.iconName)
-                    .font(.system(size: 20))
-                    .foregroundColor(mode.accentColor)
-                Text(mode.title)
-                    .font(.caption)
-                    .fontWeight(isSelected ? .semibold : .regular)
-                    .foregroundColor(mode.accentColor)
-                Text(mode.subtitle)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+            Button(action: onSelect) {
+                VStack(spacing: 6) {
+                    Image(systemName: mode.iconName)
+                        .font(.system(size: 20))
+                        .foregroundColor(mode.accentColor)
+                    Text(mode.title)
+                        .font(.caption)
+                        .fontWeight(isSelected ? .semibold : .regular)
+                        .foregroundStyle(.primary)
+                    Text(mode.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.skyBridgePanelSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(isSelected ? mode.accentColor.opacity(0.12) : Color.clear)
+                .background(
+                    Rectangle()
+                        .fill(Color.white.opacity(0.06))
+                        .opacity(isHovered ? 1 : 0)
+                )
+                .overlay(
+                    Rectangle()
+                        .stroke(isHovered ? themeConfiguration.borderColor : Color.clear, lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: isHovered ? Color.white.opacity(0.06) : .clear, radius: 8, x: 0, y: 0)
+                .overlay(
+                    Rectangle()
+                        .fill(isSelected ? mode.accentColor : Color.clear)
+                        .frame(height: 3),
+                    alignment: .bottom
+                )
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background(isSelected ? mode.accentColor.opacity(0.12) : Color.clear)
-            .background(
-                Rectangle()
-                    .fill(Color.white.opacity(0.06))
-                    .opacity(isHovered ? 1 : 0)
-            )
-            .overlay(
-                Rectangle()
-                    .stroke(isHovered ? themeConfiguration.borderColor : Color.clear, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
-            .shadow(color: isHovered ? Color.white.opacity(0.06) : .clear, radius: 8, x: 0, y: 0)
-            .overlay(
-                Rectangle()
-                    .fill(isSelected ? mode.accentColor : Color.clear)
-                    .frame(height: 3),
-                alignment: .bottom
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { onSelect() }
+            .buttonStyle(.plain)
             .onHover { onHoverChanged($0) }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
             .accessibilityLabel(Text(mode.title))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
     }
 
@@ -1322,7 +1324,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                             .controlSize(.small)
                         Text(LocalizationManager.shared.localizedString("discovery.scanning"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
 
@@ -1357,16 +1359,16 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }) {
                     Text(extendedSearchCountdown > 0 ? String(format: LocalizationManager.shared.localizedString("discovery.extendedSearch.active"), extendedSearchCountdown) : LocalizationManager.shared.localizedString("discovery.extendedSearch.static"))
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .font(.caption)
                 .disabled(extendedSearchCountdown > 0)
 
                 Button(LocalizationManager.shared.localizedString("discovery.manualConnect.title")) { showManualConnectSheet = true }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .font(.caption)
 
                 Button("连接到本机") { showDirectConnectionInfo = true }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .font(.caption)
 
                 Button(action: {
@@ -1388,7 +1390,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }) {
                     Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .help(LocalizationManager.shared.localizedString("discovery.refresh"))
             }
             .padding(12)
@@ -1444,7 +1446,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                     }
                 }
                 .padding(16)
-                .dashboardGlassSurface(cornerRadius: 12)
+                .skyBridgeContentGlass(cornerRadius: 12, reading: true)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(Color.blue.opacity(0.6), lineWidth: 1)
@@ -1481,7 +1483,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                     }
                 }
                 .padding(16)
-                .dashboardGlassSurface(cornerRadius: 12)
+                .skyBridgeContentGlass(cornerRadius: 12, reading: true)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(Color.green.opacity(0.35), lineWidth: 1)
@@ -1510,7 +1512,7 @@ public struct EnhancedDeviceDiscoveryView: View {
  // 搜索框
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                         TextField(LocalizationManager.shared.localizedString("discovery.searchPlaceholder"), text: $searchText)
                             .textFieldStyle(.plain)
                     }
@@ -1562,7 +1564,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 if requiresVerification {
                     Text(LocalizationManager.shared.localizedString("discovery.pendingPairings.explanation"))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.skyBridgePanelSecondary)
                 }
                 ForEach(records) { presentation in
                     TrustedDeviceCard(
@@ -1575,7 +1577,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }
             }
             .padding(16)
-            .dashboardGlassSurface(cornerRadius: 12)
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke((requiresVerification ? Color.orange : Color.green).opacity(0.5), lineWidth: 1)
@@ -3199,10 +3201,14 @@ public struct EnhancedDeviceDiscoveryView: View {
     private var qrCodeSection: some View {
         VStack(alignment: .leading, spacing: 24) {
             LanDirectConnectionShareView(embedded: true)
+                .padding(16)
                 .frame(maxWidth: 620, alignment: .leading)
+                .skyBridgeContentGlass(cornerRadius: 16, reading: true)
             DisclosureGroup("跨网络连接") {
                 crossNetworkQRCodeSection
             }
+            .padding(14)
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         }
     }
 
@@ -3242,7 +3248,7 @@ public struct EnhancedDeviceDiscoveryView: View {
 
                         Text("扫描此二维码，点击二维码可立即刷新")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
 
                         if case .waiting = crossNetworkManager.connectionStatus {
                             HStack(spacing: 8) {
@@ -3250,14 +3256,14 @@ public struct EnhancedDeviceDiscoveryView: View {
                                     .controlSize(.small)
                                 Text(LocalizationManager.shared.localizedString("discovery.qrCode.waiting"))
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.skyBridgePanelSecondary)
                             }
                         }
 
                         Button(LocalizationManager.shared.localizedString("discovery.qrCode.regenerate")) {
                             Task { await generateDynamicQRCodeFromUI(trigger: "regenerate_qr") }
                         }
-                        .buttonStyle(.bordered)
+                        .skyBridgeSecondaryButton()
                     } else {
                         Button(action: {
                             Task { await generateDynamicQRCodeFromUI(trigger: "generate_qr") }
@@ -3300,7 +3306,7 @@ public struct EnhancedDeviceDiscoveryView: View {
 
                             Text(LocalizationManager.shared.localizedString("discovery.qrCode.cameraPrompt"))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .multilineTextAlignment(.center)
                         }
                         .frame(width: 280, height: 280)
@@ -3403,23 +3409,24 @@ public struct EnhancedDeviceDiscoveryView: View {
 
                 Spacer()
 
-                Text(deviceChainViewModel.accountStatusDescription)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
                 Button(LocalizationManager.shared.localizedString("discovery.icloud.refresh")) {
                     Task {
                         await deviceChainViewModel.refreshDevices()
                     }
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .disabled(deviceChainViewModel.isLoading)
             }
             .padding(12)
-            .background(Color(NSColor.controlBackgroundColor).opacity(0.5))
-            .cornerRadius(8)
+            .skyBridgeContentGlass(cornerRadius: 8, reading: true)
 
-            if deviceChainViewModel.authorizedDevices.isEmpty {
+            if let reason = deviceChainViewModel.directoryError {
+                emptyStateView(
+                    icon: "icloud.slash",
+                    title: deviceChainViewModel.accountStatusDescription,
+                    message: reason
+                )
+            } else if deviceChainViewModel.directoryStatus == .ready && deviceChainViewModel.authorizedDevices.isEmpty {
                 VStack(spacing: 16) {
                     emptyStateView(
                         icon: "magnifyingglass",
@@ -3427,7 +3434,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                         message: LocalizationManager.shared.localizedString("discovery.icloud.noDevices.message")
                     )
                 }
-            } else {
+            } else if !deviceChainViewModel.authorizedDevices.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Image(systemName: "icloud.fill")
@@ -3448,24 +3455,24 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }
             }
         }
+        .task { await deviceChainViewModel.refreshDevices() }
     }
 
- /// 状态指示器
     private var statusIndicator: some View {
         HStack(spacing: 8) {
-            if deviceChainViewModel.isLoading {
-                ProgressView()
-                    .scaleEffect(0.7)
-                Text(LocalizationManager.shared.localizedString("discovery.icloud.status.syncing"))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundColor(.green)
-                Text(LocalizationManager.shared.localizedString("discovery.icloud.status.synced"))
-                    .font(.caption)
-                    .foregroundColor(.green)
+            switch deviceChainViewModel.directoryStatus {
+            case .loading:
+                ProgressView().controlSize(.small)
+            case .ready:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case .unavailable:
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+            case .idle:
+                Image(systemName: "icloud").foregroundStyle(Color.skyBridgePanelSecondary)
             }
+            Text(deviceChainViewModel.accountStatusDescription)
+                .font(.caption)
+                .foregroundStyle(Color.skyBridgePanelSecondary)
         }
     }
 
@@ -3505,7 +3512,7 @@ public struct EnhancedDeviceDiscoveryView: View {
 
                     Text(device.deviceModel)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     HStack(spacing: 4) {
                         Circle()
@@ -3513,14 +3520,14 @@ public struct EnhancedDeviceDiscoveryView: View {
                             .frame(width: 6, height: 6)
                         Text(device.isOnline ? LocalizationManager.shared.localizedString("discovery.device.status.online") : LocalizationManager.shared.localizedString("discovery.device.status.offline"))
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
 
                         Text("•")
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
 
                         Text(timeAgoText)
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
 
@@ -3535,7 +3542,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }
             }
             .padding(16)
-            .dashboardGlassSurface(cornerRadius: 12)
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(themeConfiguration.borderColor, lineWidth: 1)
@@ -3627,14 +3634,14 @@ public struct EnhancedDeviceDiscoveryView: View {
                     if settingsManager.showDeviceDetails, matchingPresenceConnection?.controlTransport != .usb, let ipv4 = device.ipv4 {
                         Text("IP: \(ipv4)")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
 
  // 连接类型标签
                     if settingsManager.showDeviceDetails && effectiveConnectionStatus != .connected && !device.connectionTypes.isEmpty {
                         HStack(spacing: 6) {
                             Text(LocalizationManager.shared.localizedString("device.discovery.methods"))
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(.caption2).foregroundStyle(Color.skyBridgePanelSecondary)
                             ForEach(Array(device.connectionTypes.sorted(by: { $0.rawValue < $1.rawValue })), id: \.self) { type in
                                 HStack(spacing: 3) {
                                     Image(systemName: type.iconName)
@@ -3654,23 +3661,23 @@ public struct EnhancedDeviceDiscoveryView: View {
                     if settingsManager.showConnectionStats || effectiveConnectionStatus == .connected {
                         if let symbol = connectedTransportSymbol {
                             Label(statusText, systemImage: symbol)
-                                .font(.caption2).foregroundColor(.secondary)
+                                .font(.caption2).foregroundColor(.skyBridgePanelSecondary)
                         } else {
-                            Text(statusText).font(.caption2).foregroundColor(.secondary)
+                            Text(statusText).font(.caption2).foregroundColor(.skyBridgePanelSecondary)
                         }
                     }
 
                     if settingsManager.showDeviceRSSI, let signal = device.signalStrength {
                         Text("RSSI: \(Int(signal))%")
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
 
                     if settingsManager.showConnectionStats,
                        let detail = connectionDetailText {
                         Text(detail)
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
 
@@ -3687,7 +3694,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }
             }
             .padding(settingsManager.compactMode ? 10 : 16)
-            .dashboardGlassSurface(cornerRadius: 12)
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(device.isLocalDevice ? Color.blue : themeConfiguration.borderColor, lineWidth: device.isLocalDevice ? 2 : 1)
@@ -3880,7 +3887,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                     if let ipv4 = device.ipv4 {
                         Text("IP: \(ipv4)")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
 
  // 连接类型标签
@@ -3911,7 +3918,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 .buttonStyle(.borderedProminent)
             }
             .padding(16)
-            .dashboardGlassSurface(cornerRadius: 12)
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(themeConfiguration.borderColor, lineWidth: 1)
@@ -3967,7 +3974,7 @@ public struct EnhancedDeviceDiscoveryView: View {
 
                     Text(device.model)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
                 Spacer()
@@ -4002,7 +4009,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                 )
             }
             .font(.caption)
-            .foregroundColor(.secondary)
+            .foregroundColor(.skyBridgePanelSecondary)
 
  // 设备能力
             HStack(spacing: 6) {
@@ -4031,7 +4038,7 @@ public struct EnhancedDeviceDiscoveryView: View {
             .disabled(!device.isOnline)
         }
         .padding(16)
-        .dashboardGlassSurface(cornerRadius: 12)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(themeConfiguration.borderColor, lineWidth: 1)
@@ -4189,7 +4196,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                                     : LocalizationManager.shared.localizedString("connection.codeMode.shortHint")
                             )
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                             .multilineTextAlignment(.center)
                             .frame(width: 240)
 
@@ -4203,7 +4210,7 @@ public struct EnhancedDeviceDiscoveryView: View {
 
                             Text(LocalizationManager.shared.localizedString("discovery.smartCode.shareInstruction"))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
 
                             HStack(spacing: 12) {
                                 Button(action: {
@@ -4212,7 +4219,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                                 }) {
                                     Label(LocalizationManager.shared.localizedString("discovery.smartCode.copy"), systemImage: "doc.on.doc")
                                 }
-                                .buttonStyle(.bordered)
+                                .skyBridgeSecondaryButton()
 
                                 Button(action: {
                                     Task {
@@ -4227,7 +4234,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                                 }) {
                                     Label(LocalizationManager.shared.localizedString("discovery.smartCode.regenerate"), systemImage: "arrow.clockwise")
                                 }
-                                .buttonStyle(.bordered)
+                                .skyBridgeSecondaryButton()
                             }
 
                             if case .waiting = crossNetworkManager.connectionStatus {
@@ -4236,7 +4243,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                                         .controlSize(.small)
                                     Text(LocalizationManager.shared.localizedString("discovery.smartCode.waiting"))
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 }
                             }
                         }
@@ -4283,7 +4290,7 @@ public struct EnhancedDeviceDiscoveryView: View {
                                 : LocalizationManager.shared.localizedString("connection.codeMode.shortHint")
                         )
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                         .multilineTextAlignment(.center)
                         .frame(width: 240)
                     }
@@ -4346,6 +4353,8 @@ public struct EnhancedDeviceDiscoveryView: View {
                 }
             }
             .padding(.vertical, 20)
+            .frame(maxWidth: .infinity)
+            .skyBridgeContentGlass(cornerRadius: 18, reading: true)
         }
     }
 
@@ -4473,18 +4482,19 @@ public struct EnhancedDeviceDiscoveryView: View {
         VStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 48))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
 
             Text(title)
                 .font(.headline)
 
             Text(message)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 40)
+        .skyBridgeContentGlass(cornerRadius: 16, reading: true)
     }
 
     @MainActor
@@ -4890,13 +4900,13 @@ struct InfoBanner: View {
 
                 Text(description)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
         }
         .padding(16)
-        .dashboardGlassSurface(cornerRadius: 12)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(themeConfiguration.borderColor, lineWidth: 1)
@@ -4924,7 +4934,7 @@ struct LocalDeviceCard: View {
                 if let ipv4 = device.ipv4 {
                     Text("IPv4: \(ipv4)")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
  // 连接方式标签
@@ -4968,8 +4978,7 @@ struct LocalDeviceCard: View {
             .controlSize(.small)
         }
         .padding(16)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(12)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 
     private var deviceIcon: String {
@@ -5017,7 +5026,7 @@ struct CloudDeviceCardEnhanced: View {
 
                 Text(deviceTypeText)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 HStack(spacing: 6) {
                     ForEach(device.deviceCapabilities, id: \.self) { capability in
@@ -5036,7 +5045,7 @@ struct CloudDeviceCardEnhanced: View {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(timeAgoText)
                     .font(.caption2)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 Button(LocalizationManager.shared.localizedString("discovery.action.connect")) {
                     onConnect()
@@ -5046,7 +5055,7 @@ struct CloudDeviceCardEnhanced: View {
             }
         }
         .padding(16)
-        .dashboardGlassSurface(cornerRadius: 12)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(themeConfiguration.borderColor, lineWidth: 1)

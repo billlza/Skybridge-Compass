@@ -4,7 +4,7 @@
 # (package_app.sh is zsh); zsh resolves $0 to the sourced file path.
 _skybridge_framework_helpers_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 _skybridge_native_dependency_lock="${_skybridge_framework_helpers_dir}/../Config/native-dependencies.lock.json"
-if ! SKYBRIDGE_WEBRTC_M150_MACOS_BINARY_SHA256="$(
+if ! SKYBRIDGE_WEBRTC_MACOS_BINARY_SHA256="$(
   python3 - "${_skybridge_native_dependency_lock}" <<'PY'
 import json
 import pathlib
@@ -47,14 +47,14 @@ skybridge_framework_binary_exists() {
   skybridge_framework_binary_path "$@" >/dev/null
 }
 
-skybridge_assert_webrtc_m150_framework() {
+skybridge_assert_locked_webrtc_framework() {
   local framework_dir="${1:-}"
   local binary_path=""
   local canonical_binary=""
   local actual_sha256=""
 
   binary_path="$(skybridge_framework_binary_path "${framework_dir}" "WebRTC")" || {
-    echo "WebRTC M150 gate: framework binary is missing: ${framework_dir}" >&2
+    echo "WebRTC M158 gate: framework binary is missing: ${framework_dir}" >&2
     return 1
   }
   canonical_binary="$(python3 - "${framework_dir}" "${binary_path}" <<'PY'
@@ -72,12 +72,12 @@ if not binary.is_file():
 print(binary)
 PY
 )" || {
-    echo "WebRTC M150 gate: framework binary escapes its bundle or is not regular" >&2
+    echo "WebRTC M158 gate: framework binary escapes its bundle or is not regular" >&2
     return 1
   }
   actual_sha256="$(shasum -a 256 "${canonical_binary}" | awk '{print $1}')" || return 1
-  if [[ "${actual_sha256}" != "${SKYBRIDGE_WEBRTC_M150_MACOS_BINARY_SHA256}" ]]; then
-    echo "WebRTC M150 gate: unapproved macOS binary SHA-256: ${actual_sha256}" >&2
+  if [[ "${actual_sha256}" != "${SKYBRIDGE_WEBRTC_MACOS_BINARY_SHA256}" ]]; then
+    echo "WebRTC M158 gate: unapproved macOS binary SHA-256: ${actual_sha256}" >&2
     return 1
   fi
 }

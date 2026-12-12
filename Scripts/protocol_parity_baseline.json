@@ -4,7 +4,7 @@
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/Messaging/AppMessage.swift",
     "ios_hash": "e52792e62b8e4ba1e6b428d17a7af3edd6e5e12ebb775a1424d67aaa1f9673ad",
     "macos": "Sources/SkyBridgeCore/P2P/AppMessage.swift",
-    "macos_hash": "70f08685f7c980a9357c79d3f3dff6471557ef3f2965cb804be81cb8989101d5"
+    "macos_hash": "a0ae05440e305500720acd4340e3b1bc23a4527eaa2d99310f95ae35b9c667a2"
   },
   "ApplePQCProvider.swift": {
     "forked": false,
@@ -46,21 +46,21 @@
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/RemoteConnection/WebRTC/CrossNetworkWebRTCLocalAppMessageFactory.swift",
     "ios_hash": "5235595b300579187e7eea542ac3c864fc76ba902c06fd70012ce21f813f4c07",
     "macos": "Sources/SkyBridgeCore/RemoteConnection/WebRTC/CrossNetworkWebRTCLocalAppMessageFactory.swift",
-    "macos_hash": "bf4bd87def7e5708cd00a805e26eb34d93900239cff624a0d5d84f8dce410ba2"
+    "macos_hash": "3313f9e30d582c123f53d2e866cb696fc876501718cc9afd73289a9b50e1dcc9"
   },
   "CrossNetworkWebRTCSignalingPolicy.swift": {
     "forked": false,
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/RemoteConnection/WebRTC/CrossNetworkWebRTCSignalingPolicy.swift",
     "ios_hash": "dcc7c314273e3ceb5858766deeb6762f867070cda7fad0372d5187788e54e562",
     "macos": "Sources/SkyBridgeCore/RemoteConnection/WebRTC/CrossNetworkWebRTCSignalingPolicy.swift",
-    "macos_hash": "949a71acac9439fd32d682d3d6e89a402402955f8fbafe67037671214d9e6f15"
+    "macos_hash": "560dfc9598244ac2fddfb74d5eb0de51cf080506c32dbd7315b7ee8c33f12df5"
   },
   "CryptoProviderFactory.swift": {
     "forked": false,
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/CryptoProviderFactory.swift",
-    "ios_hash": "d43fce02a04828194b695362f11e63a78c0fc7a32a8715189698a95d206206d4",
+    "ios_hash": "5f2bf5d6e6fe626dd9b18e3c2b3856e21f3db32b9cedc5eff413f66627c2cb49",
     "macos": "Sources/SkyBridgeCore/P2P/CryptoProviderFactory.swift",
-    "macos_hash": "ed27860cef3442b07b990d46debef5f7e9b3eeae5651be6c266a3df48af5ec6e"
+    "macos_hash": "d09fd728088fb272dafa506a536c9a155d9199ed4139c2b46f65ec5973c9c185"
   },
   "CryptoProviderProtocol.swift": {
     "forked": false,
@@ -102,14 +102,14 @@
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/FileTransfer/FileTransferNetworkService.swift",
     "ios_hash": "01208c89096d3991b7637b71e2ce7ea74688e3df38265720f89d57d79035d4a5",
     "macos": "Sources/SkyBridgeCore/FileTransfer/FileTransferNetworkService.swift",
-    "macos_hash": "17798e11c20492a77426b76a2283c8bac6352feaeb2fe4663ea2404befd4ad92"
+    "macos_hash": "3a24a5faf025991f01a0efe50c0f218d72854e7328be38fc9757689c4f485669"
   },
   "HandshakeDriver.swift": {
     "forked": false,
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/Handshake/HandshakeDriver.swift",
-    "ios_hash": "dc4d4765d41fe681a79788fa1ff6343b094084a42450bf5eee75d5a46cac8604",
+    "ios_hash": "f1d1956d50abef2c4f205e6fae323413761c36cb5798af624c62eee172f45938",
     "macos": "Sources/SkyBridgeCore/P2P/HandshakeDriver.swift",
-    "macos_hash": "b68b238be630dd92518c22588b3f48785c39ad01c918e658fa212b333dd7b688"
+    "macos_hash": "30e6c440d3dc5be09f74a42865e65a1a068799dae53494db3af3c82e77fa3893"
   },
   "HandshakeMessages.swift": {
     "forked": false,
@@ -249,7 +249,7 @@
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/Messaging/UnifiedDeviceMessagingRuntime.swift",
     "ios_hash": "8513d8c5fb3acb964e2dfc4fc64fad4ea018cd0b42ff589041fbb9976c395d37",
     "macos": "Sources/SkyBridgeCore/Messaging/UnifiedDeviceMessagingRuntime.swift",
-    "macos_hash": "0f3307d2d72c3f2f8d98c2b8090de260a4bebfadfd2f8399229c1c21f966fdd2"
+    "macos_hash": "b43297789d38f830f0ab8ad1b790fd0c50694292ac6f04f90a1be33a2f36522d"
   },
   "WebRTCSDPCandidateInjector.swift": {
     "forked": false,
@@ -268,22 +268,22 @@
   "WebRTCSession.swift": {
     "forked": false,
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/RemoteConnection/WebRTC/WebRTCSession.swift",
-    "ios_hash": "6b0d308a4a36dcce22145de9995f39ecdc860101c3a7797a63f225eb45405283",
+    "ios_hash": "16f5ccd9e9e5f202e1f2266738e93aaebda2ed4aa0544e405cea13eb9af20ace",
     "macos": "Sources/SkyBridgeCore/RemoteConnection/WebRTC/WebRTCSession.swift",
-    "macos_hash": "0b69a2577298ea1834d26b2d4312962be89163236e41ffd2b5b03eaae77b876a"
+    "macos_hash": "f476a706bfb81a791e1b204faead4bb533e5c49af5b449d08db51e9e7a73dcbd"
   },
   "WebRTCSignalingEnvelope.swift": {
     "forked": false,
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/RemoteConnection/WebRTC/WebRTCSignalingEnvelope.swift",
-    "ios_hash": "de0f22c6f41ac674d24d5cfe7d5f1eac94c2cd509109703374176ccf702d98cd",
+    "ios_hash": "eba476f544787605cabce45abdf92bdc95a34ad82198da3b735fcdb753ee4e59",
     "macos": "Sources/SkyBridgeProtocolCore/RemoteConnection/WebRTC/WebRTCSignalingEnvelope.swift",
-    "macos_hash": "de0f22c6f41ac674d24d5cfe7d5f1eac94c2cd509109703374176ccf702d98cd"
+    "macos_hash": "eba476f544787605cabce45abdf92bdc95a34ad82198da3b735fcdb753ee4e59"
   },
   "WebSocketSignalingClient.swift": {
     "forked": false,
     "ios": "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Core/RemoteConnection/WebRTC/WebSocketSignalingClient.swift",
     "ios_hash": "06477c0c6f95e8a0e52d1025b5b24ff05c6e552a3526f1e8930e2e30104ed237",
     "macos": "Sources/SkyBridgeAppleTransport/RemoteConnection/WebRTC/WebSocketSignalingClient.swift",
-    "macos_hash": "afc9304c6e6bae1dbc3801ea4882811ee66d9dda4717b61b4c34de860e7454ae"
+    "macos_hash": "793ee47204d733ac1a49dd21f3d22608ff9e07ada8d7a374f2b84ca863c22614"
   }
 }

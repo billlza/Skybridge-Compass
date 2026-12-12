@@ -1,58 +1,30 @@
 import XCTest
 
 final class DashboardWeatherEffectsPerformanceContractTests: XCTestCase {
-    func testHazeUsesOneNativeAtmosphereWithoutLegacyParticleLayers() throws {
-        let mac = try repositorySource("Sources/SkyBridgeCore/Weather/CinematicHazeView.swift")
-        let dashboard = try repositorySource("Sources/SkyBridgeCompassApp/Dashboard/DashboardBackgroundView.swift")
+    func testBothDashboardsUseTheSameSceneAndReserveTheAdditionalBackdropForFog() throws {
+        let mac = try repositorySource("Sources/SkyBridgeCore/Weather/WeatherEffectView.swift")
         let ios = try repositorySource("SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Views/Dashboard/DashboardWeatherEffectsView.swift")
-        XCTAssertEqual(Self.countOccurrences(of: "SkyBridgeWeatherRendering.CinematicHazeView(", in: mac), 1)
-        XCTAssertFalse(mac.contains("TimelineView("))
-        XCTAssertFalse(mac.contains("MetalHazeParticleView("))
-        XCTAssertTrue(mac.contains(".opacity(clearManager.globalOpacity)"))
-        XCTAssertTrue(mac.contains("!isRemoteDesktopActive"))
-        XCTAssertEqual(Self.countOccurrences(of: "GlobalHazeBackground(", in: dashboard), 1)
-        XCTAssertTrue(dashboard.contains("if enableWeatherEffects, weatherSettings.isEnabled,"))
+        let dashboard = try repositorySource("Sources/SkyBridgeCompassApp/Dashboard/DashboardBackgroundView.swift")
+        let shared = try repositorySource("Packages/SkyBridgeWeatherRendering/Sources/SkyBridgeWeatherRendering/DashboardWeatherScene.swift")
+        for adapter in [mac, ios] {
+            XCTAssertEqual(Self.countOccurrences(of: "DashboardWeatherScene(", in: adapter), 1)
+            XCTAssertFalse(adapter.contains("TimelineView("))
+            XCTAssertFalse(adapter.contains("WeatherParticleField("))
+            XCTAssertTrue(adapter.contains("glassRegions: glassRegions, rainScene: rainScene"))
+            XCTAssertTrue(adapter.contains("thermal != .serious && thermal != .critical"))
+        }
+        for renderer in ["CinematicClearSkyView", "CinematicCloudView", "CinematicRainView", "CinematicSnowView", "CinematicFogVolume", "CinematicHazeView"] {
+            XCTAssertEqual(Self.countOccurrences(of: renderer + "(", in: shared), 1, renderer)
+        }
+        XCTAssertTrue(shared.contains("let storm = condition == .stormy"))
+        XCTAssertTrue(shared.contains("allowsLightning: allowsLightning"))
+        XCTAssertTrue(ios.contains("if weather.condition == .foggy"))
         XCTAssertTrue(dashboard.contains("weatherManager.currentTheme.condition == .foggy"))
-        XCTAssertTrue(ios.contains("snapshot.condition == .haze"))
-        XCTAssertEqual(Self.countOccurrences(of: "SkyBridgeWeatherRendering.CinematicHazeView(", in: ios), 1)
-        XCTAssertTrue(ios.contains("fogParticles = condition == .foggy ?"))
-    }
-
-    func testIOSDashboardWeatherEffectsUseSinglePureTimelineRenderer() throws {
-        let source = try repositorySource(
-            "SkyBridge Compass iOS/SkyBridgeCompassiOS/Sources/Views/Dashboard/DashboardWeatherEffectsView.swift"
-        )
-
-        XCTAssertEqual(
-            Self.countOccurrences(of: "TimelineView(", in: source),
-            1,
-            "Weather effects must have one cadence owner; per-condition TimelineView instances multiply wakeups."
-        )
-        XCTAssertTrue(source.contains("WeatherParticleField(seed: snapshot.seed, condition: snapshot.condition)"))
-        XCTAssertTrue(source.contains("Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true)"))
-        XCTAssertTrue(source.contains("shimmerParticles = condition == .clear ?"))
-        XCTAssertEqual(Self.countOccurrences(of: "CinematicRainView(", in: source), 1)
-        XCTAssertFalse(source.contains("rainParticles"))
-        XCTAssertTrue(source.contains("storm: snapshot.condition == .stormy, allowsLightning: allowsStormFlash"))
-        XCTAssertTrue(source.contains("Notification.Name.NSProcessInfoPowerStateDidChange"))
-        XCTAssertTrue(source.contains("ProcessInfo.thermalStateDidChangeNotification"))
-        XCTAssertTrue(source.contains("@Environment(\\.accessibilityReduceMotion)"))
-        XCTAssertTrue(source.contains("@Environment(\\.accessibilityReduceTransparency)"))
-        XCTAssertTrue(source.contains("@Environment(\\.accessibilityDifferentiateWithoutColor)"))
-        XCTAssertTrue(source.contains("let shouldAnimate = WeatherEffectsFrameRatePolicy.shouldAnimate"))
-        XCTAssertTrue(source.contains("let allowsStormFlash = WeatherEffectsFrameRatePolicy.allowsStormFlash"))
-        XCTAssertTrue(source.contains("if !shouldAnimate"))
-        XCTAssertTrue(source.contains(".animation(shouldAnimate ? .easeInOut(duration: 0.8) : nil"))
-        XCTAssertTrue(source.contains(".id(framePolicyGeneration)"))
-        XCTAssertTrue(source.contains("guard !processInfo.isLowPowerModeEnabled else { return false }"))
-        XCTAssertTrue(source.contains("case .serious, .critical:\n            return false"))
-        XCTAssertFalse(source.contains("drawRain("))
-        XCTAssertFalse(source.contains("Timer.scheduledTimer"))
-        XCTAssertFalse(source.contains("Double.random"))
-        XCTAssertFalse(source.contains("Text(\"•\")"))
-        XCTAssertFalse(source.contains(".onChange(of: time"))
-        XCTAssertFalse(source.contains("@Published"))
-        XCTAssertFalse(source.contains("animationTime"))
+        XCTAssertEqual(Self.countOccurrences(of: "GlobalHazeBackground(", in: dashboard), 1)
+        XCTAssertEqual(Self.countOccurrences(of: "WeatherFogBackdrop(", in: ios), 1)
+        XCTAssertTrue(ios.contains("scenePhase == .active"))
+        XCTAssertTrue(mac.contains("!remoteDesktopActive"))
+        XCTAssertTrue(ios.contains("weather.condition != .unknown"))
     }
 
     func testIOSDashboardViewUsesExtractedWeatherBackgroundLayer() throws {
@@ -83,29 +55,17 @@ final class DashboardWeatherEffectsPerformanceContractTests: XCTestCase {
     }
 
     func testMacCinematicWeatherEffectsDoNotWriteStateEveryFrame() throws {
-        let effectSources = try [
-            "Sources/SkyBridgeCore/Weather/Effects/Cinematic/CinematicClearSkyEffectView.swift",
-            "Sources/SkyBridgeCore/Weather/Effects/Cinematic/CinematicSnowEffectView.swift"
-        ].map(repositorySource)
-
-        for source in effectSources {
-            XCTAssertTrue(source.contains("TimelineView(.animation"))
-            XCTAssertTrue(
-                source.contains("timeIntervalSince(Self.animationEpoch)"),
-                "Mac cinematic weather effects should render from a stable epoch and avoid huge reference-date phase values."
-            )
-            XCTAssertFalse(
-                source.contains(".onChange(of: time"),
-                "TimelineView-backed effects must derive animation from timeline.date without mutating SwiftUI state every frame."
-            )
-            XCTAssertFalse(
-                source.contains("Timer.scheduledTimer"),
-                "Per-effect timers compete with scroll tracking and duplicate TimelineView's cadence."
-            )
-            XCTAssertFalse(
-                source.contains("Task { @MainActor"),
-                "Frame paths should not enqueue MainActor work; all per-frame rendering must be pure Canvas computation."
-            )
+        let shared = "Packages/SkyBridgeWeatherRendering/Sources/SkyBridgeWeatherRendering/"
+        let timeline = try repositorySource(shared + "WeatherSceneTimeline.swift")
+        XCTAssertTrue(timeline.contains("if isAnimating"))
+        XCTAssertTrue(timeline.contains("frame.date.timeIntervalSince(epoch)"))
+        XCTAssertTrue(timeline.contains("content(0)"))
+        for file in ["CinematicClearSkyView.swift", "CinematicSnowView.swift", "CinematicFogVolume.swift"] {
+            let source = try repositorySource(shared + file)
+            XCTAssertEqual(Self.countOccurrences(of: "WeatherSceneTimeline(", in: source), 1)
+            XCTAssertFalse(source.contains(".onChange(of: time"))
+            XCTAssertFalse(source.contains("Timer.scheduledTimer"))
+            XCTAssertFalse(source.contains("Task { @MainActor"))
         }
     }
 

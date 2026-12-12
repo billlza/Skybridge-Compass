@@ -56,7 +56,7 @@ final class ReleaseEnvironmentSecurityPolicyTests: XCTestCase {
         let keychain = try repositorySource("Sources/SkyBridgeCore/Security/KeychainManager.swift")
         try assertTestOnlyInMemoryPolicy(
             in: keychain,
-            start: "private nonisolated static var useInMemoryKeychain",
+            start: "nonisolated static var useInMemoryKeychain",
             end: "private nonisolated(unsafe) static var inMemoryStore"
         )
 

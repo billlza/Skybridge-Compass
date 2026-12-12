@@ -14,6 +14,19 @@ final class NebulaPublicClientOAuthTests: XCTestCase {
         NebulaPublicClientOAuth.shared.clearConfigurationOverride()
     }
 
+    func testConfigurationReadsOneKeychainSnapshotPerResolution() throws {
+        var reads = 0
+        let configuration = try XCTUnwrap(NebulaConfigurationResolver.resolve(bundle: .main) {
+            reads += 1
+            return .init(baseURL: "https://fixture.test", clientId: "public-client", clientSecret: "fixture")
+        })
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(configuration.baseURL, "https://fixture.test")
+        XCTAssertEqual(configuration.clientId, "public-client")
+        XCTAssertEqual(configuration.clientSecret, "fixture")
+        XCTAssertEqual(configuration.sourceDescription, "Keychain")
+    }
+
     func testCodeVerifierMeetsPKCELengthRequirements() {
         let verifier = NebulaPublicClientOAuth.generateCodeVerifier()
         XCTAssertGreaterThanOrEqual(verifier.count, 43)

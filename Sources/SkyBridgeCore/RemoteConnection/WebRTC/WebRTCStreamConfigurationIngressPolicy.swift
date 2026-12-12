@@ -2,6 +2,19 @@ import Foundation
 import SkyBridgeProtocolCore
 
 extension CrossNetworkConnectionManager {
+    /// Only a transaction-admitted viewer configuration can request host permissions.
+    static func updateWebRTCRemoteControlApproval(
+        for configuration: RemoteDesktopStreamConfiguration?, isPending: Bool,
+        request: () -> Void, withdraw: () -> Void
+    ) {
+        guard let configuration else { return }
+        if configuration.isStopRequest {
+            if isPending { withdraw() }
+        } else if !isPending {
+            request()
+        }
+    }
+
     enum WebRTCCommittedRemoteControlEffect: Sendable {
         case input
         case clipboard

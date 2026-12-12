@@ -75,7 +75,7 @@ final class MetalShaderSourceCompileContractTests: XCTestCase {
             ]
         ),
         ShaderContract(
-            relativePath: "Sources/SkyBridgeCompassApp/GlobalHazeShaders.metal",
+            relativePath: "Packages/SkyBridgeWeatherRendering/Sources/SkyBridgeWeatherRendering/ShaderAssets/GlobalHazeShaders.metal",
             requiredFunctions: [
                 "globalHazeVertexShader",
                 "globalHazeFragmentShader"

@@ -217,7 +217,7 @@ final class P2PFailurePathHardeningTests: XCTestCase {
         )
         let sendPairing = try sourceSlice(
             from: "func sendPairingIdentityExchangeOverWebRTC(",
-            to: "private func authenticatedConversationFingerprint(",
+            to: "private func validatedWebRTCPairingIdentityAuthority(",
             in: source
         )
 
@@ -233,20 +233,17 @@ final class P2PFailurePathHardeningTests: XCTestCase {
             "A stale incarnation and missing keys must remain distinguishable from success."
         )
         XCTAssertFalse(send.contains("guard currentSessionId == sessionId else { return }"))
-        XCTAssertTrue(send.contains("keys.sessionId == sessionId"))
-        XCTAssertEqual(
-            sendPairing.components(separatedBy: "guard isCurrentSession(").count - 1,
-            4,
-            "Pairing exchange must bind the exact session before material access, after KEM access, immediately before submission, and after content enters the transport."
-        )
+        XCTAssertTrue(send.contains("let keys = authenticatedSessionKeys(for: sessionId)"))
+        XCTAssertTrue(source.contains("current.authenticatedKeys(sessionKeys, installedFor: keyIncarnation, roomID: sessionId)"))
+        XCTAssertTrue(source.contains("guard self == owner, sessionId == roomID else { return nil }"))
         XCTAssertFalse(sendPairing.contains("guard currentSessionId == sessionId else { return }"))
-
-        XCTAssertGreaterThanOrEqual(
-            inboundPairing.components(separatedBy: "isCurrentSession(").count - 1,
-            2,
-            "Inbound pairing must validate its incarnation before admission and from the transaction's post-await commit witness."
-        )
-        XCTAssertTrue(inboundPairing.contains("try await sendPairingIdentityExchangeOverWebRTC("))
+        XCTAssertEqual(sendPairing.components(separatedBy: "guard isCurrentSession(").count - 1, 4)
+        XCTAssertTrue(inboundPairing.contains("try await receivePairingMaterial("))
+        let comparison = try sourceSlice(from: "private func receivePairingMaterial(", to: "private func rememberComparedMaterial(", in: source)
+        XCTAssertTrue(comparison.contains("guard isCurrentSession(sessionId: sessionId, sessionObjectIdentifier: owner)"))
+        XCTAssertTrue(comparison.contains("try await self.sendPairingIdentityExchangeOverWebRTC("))
+        XCTAssertTrue(comparison.contains("guard let proof, self.ownsComparison(comparison)"))
+        XCTAssertTrue(comparison.contains("try await self.admitComparedMaterial("))
         XCTAssertTrue(inboundPairing.contains("error_domain=\\(diagnosticError.domain) code=\\(diagnosticError.code)"))
         XCTAssertFalse(inboundPairing.contains("error.localizedDescription"))
 

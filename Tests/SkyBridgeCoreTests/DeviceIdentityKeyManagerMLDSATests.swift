@@ -278,6 +278,46 @@ final class DeviceIdentityKeyManagerMLDSATests: XCTestCase {
     }
     
  /// 测试使用 DeviceIdentityKeyManager 的密钥进行签名验证
+    #if os(macOS) && canImport(OQSRAII)
+    func testPreviousMacSignerSurvivesUpgradeAndMissingHalfWithoutRepinning() async throws {
+        let context = try XCTUnwrap(identityContext)
+        let service = "com.skybridge.p2p.identity.mldsa65.testing." + context.namespace
+        let store = KeychainManager.shared
+        func read(_ account: String) throws -> Data {
+            try XCTUnwrap(store.exportKeyStrict(service: service, account: account,
+                                                scope: context.scope, includeLegacyKeychain: false))
+        }
+        let original = try await context.manager.getOrCreateMLDSASigningKey()
+        let previousPublic = try read("mldsa65_publicKey")
+        var previousPrivate = try read("mldsa65_secretKey")
+        defer { PQCKeyPairRecordCodec.wipe(&previousPrivate) }
+        let provider = PQCSignatureProvider(backend: .oqs)
+        let challenge = Data(UUID().uuidString.utf8)
+        let previousSignature = try await provider.sign(challenge, key: .softwareKey(previousPrivate))
+        let verified = try await provider.verify(challenge, signature: previousSignature, publicKey: original.publicKey)
+        XCTAssertTrue(verified)
+        XCTAssertEqual(previousPublic, original.publicKey)
+
+        try store.deleteAPIKey(service: service, account: "mldsa65_publicKey", scope: context.scope)
+        let restarted = try DeviceIdentityKeyManager(testingStorageNamespace: context.namespace, keychainScope: context.scope)
+        let restored = try await restarted.getOrCreateMLDSASigningKey()
+        XCTAssertEqual(restored.publicKey, original.publicKey)
+        XCTAssertEqual(try read("mldsa65_publicKey"), original.publicKey)
+
+        try store.deleteAPIKey(service: service, account: "mldsa65_publicKey", scope: context.scope)
+        let conflicting = Data(repeating: 0xa7, count: previousPublic.count)
+        _ = try store.insertKeyIfAbsent(data: conflicting, service: service, account: "mldsa65_publicKey", scope: context.scope)
+        let next = try DeviceIdentityKeyManager(testingStorageNamespace: context.namespace, keychainScope: context.scope)
+        do {
+            _ = try await next.getOrCreateMLDSASigningKey()
+            XCTFail("A different legacy signer must block activation")
+        } catch DeviceIdentityKeyError.authorityConflict {
+            XCTAssertEqual(try read("mldsa65_publicKey"), conflicting)
+            XCTAssertTrue(try read("mldsa65_secretKey") == previousPrivate)
+        }
+    }
+    #endif
+
     func testSignVerifyWithDeviceIdentityKeyManager() async throws {
         #if canImport(OQSRAII)
         let manager = identityContext.manager

@@ -6,6 +6,7 @@ import os
 struct AtmosphereView: View {
     @Environment(\.weatherFrameRateMonitor) private var frameRateMonitor
     private let kind: AtmosphereKind
+    private let fog: FogBackdropAppearance
     private let appearance: HazeAppearance
     private let rain: RainAppearance
     private let rainScene: WeatherRainScene?
@@ -19,9 +20,10 @@ struct AtmosphereView: View {
 
     init(kind: AtmosphereKind, intensity: Float = 0.68, wind: Float = 0.2, quality: Float = 1,
          framesPerSecond: Int = 30, isAnimating: Bool = true, appearance: HazeAppearance = HazeAppearance(),
-         rain: RainAppearance = RainAppearance(), rainScene: WeatherRainScene? = nil) {
+         rain: RainAppearance = RainAppearance(), rainScene: WeatherRainScene? = nil, fog: FogBackdropAppearance = .init()) {
         precondition(intensity.isFinite && wind.isFinite && quality.isFinite)
         precondition(appearance.tint.x.isFinite && appearance.tint.y.isFinite && appearance.tint.z.isFinite)
+        self.fog = fog
         self.kind = kind
         self.appearance = appearance
         self.rain = rain
@@ -42,9 +44,9 @@ struct AtmosphereView: View {
                 AtmosphereNativeView(renderer: renderer, intensity: intensity, wind: wind, quality: quality,
                                      framesPerSecond: framesPerSecond, isAnimating: isAnimating,
                                      onFailure: recordFailure, appearance: appearance, rain: rain, rainScene: rainScene,
-                                     frameRateMonitor: frameRateMonitor)
+                                     frameRateMonitor: frameRateMonitor, fog: fog)
             } else {
-                Color(red: 0.035, green: 0.065, blue: 0.115)
+                if kind == .fogBackdrop { Color.clear } else { Color(red: 0.035, green: 0.065, blue: 0.115) }
             }
         }
         .task {
@@ -81,6 +83,7 @@ struct AtmosphereNativeView {
     var rain = RainAppearance()
     var rainScene: WeatherRainScene?
     var frameRateMonitor: WeatherFrameRateMonitor?
+    var fog = FogBackdropAppearance()
 
     @MainActor
     func makeCoordinator() -> Coordinator { Coordinator(settings: self) }
@@ -97,6 +100,15 @@ struct AtmosphereNativeView {
         }
         metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         #endif
+        let opaque = renderer.kind != .fogBackdrop
+        #if os(macOS)
+        view.layer?.isOpaque = opaque
+        #else
+        view.isOpaque = opaque
+        view.layer.isOpaque = opaque
+        if !opaque { view.backgroundColor = .clear }
+        #endif
+        if !opaque { view.clearColor = MTLClearColorMake(0, 0, 0, 0) }
         view.autoResizeDrawable = false
         view.framebufferOnly = true
         view.enableSetNeedsDisplay = false
@@ -109,11 +121,6 @@ struct AtmosphereNativeView {
             guard let view, let coordinator else { return }
             coordinator.windowDidChange(view)
         }
-        #if os(macOS)
-        view.layer?.isOpaque = true
-        #else
-        view.isOpaque = true
-        #endif
         coordinator.update(self, view: view)
         return view
     }
@@ -150,7 +157,7 @@ struct AtmosphereNativeView {
             }
             if self.settings.intensity != settings.intensity || self.settings.wind != settings.wind ||
                 self.settings.quality != settings.quality || self.settings.appearance != settings.appearance ||
-                self.settings.rain != settings.rain {
+                self.settings.rain != settings.rain || self.settings.fog != settings.fog {
                 needsFrame = true
             }
             self.settings = settings
@@ -282,11 +289,14 @@ struct AtmosphereNativeView {
                     throw AtmosphereRenderError.unavailable("command buffer allocation failed")
                 }
                 let time = clock.sample(at: now, animating: settings.isAnimating)
-                let uniforms = AtmosphereUniforms(resolution: SIMD2(Float(view.drawableSize.width), Float(view.drawableSize.height)),
+                let sceneSize = settings.renderer.kind == .rain
+                    ? AtmosphereRenderPolicy.rainSceneSize(in: view.bounds.size, quality: settings.quality)
+                    : view.drawableSize
+                let uniforms = AtmosphereUniforms(resolution: SIMD2(Float(sceneSize.width), Float(sceneSize.height)),
                                              time: time, quality: settings.quality, intensity: settings.intensity, wind: settings.wind)
                 try settings.renderer.encode(commandBuffer: buffer, pass: pass, uniforms: uniforms,
                                              appearance: settings.appearance, rain: settings.rain,
-                                             compositeGlass: settings.rainScene == nil)
+                                             compositeGlass: settings.rainScene == nil, fog: settings.fog)
                 let glassDrawable = settings.rainScene?.nextDrawable(owner: self)
                 if let glassDrawable {
                     // Read the texture before presentation, exactly once, while this drawable is owned.

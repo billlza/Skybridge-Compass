@@ -1,8 +1,66 @@
+import CryptoKit
 import XCTest
 @testable import SkyBridgeCore
 
 @MainActor
 final class FileTransferHistoryPersistenceTests: XCTestCase {
+    func testWebRTCReceiptIsBoundToItsTransferAndSurvivesHistoryReload() async throws {
+        let fixture = try makeDefaultsFixture()
+        defer { fixture.defaults.removePersistentDomain(forName: fixture.suiteName) }
+        let manager = FileTransferManager(historyStore: fixture.store)
+        let id = UUID().uuidString.lowercased()
+        let payload = Data("receipt-history".utf8)
+        let size = Int64(payload.count)
+        let sha = Data(SHA256.hash(data: payload))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("receipt-history.txt")
+        let token = try XCTUnwrap(manager.beginExternalOutboundTransfer(
+            transferId: id, fileURL: url, fileSize: size, toDeviceId: "original-phone",
+            toDeviceName: nil, cancellationHandler: {}
+        ))
+        func receipt(for transferID: String, bytes: Int64) throws -> WebRTCOutboundFileTransferSupport.VerifiedCompletion {
+            let ack = CrossNetworkFileTransferMessage(
+                op: .completeAck, transferId: transferID, receivedBytes: bytes, fileSha256: sha
+            )
+            return try WebRTCOutboundFileTransferSupport.validateCompletionAck(
+                ack, expectedFileSize: bytes, expectedFileSha256: sha
+            )
+        }
+        let transfer = try XCTUnwrap(manager.activeTransfers[id])
+        XCTAssertThrowsError(try manager.completeExternalOutboundTransfer(
+            token: token, verifiedReceipt: receipt(for: UUID().uuidString.lowercased(), bytes: size)
+        ))
+        XCTAssertThrowsError(try manager.completeExternalOutboundTransfer(
+            token: token, verifiedReceipt: receipt(for: id, bytes: size + 1)
+        ))
+        XCTAssertFalse(transfer.receiverReceiptVerified)
+        XCTAssertNil(transfer.fileHash)
+        XCTAssertTrue(manager.transferHistory.isEmpty)
+        try manager.completeExternalOutboundTransfer(token: token, verifiedReceipt: receipt(for: id, bytes: size))
+        await manager.awaitHistoryPersistence()
+        let restoredManager = FileTransferManager(historyStore: fixture.store)
+        await restoredManager.awaitHistoryPersistence()
+        let restored = try XCTUnwrap(restoredManager.transferHistory.first)
+        XCTAssertEqual(restored.id, id)
+        XCTAssertEqual(restored.deviceId, "original-phone")
+        XCTAssertEqual(restored.status, .completed)
+        XCTAssertEqual(restored.transferredBytes, size)
+        XCTAssertEqual(restored.fileHash, sha.map { String(format: "%02x", $0) }.joined())
+        XCTAssertEqual(restored.actualTransport, "webrtc")
+        XCTAssertTrue(restored.receiverReceiptVerified)
+
+        // Old versions persisted completed rows with a file hash but no proof of a receipt.
+        let encoded = try JSONEncoder().encode(PersistedFileTransferHistoryEntry(restored))
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "receiverReceiptVerified")
+        legacy.removeValue(forKey: "actualTransport")
+        let old = try JSONDecoder().decode(PersistedFileTransferHistoryEntry.self,
+            from: JSONSerialization.data(withJSONObject: legacy)).asRuntimeTransfer
+        XCTAssertEqual(old.status, .completed)
+        XCTAssertEqual(old.fileHash, restored.fileHash)
+        XCTAssertFalse(old.receiverReceiptVerified)
+        XCTAssertNil(old.actualTransport)
+    }
+
     func testTransferHistoryPersistsAcrossManagerReinitialization() async throws {
         let relativePath = "FileTransferTests/\(UUID().uuidString).json"
         let historyStore = CodablePersistenceStore<[PersistedFileTransferHistoryEntry]>(

@@ -945,7 +945,16 @@ final class ProductReleaseEvidenceRecorderTests: XCTestCase {
         XCTAssertTrue(fileManagerSource.contains("let routeClass = ProductReleaseEvidenceRouteClass.current(for: connection)"))
         XCTAssertTrue(fileManagerSource.contains("context.integrityReceiptVerified"))
         let liveKeySource = try source("Sources/SkyBridgeCore/P2P/P2PModels.swift")
-        XCTAssertTrue(liveKeySource.contains("ClassicTransferKeyMaterial(sessionKeys: keys, transferId: transferId, capabilityEvidence: acceptedClassicCapabilitiesLock.withLock { $0 })"))
+        let keyMethod = try XCTUnwrap(liveKeySource.range(of: "func classicTransferKeyMaterial(transferId:"))
+        let keyReturn = try XCTUnwrap(liveKeySource.range(
+            of: "return ClassicTransferKeyMaterial(sessionKeys: installed.keys, transferId: transferId,",
+            range: keyMethod.upperBound..<liveKeySource.endIndex
+        ))
+        let keyAdmission = liveKeySource[keyMethod.upperBound..<keyReturn.lowerBound]
+        XCTAssertTrue(keyAdmission.contains("guard let installed = sessionKeysLock.current else { throw P2PConnectionError.noSessionKeys }"))
+        XCTAssertTrue(keyAdmission.contains("if let requiringEpoch, installed.epoch != requiringEpoch { throw FileTransferError.secureSessionRequired }"))
+        XCTAssertTrue(liveKeySource[keyReturn.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            .hasPrefix("capabilityEvidence: acceptedClassicCapabilitiesLock.withLock { $0 })"))
         XCTAssertTrue(fileManagerSource.contains("recordProductFileTransferCompletionVisible("))
         let fileViewSource = try source(
             "Sources/SkyBridgeUI/FileTransfer/FileTransferView.swift"

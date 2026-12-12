@@ -1,11 +1,28 @@
 import XCTest
 import Network
+import dnssd
 import CryptoKit
 import SkyBridgeProtocolCore
 @testable import SkyBridgeCore
 
 @MainActor
 final class FileTransferManagerSecurityTests: XCTestCase {
+    func testWaitingForLocalNetworkGrantKeepsTheSameAttemptUntilReadyOrDeadline() throws {
+        let denied = NWError.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied))
+        XCTAssertNil(FileTransferNetworkService.connectionAttemptResult(for: .waiting(denied), path: nil))
+        let ready = try XCTUnwrap(FileTransferNetworkService.connectionAttemptResult(for: .ready, path: nil))
+        XCTAssertNoThrow(try ready.get())
+        XCTAssertTrue(FileTransferNetworkService.isLocalNetworkDeniedAtDeadline(state: .waiting(denied), path: nil))
+        guard case .failure(FileTransferNetworkError.localNetworkPermissionDenied)? =
+                FileTransferNetworkService.connectionAttemptResult(for: .failed(denied), path: nil) else {
+            return XCTFail("A terminal policy denial must fail the original connection")
+        }
+        guard case .failure(FileTransferNetworkError.connectionCancelled)? =
+                FileTransferNetworkService.connectionAttemptResult(for: .cancelled, path: nil) else {
+            return XCTFail("Cancellation must terminate the original connection")
+        }
+    }
+
     func testCleanupCancelsQueuedSlotWaitersWithoutCorruptingInFlightAccounting() async throws {
         let manager = FileTransferManager()
         manager.updateSettings(maxConcurrentTransfers: 1)

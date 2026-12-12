@@ -9,11 +9,23 @@ struct CurrentPathRemoteAuthority: Sendable, Equatable {
     let deviceName: String?
 }
 
+/// KEM hints from one signaling room cannot create cross-session trust.
+struct CurrentPathRoomKEM: Sendable {
+    let deviceID: String
+    let fingerprint: String
+    let keys: [UInt16: Data]
+
+    func matching(_ candidates: [String], pinned: Set<String>) -> [UInt16: Data] {
+        candidates.contains(deviceID) && pinned.contains(fingerprint) ? keys : [:]
+    }
+}
+
 @available(macOS 14.0, iOS 17.0, *)
 struct CurrentPathHandshakeTrustProvider: MultiFingerprintHandshakeTrustProvider, ExactProtocolIdentityHandshakeTrustProvider, Sendable {
     let expectedRemoteAuthority: CurrentPathRemoteAuthority?
     let fallbackPeerIDs: [String]
     let additionalTrustedFingerprints: Set<String>
+    var roomKEM: CurrentPathRoomKEM? = nil
 
     private func candidateDeviceIds(for requestedDeviceId: String) -> [String] {
         var seen = Set<String>()
@@ -93,6 +105,7 @@ struct CurrentPathHandshakeTrustProvider: MultiFingerprintHandshakeTrustProvider
         // fingerprint matches the pinned current-path authority. This unblocks the strict-PQC initial
         // handshake (the signed-refresh tier only populates over the already-encrypted DataChannel,
         // i.e. after the handshake). Signed-refresh keys win on suite-id conflicts.
+        merged.merge(roomKEM?.matching(candidates, pinned: pinnedFingerprints) ?? [:]) { signed, _ in signed }
         let authorityBound = await PeerKEMBootstrapStore.shared.authorityBoundPairingKEMPublicKeys(
             forCandidates: candidates,
             pinnedProtocolFingerprints: pinnedFingerprints

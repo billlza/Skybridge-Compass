@@ -279,6 +279,22 @@ skybridge_release_framework_binary_path() {
   return 1
 }
 
+# Swift Build can pass the deployment floor as the linked SDK. AppKit uses the
+# linked SDK for native window appearance, independently of the minimum macOS.
+skybridge_configure_swiftpm_macos_linker() {
+  local project_root="$1"
+  local minimum sdk
+  minimum="$(/usr/bin/plutil -extract LSMinimumSystemVersion raw -o - "$project_root/Sources/SkyBridgeCompassApp/Info.plist")" || return 1
+  sdk="$(xcrun --sdk macosx --show-sdk-version)" || return 1
+  if [[ ! "$minimum" =~ ^[0-9]+([.][0-9]+){0,2}$ || ! "$sdk" =~ ^[0-9]+([.][0-9]+){0,2}$ ]]; then
+    echo "Invalid macOS deployment or SDK version for the release link" >&2
+    return 1
+  fi
+  SKYBRIDGE_SWIFTPM_MACOS_LINK_FLAGS=(
+    -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum" -Xlinker "$sdk"
+  )
+}
+
 skybridge_resolve_swiftpm_release_build_dir() {
   local project_root="$1"
   local build_arch="$2"

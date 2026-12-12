@@ -239,6 +239,7 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
 	    private var didNotifyDisconnected = false
     private var didNotifyReady = false
     private var hasRemoteDescription = false
+    var hasAppliedRemoteDescription: Bool { withState { hasRemoteDescription } }
     private var isSettingRemoteDescription = false
     private var acceptedRemoteDescriptionValidation: ValidatedRemoteSessionDescription?
     private var lastEmittedLocalSDP: String?
@@ -1896,6 +1897,7 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
 
     public func sendFramedPayloadAsync(
         _ payload: Data,
+        isFileChunk: Bool = false,
         maxChunkBytes: Int = 8 * 1024,
         maxBufferedAmountBytes: UInt64 = 16 * 1024,
         pollInterval: Duration = .milliseconds(10),
@@ -1909,7 +1911,8 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
             drainTimeout: drainTimeout,
             preferScreenChannel: false,
             fallbackToControlChannel: false,
-            gate: outboundFrameGate
+            gate: outboundFrameGate,
+            isFileChunk: isFileChunk
         )
     }
 
@@ -2004,7 +2007,8 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
         drainTimeout: Duration,
         preferScreenChannel: Bool,
         fallbackToControlChannel: Bool,
-        gate: WebRTCOutboundFrameGate
+        gate: WebRTCOutboundFrameGate,
+        isFileChunk: Bool = false
     ) async throws {
         let payloadLength = try Self.validateFramedPayloadParameters(
             payloadByteCount: payload.count,
@@ -2021,38 +2025,45 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
                 fallbackToControlChannel: fallbackToControlChannel
             )
 
-            var offset = 0
-            var didQueueFragment = false
-            do {
-                while offset < framed.count {
+            try await Self.enqueueFramedRecord(
+                framed, fragmentBytes: maxChunkBytes, isFileChunk: isFileChunk,
+                waitForCapacity: {
                     try await waitForBufferedAmountBelow(
-                        maxBufferedAmountBytes,
-                        pollInterval: pollInterval,
-                        timeout: drainTimeout,
-                        channel: channel
+                        maxBufferedAmountBytes, pollInterval: pollInterval, timeout: drainTimeout, channel: channel
                     )
-                    let end = min(offset + maxChunkBytes, framed.count)
-                    let chunk = Data(framed[offset..<end])
-                    try send(chunk, over: channel)
-                    didQueueFragment = true
-                    offset = end
+                },
+                sendFragment: { try send($0, over: channel) },
+                onFailure: { queued, total, error in
+                    logger.error("webrtc_framing event=queue_failed queued=\(queued, privacy: .public) total=\(total, privacy: .public) buffered=\(channel.bufferedAmount, privacy: .public) error_code=\((error as NSError).code, privacy: .public)")
+                    if queued > 0 { close() }
                 }
+            )
+        }
+    }
 
-                try await waitForBufferedAmountBelow(
-                    maxBufferedAmountBytes,
-                    pollInterval: pollInterval,
-                    timeout: drainTimeout,
-                    channel: channel
-                )
-            } catch {
-                // A partially queued length-prefixed frame makes the byte stream
-                // ambiguous. Close the session before releasing the frame gate so
-                // no later message can be appended to a desynchronized channel.
-                if didQueueFragment {
-                    close()
-                }
-                throw error
+    // The SCTP queue admits one bounded file record under the existing frame gate.
+    // A 64 KiB file block expands to about 88 KiB after encoding and sealing.
+    // The sender waits for the authenticated chunk ACK before advancing the file.
+    static func enqueueFramedRecord(
+        _ framed: Data, fragmentBytes: Int, isFileChunk: Bool,
+        waitForCapacity: () async throws -> Void, sendFragment: (Data) throws -> Void,
+        onFailure: (Int, Int, Error) -> Void
+    ) async throws {
+        guard fragmentBytes > 0 else { throw WebRTCError.invalidChunkSize(fragmentBytes) }
+        let reserveWholeRecord = isFileChunk && framed.count <= 128 * 1024
+        var queued = 0
+        do {
+            try await waitForCapacity()
+            while queued < framed.count {
+                try Task.checkCancellation()
+                let end = min(queued + fragmentBytes, framed.count)
+                try sendFragment(Data(framed[queued..<end]))
+                queued = end
+                if !reserveWholeRecord { try await waitForCapacity() }
             }
+        } catch {
+            onFailure(queued, framed.count, error)
+            throw error
         }
     }
 

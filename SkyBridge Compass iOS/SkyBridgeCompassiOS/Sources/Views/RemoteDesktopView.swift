@@ -42,6 +42,7 @@ private struct RemoteDesktopConnectionSelection {
 /// 远程桌面视图 - 支持触摸控制和手势操作
 @available(iOS 17.0, *)
 struct RemoteDesktopView: View {
+    var isSelectedTab = true
     @EnvironmentObject private var connectionManager: P2PConnectionManager
     @StateObject private var legacyRemoteDesktopManager = RemoteDesktopManager.instance
     @StateObject private var workspace = RemoteDesktopWorkspace.instance
@@ -241,6 +242,9 @@ struct RemoteDesktopView: View {
                     catch { connectionError = error.localizedDescription }
                 }
             }
+        }
+        .onChange(of: isSelectedTab) { _, selected in
+            if selected { attemptAutoConnectCrossNetworkSession() }
         }
         .onChange(of: crossNetworkManager.state) { _, _ in
             attemptAutoConnectCrossNetworkSession()
@@ -530,6 +534,7 @@ struct RemoteDesktopView: View {
     }
 
     private func attemptAutoConnectCrossNetworkSession() {
+        guard isSelectedTab else { return }
         guard let selection = crossNetworkSelection else { return }
         guard !remoteDesktopManager.isStreaming else { return }
         guard selectedConnection == nil else { return }

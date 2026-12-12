@@ -25,7 +25,7 @@ final class QPeriaptPeerPlatformPolicyTests: XCTestCase {
         let contract = try loadContract()
         XCTAssertEqual(contract.schema_version, 1)
         XCTAssertTrue(contract.native_admission_required)
-        XCTAssertEqual(contract.handshake.count, 66)
+        XCTAssertEqual(contract.handshake.count, 74)
         for entry in contract.handshake {
             XCTAssertEqual(
                 QPeriaptPeerPlatformPolicy.isPeerHandshakePlatformVersionEligible(entry.version),
@@ -37,7 +37,7 @@ final class QPeriaptPeerPlatformPolicyTests: XCTestCase {
 
     func testPairingMetadataContractRequiresMatchingPlatformFamily() throws {
         let contract = try loadContract()
-        XCTAssertEqual(contract.app.count, 29)
+        XCTAssertEqual(contract.app.count, 35)
         for entry in contract.app {
             XCTAssertEqual(
                 QPeriaptPeerPlatformPolicy.isPeerAppPlatformEligible(

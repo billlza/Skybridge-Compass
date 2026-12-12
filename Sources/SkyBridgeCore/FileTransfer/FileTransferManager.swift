@@ -1506,6 +1506,15 @@ enum ClassicTransferRouteRetryPolicy {
         }
     }
 
+    nonisolated static func stoppedAfterCompletionAttempt(_ error: Error) -> Bool {
+        if error is CancellationError || error is NWError || error is FileTransferNetworkError { return true }
+        guard let error = error as? FileTransferError else { return false }
+        switch error {
+        case .secureSessionRequired, .transferCancelled, .connectionClosed, .timeout: return true
+        default: return deliveryConfirmationIsUnknown(after: error)
+        }
+    }
+
     nonisolated static func deliveryConfirmationIsUnknown(after error: Error) -> Bool {
         if let transferError = error as? FileTransferError {
             switch transferError {
@@ -2303,15 +2312,24 @@ public class FileTransferManager: BaseManager {
     @available(macOS 14.0, iOS 17.0, *)
     private func classicTransferSecurityContext(
         peerContext: FileTransferPeerContext,
-        exactConnection: P2PConnection? = nil
+        exactConnection: P2PConnection? = nil,
+        recipientSource: ClassicRecipientSource? = nil
     ) async throws -> ClassicTransferSecurityContext {
-        let primary = exactConnection.map { [$0] } ?? environment.primaryConnections().filter { connection in
-            connection.status == .authenticated
-        }
-        let discoveryAuthenticated = exactConnection == nil ? environment.discoveryConnections() : []
+        let usesDiscovery = exactConnection == nil && recipientSource == nil
+        let selectedPeerID = recipientSource == nil ? nil : peerContext.declaredSenderDeviceId
+        let primary = exactConnection.map { [$0] } ?? (usesDiscovery ? environment.primaryConnections() : [])
+        let discoveryAuthenticated = usesDiscovery ? environment.discoveryConnections() : []
         let registry = environment.sessionRegistry
-        let registryConnections = exactConnection == nil ? await registry.activeConnections() : []
-        let registrySessions = exactConnection == nil ? await registry.activeSessionHandles() : []
+        let registryConnections = usesDiscovery ? await registry.activeConnections() : []
+        let registrySessions: [ClassicTransferSessionRegistry.SessionReadHandle]
+        if case .registered(let sessionID, let epoch) = recipientSource {
+            guard let handle = await registry.currentRecipientHandle(sessionID: sessionID, epoch: epoch) else {
+                throw FileTransferError.secureSessionRequired
+            }
+            registrySessions = [handle]
+        } else {
+            registrySessions = usesDiscovery ? await registry.activeSessionHandles() : []
+        }
         var deduped: [ObjectIdentifier: P2PConnection] = [:]
         for connection in primary + discoveryAuthenticated + registryConnections where connection.status == .authenticated {
             deduped[ObjectIdentifier(connection)] = connection
@@ -2424,18 +2442,29 @@ public class FileTransferManager: BaseManager {
             )
             currentMaterial = {
                 guard connection.status == .authenticated else { throw FileTransferError.secureSessionRequired }
+                if case .live(let owner, let epoch, let fingerprint) = recipientSource {
+                    guard connection === owner.connection,
+                          connection.classicTransferResolvedPeerDeviceId() == selectedPeerID,
+                          connection.authenticatedProtocolFingerprint == fingerprint else { throw FileTransferError.secureSessionRequired }
+                    return try connection.classicTransferKeyMaterial(transferId: peerContext.transferId, requiringEpoch: epoch)
+                }
                 return try connection.classicTransferKeyMaterial(transferId: peerContext.transferId)
             }
         case .snapshot(let handle):
             guard let activeMaterial = await registry.currentKeyMaterial(
-                for: handle, transferId: peerContext.transferId
+                for: handle, transferId: peerContext.transferId, expectedPeerID: selectedPeerID
             ) else { throw FileTransferError.secureSessionRequired }
             material = activeMaterial
             currentMaterial = {
                 guard let value = await registry.currentKeyMaterial(
-                    for: handle, transferId: peerContext.transferId
+                    for: handle, transferId: peerContext.transferId, expectedPeerID: selectedPeerID
                 ) else { throw FileTransferError.secureSessionRequired }
                 return value
+            }
+        }
+        if let selectedPeerID {
+            guard resolution.resolvedPeerDeviceId == selectedPeerID, material.matches(try await currentMaterial()) else {
+                throw FileTransferError.secureSessionRequired
             }
         }
         let productEvidenceBinding = material.sessionReference.map { reference in
@@ -2708,6 +2737,209 @@ public class FileTransferManager: BaseManager {
         }
 
         try await sendFile(at: url, over: routes, onTransferCreated: onTransferCreated)
+    }
+
+    /// A user-selected recipient owns exactly one authenticated session. Retain this
+    /// value for the entire batch, including while a file picker is open.
+    @available(macOS 14.0, iOS 17.0, *)
+    public struct Recipient: Identifiable, Sendable {
+        public enum Transport: String, Sendable { case lan, usb, webRTC }
+        public let id: String
+        public let deviceID: String
+        public let deviceName: String
+        public let transport: Transport
+        let protocolFingerprint: String?
+        let send: @MainActor @Sendable (FileTransferManager, URL, OutboundFileAttempt) async throws -> Void
+
+        /// The operator can select one live file route without receiving the underlying session identifier.
+        public var operatorReference: String? {
+            guard let fingerprint = protocolFingerprint,
+                  BonjourInteropContract.normalizedPubKeyFingerprint(fingerprint) == fingerprint,
+                  !deviceID.isEmpty else { return nil }
+            var digest = SHA256()
+            for component in [id, deviceID, fingerprint] {
+                let bytes = Data(component.utf8)
+                var length = UInt64(bytes.count).bigEndian
+                withUnsafeBytes(of: &length) { digest.update(bufferPointer: $0) }
+                digest.update(data: bytes)
+            }
+            return "file-" + FileTransferManager.sha256Hex(Data(digest.finalize()))
+        }
+
+        public func isSameAuthenticatedPeer(as other: Self) -> Bool {
+            guard let fingerprint = other.protocolFingerprint else { return false }
+            return matchesAuthenticatedPeer(deviceID: other.deviceID, fingerprint: fingerprint)
+        }
+
+        public func matchesAuthenticatedPeer(deviceID expectedID: String, fingerprint: String) -> Bool {
+            guard !expectedID.isEmpty, let authenticated = protocolFingerprint,
+                  BonjourInteropContract.normalizedPubKeyFingerprint(fingerprint) == fingerprint,
+                  fingerprint == authenticated else { return false }
+            if deviceID == expectedID { return true }
+            // Only the standard UUID spelling has a defined cross-platform canonical form.
+            func deviceUUID(_ id: String) -> UUID? {
+                UUID(uuidString: id.hasPrefix("id:") ? String(id.dropFirst(3)) : id)
+            }
+            guard let uuid = deviceUUID(deviceID) else { return false }
+            return uuid == deviceUUID(expectedID)
+        }
+    }
+
+    /// The batch retains one attempt per queued file. A checkpoint contains source metadata,
+    /// the last complete chunk offered and an opaque recipient binding, never traffic keys.
+    @available(macOS 14.0, iOS 17.0, *)
+    @MainActor public final class OutboundFileAttempt {
+        fileprivate struct Checkpoint {
+            let fileSize: Int64
+            let fileHash: String
+            let chunkSize: Int
+            let compression: String?
+            let requestedOffset: Int64
+            let resumeSupported: Bool
+        }
+
+        public let transferID = UUID().uuidString
+        public fileprivate(set) var lastAcceptedOffset: Int64?
+        public var requestedResumeOffset: Int64? { checkpoint?.requestedOffset }
+        fileprivate var checkpoint: Checkpoint?
+        fileprivate var recipient: Recipient?
+        fileprivate var source: URL?
+        fileprivate var sending = false
+        fileprivate var completed = false
+        public private(set) var requiresReceiptCheck = false
+
+        /// An authenticated refusal is a definite outcome. An unusable or missing reply
+        /// after COMPLETE cannot establish whether the destination file was published.
+        func recordUnverifiedCommitResponse(_ error: Error) {
+            if case FileTransferError.receiptWaitFailed(.receiverRejected, _) = error { return }
+            if case WebRTCFileTransferWaitError.remoteRejected = error { return }
+            requiresReceiptCheck = true
+        }
+
+        let onTransferCreated: (@MainActor @Sendable (FileTransfer) -> Void)?
+
+        public init(onTransferCreated: (@MainActor @Sendable (FileTransfer) -> Void)? = nil) {
+            self.onTransferCreated = onTransferCreated
+        }
+    }
+
+    public enum ContinuationError: Error, LocalizedError {
+        case originalFileRequired, originalDeviceRequired, resumeUnavailable, noRetainedPrefix
+        public var errorDescription: String? {
+            switch self {
+            case .originalFileRequired: return "原文件已变化，请恢复原文件后继续。"
+            case .originalDeviceRequired: return "请重新连接并选择原接收设备。"
+            case .resumeUnavailable: return "当前连接不能续传此文件。请用支持断点续传的原接收设备继续。"
+            case .noRetainedPrefix: return "接收设备未保留可续传的文件片段。若要重新发送，请移除这项文件并重新添加。"
+            }
+        }
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    @MainActor private final class WeakRecipientConnection {
+        weak var connection: P2PConnection?
+        init(_ connection: P2PConnection) { self.connection = connection }
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    private enum ClassicRecipientSource: Sendable {
+        case live(WeakRecipientConnection, epoch: UUID, fingerprint: String)
+        case registered(sessionID: String, epoch: UUID)
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    public func authenticatedRecipients() async -> [Recipient] {
+        var recipients = await authenticatedClassicRecipients()
+        recipients.append(contentsOf: CrossNetworkConnectionManager.shared.authenticatedFileRecipients())
+        return recipients
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    public func sendFile(at url: URL, to recipient: Recipient, attempt: OutboundFileAttempt = .init()) async throws {
+        try Task.checkCancellation()
+        guard !attempt.sending, !attempt.completed else { throw FileTransferError.invalidTransferState }
+        guard !attempt.requiresReceiptCheck else { throw FileTransferError.deliveryConfirmationUnknown }
+        guard attempt.source == nil || attempt.source == url else { throw ContinuationError.originalFileRequired }
+        if let original = attempt.recipient, original.id != recipient.id,
+           !original.isSameAuthenticatedPeer(as: recipient) { throw ContinuationError.originalDeviceRequired }
+        if let checkpoint = attempt.checkpoint, !checkpoint.resumeSupported || recipient.transport == .webRTC {
+            throw ContinuationError.resumeUnavailable
+        }
+        attempt.source = url
+        if attempt.recipient == nil { attempt.recipient = recipient }
+        attempt.sending = true
+        defer { attempt.sending = false }
+        do {
+            try await recipient.send(self, url, attempt)
+            attempt.completed = true
+            attempt.checkpoint = nil
+        } catch {
+            if case FileTransferError.deliveryConfirmationUnknown = error { attempt.recordUnverifiedCommitResponse(error) }
+            throw error
+        }
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    func authenticatedClassicRecipients() async -> [Recipient] {
+        let registered = await environment.sessionRegistry.activeConnections()
+        let handles = await environment.sessionRegistry.activeSessionHandles()
+        let live = environment.primaryConnections() + environment.discoveryConnections() + registered
+        var recipients: [Recipient] = []
+        var liveReferences = Set<String>()
+        var usbPeers = Set<String>()
+        var seenConnections = Set<UUID>()
+
+        func append(
+            _ candidate: ClassicTransferAuthenticatedPeerCandidate, source: ClassicRecipientSource,
+            epoch: UUID, address: String, name: String, fingerprint: String?,
+            usbUDID: String? = nil
+        ) {
+            guard let port = ClassicTransferPeerResolutionPolicy.advertisedClassicTransferPort(in: candidate.capabilities),
+                  let peerID = PeerTrustLookup.persistentDeviceId(from: candidate.resolvedPeerDeviceId),
+                  peerID == candidate.resolvedPeerDeviceId else { return }
+            let transport: Recipient.Transport = usbUDID == nil ? .lan : .usb
+            recipients.append(Recipient(id: "\(transport.rawValue)/\(epoch)",
+                deviceID: peerID, deviceName: name.isEmpty ? peerID : name, transport: transport,
+                protocolFingerprint: fingerprint) { manager, url, attempt in
+                    try await manager.sendFileInternal(at: url, to: peerID, deviceName: name,
+                        ipAddress: address, port: port, liveEndpoint: nil,
+                        wrapRetryableConnectionFailure: false, usbUDID: usbUDID,
+                        selectedSource: source, attempt: attempt, onTransferCreated: attempt.onTransferCreated)
+                })
+        }
+
+        for connection in live where connection.status == .authenticated && seenConnections.insert(connection.id).inserted {
+            let candidate = Self.classicTransferAuthenticatedPeerCandidate(for: connection)
+            let isUSB = connection.controlTransport == .usb
+            if isUSB { usbPeers.insert(candidate.resolvedPeerDeviceId) }
+            guard let identity = connection.classicFileRecipientIdentity() else { continue }
+            let source = ClassicRecipientSource.live(WeakRecipientConnection(connection), epoch: identity.epoch, fingerprint: identity.fingerprint)
+            let countBeforeAdding = recipients.count
+            if isUSB {
+                let address = connection.device.address
+                guard connection.negotiatedPQC == true, address.hasPrefix("usb:"), address.count > 4 else { continue }
+                append(candidate, source: source, epoch: identity.epoch,
+                    address: address, name: connection.device.name, fingerprint: identity.fingerprint, usbUDID: String(address.dropFirst(4)))
+            } else if let address = sanitizeAddress(candidate.endpointHostOrIP) {
+                append(candidate, source: source, epoch: identity.epoch,
+                    address: address, name: connection.device.name, fingerprint: identity.fingerprint)
+            }
+            if recipients.count > countBeforeAdding { liveReferences.insert(identity.reference) }
+        }
+        recipients.removeAll { $0.transport == .lan && usbPeers.contains($0.deviceID) }
+        for handle in handles {
+            let snapshot = handle.snapshot
+            let keys = snapshot.sessionKeys
+            guard let reference = P2PEvidenceReference.sessionIncarnation(sessionID: keys.sessionId, transcriptHash: keys.transcriptHash),
+                  !liveReferences.contains(reference), !usbPeers.contains(snapshot.resolvedPeerDeviceId),
+                  snapshot.capabilityEvidence?.approvalSupport(sessionID: keys.sessionId, transcriptHash: keys.transcriptHash) != nil,
+                  let address = sanitizeAddress(snapshot.endpointHostOrIP) else { continue }
+            let name = ConnectionPresenceService.shared.activeConnection(forPeerId: snapshot.resolvedPeerDeviceId)?.displayName
+            append(Self.classicTransferAuthenticatedPeerCandidate(for: snapshot), source: .registered(sessionID: snapshot.sessionId, epoch: handle.recipientEpochID),
+                epoch: handle.recipientEpochID, address: address,
+                name: name ?? snapshot.resolvedPeerDeviceId, fingerprint: snapshot.authenticatedFingerprint)
+        }
+        return recipients.sorted { ($0.deviceName, $0.id) < ($1.deviceName, $1.id) }
     }
 
     public struct ActivePeerRoute: Sendable, Equatable {
@@ -3116,7 +3348,7 @@ public class FileTransferManager: BaseManager {
             : .noAuthenticatedPeer
     }
 
-    private func sendFile(
+    func sendFile(
         at url: URL, over routes: [ActivePeerRoute],
         onTransferCreated: (@MainActor @Sendable (FileTransfer) -> Void)? = nil
     ) async throws {
@@ -3126,6 +3358,9 @@ public class FileTransferManager: BaseManager {
             throw FileTransferError.ambiguousTarget
         }
 
+        // Route selection precedes the wire offer. The CLI, approval and receipt
+        // all bind the same file operation, even if a candidate endpoint is stale.
+        let attempt = OutboundFileAttempt()
         var lastConnectionError: Error?
         for route in routes {
             do {
@@ -3151,6 +3386,7 @@ public class FileTransferManager: BaseManager {
                     wrapRetryableConnectionFailure: routes.count > 1 && route.usbUDID == nil,
                     usbUDID: route.usbUDID,
                     exactConnection: exactConnection,
+                    attempt: attempt,
                     onTransferCreated: onTransferCreated
                 )
                 return
@@ -3272,6 +3508,8 @@ public class FileTransferManager: BaseManager {
         wrapRetryableConnectionFailure: Bool,
         usbUDID: String? = nil,
         exactConnection: P2PConnection? = nil,
+        selectedSource: ClassicRecipientSource? = nil,
+        attempt: OutboundFileAttempt? = nil,
         onTransferCreated: (@MainActor @Sendable (FileTransfer) -> Void)? = nil
     ) async throws {
         guard (1...65535).contains(port) else {
@@ -3292,12 +3530,14 @@ public class FileTransferManager: BaseManager {
         let fileSize = try await getFileSize(at: url)
         try ensureCurrentLifecycle(transferLifecycleGeneration)
         let fileName = url.lastPathComponent
-        let negotiatedChunkSize = chunkSize
-        let negotiatedCompression = compressionEnabled ? "zlib" : nil
+        let checkpoint = attempt?.checkpoint
+        if let checkpoint, checkpoint.fileSize != fileSize { throw ContinuationError.originalFileRequired }
+        let negotiatedChunkSize = checkpoint?.chunkSize ?? chunkSize
+        let negotiatedCompression = checkpoint.map(\.compression) ?? (compressionEnabled ? "zlib" : nil)
 
  // 创建传输记录
         let transfer = FileTransfer(
-            id: UUID().uuidString,
+            id: attempt?.transferID ?? UUID().uuidString,
             fileName: fileName,
             fileSize: fileSize,
             deviceId: deviceId,
@@ -3305,6 +3545,12 @@ public class FileTransferManager: BaseManager {
             status: .preparing
         )
 
+        guard activeTransfers[transfer.id] == nil else { throw FileTransferError.invalidTransferState }
+        if let checkpoint {
+            transfer.fileHash = checkpoint.fileHash
+            transfer.resumeOffset = checkpoint.requestedOffset
+            transfer.updateProgress(transferredBytes: checkpoint.requestedOffset)
+        }
         transfer.localPath = url
         transfer.negotiatedClassicChunkSize = negotiatedChunkSize
         transfer.compression = negotiatedCompression
@@ -3314,10 +3560,19 @@ public class FileTransferManager: BaseManager {
         registerActiveTransfer(transfer)
         onTransferCreated?(transfer)
         var didStartNetworkTransfer = false
+        var didAttemptCompletion = false
+        var supportsResume = checkpoint?.resumeSupported ?? false
 
         do {
             guard #available(macOS 14.0, iOS 17.0, *) else {
                 throw FileTransferError.secureSessionRequired
+            }
+            let boundConnection: P2PConnection?
+            if case .live(let owner, _, _) = selectedSource {
+                guard let connection = owner.connection else { throw FileTransferError.secureSessionRequired }
+                boundConnection = connection
+            } else {
+                boundConnection = exactConnection
             }
             let securityContext = try await classicTransferSecurityContext(
                 peerContext: FileTransferPeerContext(
@@ -3326,9 +3581,21 @@ public class FileTransferManager: BaseManager {
                     peerLabel: deviceName,
                     transferId: transfer.id
                 ),
-                exactConnection: exactConnection
+                exactConnection: boundConnection,
+                recipientSource: selectedSource
             )
             try ensureCurrentLifecycle(transferLifecycleGeneration)
+
+            supportsResume = securityContext.supportsClassicResume
+            if checkpoint != nil {
+                guard supportsResume else { throw ContinuationError.resumeUnavailable }
+                try await continueSendingFile(transfer, negotiatedChunkSize: negotiatedChunkSize,
+                    negotiatedCompression: negotiatedCompression, securityContext: securityContext,
+                    lifecycleGeneration: transferLifecycleGeneration, usbUDID: usbUDID, attempt: attempt,
+                    willSendCompletion: { didAttemptCompletion = true })
+                publishResumedSendCompletion(transfer, url: url)
+                return
+            }
 
             var preparedSource: PreparedOutboundFileReadSession?
             do {
@@ -3346,7 +3613,7 @@ public class FileTransferManager: BaseManager {
                 do {
                     if let usbUDID {
                         #if os(macOS)
-                        guard let exactConnection, exactConnection.status == .authenticated,
+                        guard let exactConnection = boundConnection, exactConnection.status == .authenticated,
                               exactConnection.controlTransport == .usb,
                               exactConnection.negotiatedPQC == true,
                               ClassicTransferPeerResolutionPolicy.advertisedClassicTransferPort(in: exactConnection.classicTransferCapabilities()) == port else {
@@ -3414,7 +3681,8 @@ public class FileTransferManager: BaseManager {
                     negotiatedChunkSize: negotiatedChunkSize,
                     negotiatedCompression: negotiatedCompression,
                     securityContext: securityContext,
-                    to: connection
+                    to: connection,
+                    willSendCompletion: { didAttemptCompletion = true }
                 )
                 preparedSource = nil // The chunk sender closed it before COMPLETE.
                 try ensureCurrentLifecycle(transferLifecycleGeneration)
@@ -3463,10 +3731,8 @@ public class FileTransferManager: BaseManager {
                 }
                 let initialTransferError = normalizedClassicOperationError(sourceError, for: transfer)
                 var terminalTransferError: Error
-                if transfer.transferredBytes >= fileSize,
-                   ClassicTransferRouteRetryPolicy.deliveryConfirmationIsUnknown(
-                    after: initialTransferError
-                   ) {
+                if didAttemptCompletion, !transfer.receiverReceiptVerified,
+                   ClassicTransferRouteRetryPolicy.stoppedAfterCompletionAttempt(initialTransferError) {
                     terminalTransferError = FileTransferError.deliveryConfirmationUnknown
                 } else {
                     terminalTransferError = initialTransferError
@@ -3490,30 +3756,15 @@ public class FileTransferManager: BaseManager {
                             negotiatedChunkSize: negotiatedChunkSize,
                             negotiatedCompression: negotiatedCompression,
                             securityContext: securityContext,
-                            lifecycleGeneration: transferLifecycleGeneration
+                            lifecycleGeneration: transferLifecycleGeneration, usbUDID: usbUDID, attempt: attempt,
+                            willSendCompletion: { didAttemptCompletion = true }
                         )
-                        lastTransferActivityAt = Date()
-                        NotificationCenter.default.post(
-                            name: Notification.Name("FileTransferCompleted"),
-                            object: nil,
-                            userInfo: [
-                                "transferId": transfer.id,
-                                "fileName": fileName,
-                                "fileSize": fileSize,
-                                "deviceName": deviceName,
-                                "direction": "outgoing",
-                                "localPath": url.path
-                            ]
-                        )
-                        moveToHistory(transfer)
-                        updateTransferringStatus()
+                        publishResumedSendCompletion(transfer, url: url)
                         return
                     } catch {
                         let resumeError = normalizedClassicOperationError(error, for: transfer)
-                        if transfer.transferredBytes >= fileSize,
-                                  ClassicTransferRouteRetryPolicy.deliveryConfirmationIsUnknown(
-                                    after: resumeError
-                                  ) {
+                        if didAttemptCompletion, !transfer.receiverReceiptVerified,
+                           ClassicTransferRouteRetryPolicy.stoppedAfterCompletionAttempt(resumeError) {
                             terminalTransferError = FileTransferError.deliveryConfirmationUnknown
                         } else {
                             terminalTransferError = resumeError
@@ -3535,9 +3786,26 @@ public class FileTransferManager: BaseManager {
             throw retryError
         } catch {
             var terminalTransferError = normalizedClassicOperationError(error, for: transfer)
+            if didAttemptCompletion, !transfer.receiverReceiptVerified,
+               ClassicTransferRouteRetryPolicy.stoppedAfterCompletionAttempt(terminalTransferError) {
+                terminalTransferError = FileTransferError.deliveryConfirmationUnknown
+            }
+            if transfer.receiverReceiptVerified {
+                attempt?.completed = true
+            } else if didAttemptCompletion {
+                attempt?.recordUnverifiedCommitResponse(terminalTransferError)
+            }
+            if let attempt, !didAttemptCompletion, transfer.transferredBytes > 0, let hash = transfer.fileHash {
+                // This is the sender's offered offset. Only the receiver's MACed ACK
+                // can authorize the actual restart position. Keep the original wire contract.
+                attempt.checkpoint = .init(fileSize: fileSize, fileHash: hash, chunkSize: negotiatedChunkSize,
+                    compression: negotiatedCompression, requestedOffset: transfer.transferredBytes,
+                    resumeSupported: checkpoint?.resumeSupported ?? supportsResume)
+            }
             if case FileTransferError.deliveryConfirmationUnknown = terminalTransferError {
                 transfer.receiptDeliveryStatus = .unknown
             }
+            if attempt?.requiresReceiptCheck == true { transfer.receiptDeliveryStatus = .unknown }
             if let cleanupError = await terminalResumeRecordCleanupErrorIfNeeded(
                 for: transfer,
                 recordWasLoadedBeforeOperation: false,
@@ -3583,6 +3851,16 @@ public class FileTransferManager: BaseManager {
             throw terminalTransferError
         }
 
+        moveToHistory(transfer)
+        updateTransferringStatus()
+    }
+
+    private func publishResumedSendCompletion(_ transfer: FileTransfer, url: URL) {
+        lastTransferActivityAt = Date()
+        NotificationCenter.default.post(name: Notification.Name("FileTransferCompleted"), object: nil, userInfo: [
+            "transferId": transfer.id, "fileName": transfer.fileName, "fileSize": transfer.fileSize,
+            "deviceName": transfer.deviceName ?? transfer.deviceId, "direction": "outgoing", "localPath": url.path
+        ])
         moveToHistory(transfer)
         updateTransferringStatus()
     }
@@ -4815,15 +5093,15 @@ public class FileTransferManager: BaseManager {
         negotiatedChunkSize: Int,
         negotiatedCompression: String?,
         securityContext: ClassicTransferSecurityContext,
-        lifecycleGeneration: UUID
+        lifecycleGeneration: UUID,
+        usbUDID: String?,
+        attempt: OutboundFileAttempt?,
+        willSendCompletion: () -> Void
     ) async throws {
         try ensureCurrentLifecycle(lifecycleGeneration)
+        try await securityContext.validateCurrentSession()
         guard let localPath = transfer.localPath else {
             throw FileTransferError.fileNotFound
-        }
-
-        guard let ipAddress = transfer.deviceIPAddress, !ipAddress.isEmpty else {
-            throw FileTransferError.invalidHeader
         }
 
         logger.info("🔄 恢复发送文件: offset=\(transfer.resumeOffset, privacy: .public)")
@@ -4839,12 +5117,21 @@ public class FileTransferManager: BaseManager {
                 throw PreparedOutboundFileReadError.contentChanged
             }
      // 重新建立连接
-            let connection = try await networkService.connectToDevice(
-                ipAddress: ipAddress,
-                port: transfer.devicePort,
-                deviceId: transfer.deviceId,
-                deviceName: transfer.deviceName ?? "Unknown Device"
-            )
+            let connection: NWConnection
+            try await securityContext.validateCurrentSession()
+            if let usbUDID {
+                #if os(macOS)
+                connection = try await networkService.connectToUSB(udid: usbUDID, port: transfer.devicePort,
+                    deviceId: transfer.deviceId, deviceName: transfer.deviceName ?? transfer.deviceId)
+                #else
+                throw FileTransferError.secureSessionRequired
+                #endif
+            } else {
+                guard let address = transfer.deviceIPAddress, !address.isEmpty else { throw FileTransferError.invalidHeader }
+                connection = try await networkService.connectToDevice(ipAddress: address, port: transfer.devicePort,
+                    deviceId: transfer.deviceId, deviceName: transfer.deviceName ?? transfer.deviceId)
+            }
+            transfer.actualTransport = usbUDID == nil ? "network" : "usb"
             do {
                 try ensureCurrentLifecycle(lifecycleGeneration)
             } catch {
@@ -4860,6 +5147,7 @@ public class FileTransferManager: BaseManager {
             let localDeviceId = try await SelfIdentityProvider.shared
                 .protocolIdentityDeviceId(allowCreate: true)
             try ensureCurrentLifecycle(lifecycleGeneration)
+            try await securityContext.validateCurrentSession()
             // 发送断点续传请求（包含已传输字节数）
             try await sendResumeRequest(
                 transferId: transfer.id,
@@ -4879,6 +5167,10 @@ public class FileTransferManager: BaseManager {
                 from: connection
             )
             try ensureCurrentLifecycle(lifecycleGeneration)
+            try await securityContext.validateCurrentSession()
+            if attempt != nil && acceptedOffset == 0 && transfer.resumeOffset > 0 { throw ContinuationError.noRetainedPrefix }
+            logger.info("file-resume-accepted transfer=\(transfer.id, privacy: .public) requested=\(transfer.resumeOffset, privacy: .public) accepted=\(acceptedOffset, privacy: .public) chunkSize=\(negotiatedChunkSize, privacy: .public)")
+            attempt?.lastAcceptedOffset = acceptedOffset
             transfer.resumeOffset = acceptedOffset
             publishActiveTransferProgress(transfer, transferredBytes: acceptedOffset)
 
@@ -4890,7 +5182,8 @@ public class FileTransferManager: BaseManager {
                 negotiatedCompression: negotiatedCompression,
                 securityContext: securityContext,
                 to: connection,
-                startOffset: acceptedOffset
+                startOffset: acceptedOffset,
+                willSendCompletion: willSendCompletion
             )
             try ensureCurrentLifecycle(lifecycleGeneration)
 
@@ -5550,7 +5843,8 @@ public class FileTransferManager: BaseManager {
         negotiatedCompression: String?,
         securityContext: ClassicTransferSecurityContext,
         to connection: NWConnection,
-        startOffset: Int64 = 0
+        startOffset: Int64 = 0,
+        willSendCompletion: () -> Void
     ) async throws {
         guard fileReader.metadata.fileSize == transfer.fileSize,
               Self.sha256Hex(fileReader.metadata.contentSHA256) == transfer.fileHash else {
@@ -5635,6 +5929,7 @@ public class FileTransferManager: BaseManager {
             try await fileReader.validateSourceIdentity()
             try await fileReader.close()
             try await securityContext.validateCurrentSession()
+            willSendCompletion()
             try await sendTransferComplete(to: connection)
             logClassicReceiptPhase("all_chunks_sent", transferId: transfer.id)
         }
@@ -6478,6 +6773,7 @@ public class FileTransferManager: BaseManager {
         fileSize: Int64,
         toDeviceId: String,
         toDeviceName: String?,
+        onTransferCreated: (@MainActor @Sendable (FileTransfer) -> Void)? = nil,
         cancellationHandler: @escaping @MainActor () -> Void
     ) -> ExternalTransferToken? {
         guard acceptsNewTransfers,
@@ -6505,6 +6801,7 @@ public class FileTransferManager: BaseManager {
         externalTransferTokensByTransferID[transferId] = token
         externalTransferCancellationHandlersByTransferID[transferId] = cancellationHandler
         registerActiveTransfer(transfer)
+        onTransferCreated?(transfer)
         updateTransferringStatus()
         return token
     }
@@ -6527,6 +6824,25 @@ public class FileTransferManager: BaseManager {
         guard let transfer = activeExternalTransfer(matching: token, direction: .outgoing) else {
             return
         }
+        finishExternalOutboundTransfer(transfer)
+    }
+
+    func completeExternalOutboundTransfer(
+        token: ExternalTransferToken,
+        verifiedReceipt: WebRTCOutboundFileTransferSupport.VerifiedCompletion
+    ) throws {
+        guard let transfer = activeExternalTransfer(matching: token, direction: .outgoing) else { return }
+        guard verifiedReceipt.transferID == transfer.id, verifiedReceipt.receivedBytes == transfer.fileSize else {
+            throw WebRTCFileTransferWaitError.failed("收件回执与本次文件传输不匹配")
+        }
+        transfer.fileHash = Self.sha256Hex(verifiedReceipt.sha256)
+        transfer.actualTransport = "webrtc"
+        transfer.receiverReceiptVerified = true
+        transfer.updateProgress(transferredBytes: verifiedReceipt.receivedBytes)
+        finishExternalOutboundTransfer(transfer)
+    }
+
+    private func finishExternalOutboundTransfer(_ transfer: FileTransfer) {
         transfer.status = .completed
         transfer.progress = 1.0
         transfer.completedAt = Date()
@@ -6605,6 +6921,7 @@ public class FileTransferManager: BaseManager {
             resumeExternalOperationDrainIfNeeded()
         }
         guard keepTransferHistory else { return }
+        transferHistory.removeAll { $0.id == transfer.id && $0.direction == transfer.direction && $0.deviceId == transfer.deviceId }
         transferHistory.append(transfer)
 
  // 限制历史记录数量
@@ -6687,7 +7004,9 @@ public class FileTransferManager: BaseManager {
         historyPersistenceTask = Task { @MainActor [weak self] in
             await previousTask?.value
             do {
-                let snapshot = try await repository.append(entry)
+                let snapshot = try await repository.append(entry) {
+                    $0.id == entry.id && $0.direction == entry.direction && $0.deviceId == entry.deviceId
+                }
                 self?.applyHistorySnapshot(snapshot, requestGeneration: requestGeneration)
             } catch {
                 self?.recordHistoryPersistenceFailure(

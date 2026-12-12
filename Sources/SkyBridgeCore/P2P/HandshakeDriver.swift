@@ -720,10 +720,12 @@ public actor HandshakeDriver {
                 soaAttemptRegisteredAsOutgoing = true
                 candidateRemoteSOAPeerId = outboundSOA.targetPeerId
             case .alreadyConnected:
+                SkyBridgeLogger.p2p.notice("P2P outbound handshake stopped stage=admission reason=established-session")
                 state = .idle
                 currentPeer = nil
                 throw HandshakeError.failed(.peerRejected(message: "already_connected"))
             case .alreadyInProgress:
+                SkyBridgeLogger.p2p.notice("P2P outbound handshake stopped stage=admission reason=pending-attempt")
                 state = .idle
                 currentPeer = nil
                 throw HandshakeError.alreadyInProgress
@@ -774,7 +776,8 @@ public actor HandshakeDriver {
                 kemIdentityStore: kemIdentityStore,
                 peerKEMPublicKeys: peerKEMPublicKeys,
                 offeredSuites: offeredSuites,
-                activeProtocolSigningAlgorithm: activeProtocolSigningAlgorithm
+                activeProtocolSigningAlgorithm: activeProtocolSigningAlgorithm,
+                pqcModeSelection: try localModePolicy.get().selection
             )
         } catch {
             guard case .sendingMessageA = state else {
@@ -1203,7 +1206,8 @@ public actor HandshakeDriver {
                 kemIdentityStore: kemIdentityStore,
                 peerKEMPublicKeys: peerKEMPublicKeys,
                 offeredSuites: offeredSuites,
-                activeProtocolSigningAlgorithm: activeProtocolSigningAlgorithm
+                activeProtocolSigningAlgorithm: activeProtocolSigningAlgorithm,
+                pqcModeSelection: try localModePolicy.get().selection
             )
             guard responderOperationToken == operationToken else {
                 await ctx.zeroize()

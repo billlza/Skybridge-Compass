@@ -144,6 +144,67 @@ public final class PrivateSensorBridge: @unchecked Sendable {
     private var gpuTemperatureKeys: [String]
     private var temperatureKeys: [String]
     private var sensorKeysDiscovered = false
+    private let samplingLock = NSLock()
+    private let dashboardProfile = TemperatureProfile.current()
+    private var dashboardTemperatureKeys: [String]?
+    private var lastKeyCheck: TimeInterval = -.infinity
+
+    struct TemperatureProfile {
+        let cpu: [String]
+        let gpu: [String]
+
+        static func current() -> Self {
+            var storage = [CChar](repeating: 0, count: 128)
+            var size = storage.count
+            guard sysctlbyname("machdep.cpu.brand_string", &storage, &size, nil, 0) == 0 else { return .init(cpu: [], gpu: []) }
+            let brand = String(decoding: storage.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            return forProcessor(brand)
+        }
+
+        // SMC keys are case-sensitive and change meaning across SoC generations.
+        // Cross-checked against the platform-specific core entries in exelban/Stats, Modules/Sensors/values.swift.
+        static func forProcessor(_ brand: String) -> Self {
+            let words = brand.split(separator: " ")
+            if words.contains("M1") {
+                return .init(
+                    cpu: ["Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0X", "Tp0b"],
+                    gpu: ["Tg05", "Tg0D", "Tg0L", "Tg0T"]
+                )
+            }
+            if words.contains("M2") {
+                return .init(
+                    cpu: ["Tp1h", "Tp1t", "Tp1p", "Tp1l", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0X", "Tp0b", "Tp0f", "Tp0j"],
+                    gpu: ["Tg0f", "Tg0j"]
+                )
+            }
+            if words.contains("M3") {
+                return .init(
+                    cpu: ["Te05", "Te0L", "Te0P", "Te0S", "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E",
+                          "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E"],
+                    gpu: ["Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A"]
+                )
+            }
+            if words.contains("M4") {
+                let variant = words.contains("Pro") || words.contains("Max") ? ["Tg1U", "Tg1k"] : ["Tg0G", "Tg0H"]
+                return .init(
+                    cpu: ["Te05", "Te0S", "Te09", "Te0H", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0V", "Tp0Y", "Tp0b", "Tp0e"],
+                    gpu: variant + ["Tg0K", "Tg0L", "Tg0d", "Tg0e", "Tg0j", "Tg0k"]
+                )
+            }
+            if words.contains("M5") {
+                return .init(
+                    cpu: ["Tp00", "Tp04", "Tp08", "Tp0C", "Tp0G", "Tp0K", "Tp0O", "Tp0R", "Tp0U",
+                          "Tp0X", "Tp0a", "Tp0d", "Tp0g", "Tp0j", "Tp0m", "Tp0p", "Tp0u", "Tp0y"],
+                    gpu: ["Tg0U", "Tg0X", "Tg0d", "Tg0g", "Tg0j", "Tg1Y", "Tg1c", "Tg1g"]
+                )
+            }
+            if brand.contains("Intel") {
+                return .init(cpu: ["TC0D", "TC0P"], gpu: ["TG0D", "TGDD", "TG0P"])
+            }
+            // Unknown models can still report CPU/GPU-labelled HID events.
+            return .init(cpu: [], gpu: [])
+        }
+    }
 
     private init() {
         self.cpuTemperatureKeys = [
@@ -163,7 +224,9 @@ public final class PrivateSensorBridge: @unchecked Sendable {
         sb_ioreport_close()
     }
 
-    public func sample() -> PrivateSensorSnapshot {
+    public func sample(includeSensorCatalog: Bool = true) -> PrivateSensorSnapshot {
+        samplingLock.lock()
+        defer { samplingLock.unlock() }
         let now = Date()
         let smcStatus = sb_smc_open()
         let smcAvailable = smcStatus == kIOReturnSuccess
@@ -173,8 +236,21 @@ public final class PrivateSensorBridge: @unchecked Sendable {
         var temperatureReadings: [PrivateTemperatureReading] = []
         var fanReadings: [PrivateFanReading] = []
         if smcAvailable {
-            discoverAdditionalSensorKeysIfNeeded()
-            temperatureReadings = readTemperatureReadings(keys: temperatureKeys, source: .smc)
+            if includeSensorCatalog {
+                discoverAdditionalSensorKeysIfNeeded()
+                temperatureReadings = readTemperatureReadings(keys: dedupe(temperatureKeys + dashboardProfile.cpu + dashboardProfile.gpu), source: .smc)
+            } else {
+                // No complete key inventory in the periodic dashboard path. Use real readings
+                // from known CPU/GPU keys; keep only supported keys after the first sample.
+                let uptime = ProcessInfo.processInfo.systemUptime
+                let refresh = dashboardTemperatureKeys == nil || uptime - lastKeyCheck >= 60
+                let keys = refresh ? dashboardProfile.cpu + dashboardProfile.gpu : dashboardTemperatureKeys ?? []
+                temperatureReadings = readTemperatureReadings(keys: keys, source: .smc)
+                if refresh {
+                    lastKeyCheck = uptime
+                    dashboardTemperatureKeys = temperatureReadings.map(\.key)
+                }
+            }
             smcCPUTemperature = representativeTemperature(temperatureReadings, group: .cpu)
             smcGPUTemperature = representativeTemperature(temperatureReadings, group: .gpu)
             fanReadings = readFanReadings()
@@ -182,10 +258,11 @@ public final class PrivateSensorBridge: @unchecked Sendable {
 
         var hidCPUTemperature: Double = 0
         var hidGPUTemperature: Double = 0
-        let hidStatus = sb_hid_read_temperatures(&hidCPUTemperature, &hidGPUTemperature)
-        let hidHasCPU = (hidStatus & 1) != 0
-        let hidHasGPU = (hidStatus & 2) != 0
-        if hidHasCPU, isValidTemperature(hidCPUTemperature) {
+        let needsHID = includeSensorCatalog || smcCPUTemperature == nil || smcGPUTemperature == nil
+        let hidStatus = needsHID ? sb_hid_read_temperatures(&hidCPUTemperature, &hidGPUTemperature) : 0
+        let hidHasCPU = Self.hasHIDReading(status: hidStatus, bit: 1, temperature: hidCPUTemperature)
+        let hidHasGPU = Self.hasHIDReading(status: hidStatus, bit: 2, temperature: hidGPUTemperature)
+        if hidHasCPU {
             temperatureReadings.append(
                 PrivateTemperatureReading(
                     key: "IOHID:CPU",
@@ -195,7 +272,7 @@ public final class PrivateSensorBridge: @unchecked Sendable {
                 )
             )
         }
-        if hidHasGPU, isValidTemperature(hidGPUTemperature) {
+        if hidHasGPU {
             temperatureReadings.append(
                 PrivateTemperatureReading(
                     key: "IOHID:GPU",
@@ -253,7 +330,8 @@ public final class PrivateSensorBridge: @unchecked Sendable {
         _ readings: [PrivateTemperatureReading],
         group: PrivateTemperatureSensorGroup
     ) -> Double? {
-        Self.hottestTemperature(readings.filter { $0.group == group && $0.source == .smc })
+        let known = group == .cpu ? dashboardProfile.cpu : dashboardProfile.gpu
+        return Self.hottestTemperature(readings.filter { $0.source == .smc && known.contains($0.key) })
     }
 
     private func readTemperatureReadings(
@@ -268,6 +346,11 @@ public final class PrivateSensorBridge: @unchecked Sendable {
             readings.append(PrivateTemperatureReading(key: key, valueCelsius: value, group: group, source: source))
         }
         return readings
+    }
+
+    static func hasHIDReading(status: Int32, bit: Int32, temperature: Double) -> Bool {
+        // IOKit errors can have the low bit set but do not contain a reading.
+        (1...3).contains(status) && status & bit != 0 && isValidTemperature(temperature)
     }
 
     public static func hottestTemperature(_ readings: [PrivateTemperatureReading]) -> Double? {
@@ -334,12 +417,12 @@ public final class PrivateSensorBridge: @unchecked Sendable {
 
         var fanValues: [Int: PrivateFanReading] = [:]
 
-        if countStatus == kIOReturnSuccess, count > 0 {
-            for index in 0..<Int(count) {
+        if countStatus == kIOReturnSuccess {
+            for index in 0..<min(Int(count), 10) {
                 var rpm: Double = 0
                 if sb_smc_read_fan_speed(Int32(index), &rpm) == kIOReturnSuccess,
                    rpm.isFinite,
-                   rpm > 0,
+                   rpm >= 0,
                    rpm < 20_000 {
                     fanValues[index] = PrivateFanReading(
                         index: index,
@@ -350,12 +433,12 @@ public final class PrivateSensorBridge: @unchecked Sendable {
             }
         }
 
-        if fanValues.isEmpty {
+        if countStatus != kIOReturnSuccess {
             for index in 0..<4 {
                 var rpm: Double = 0
                 if sb_smc_read_fan_speed(Int32(index), &rpm) == kIOReturnSuccess,
                    rpm.isFinite,
-                   rpm > 0,
+                   rpm >= 0,
                    rpm < 20_000 {
                     fanValues[index] = PrivateFanReading(
                         index: index,

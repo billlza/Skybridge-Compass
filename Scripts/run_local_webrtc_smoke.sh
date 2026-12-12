@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 "$ROOT_DIR/Scripts/check_apple_name_writes.py" --root "$ROOT_DIR"
 source "$ROOT_DIR/Scripts/ios_simulator_helpers.sh"
 ARTIFACT_DIR="${SKYBRIDGE_SMOKE_ARTIFACT_DIR:-$ROOT_DIR/Artifacts/local_webrtc_smoke_$(date +%Y%m%d_%H%M%S)}"
 if [[ "$ARTIFACT_DIR" != /* ]]; then

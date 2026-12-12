@@ -25,13 +25,15 @@ public struct WeatherRainClearZone: Equatable, Sendable {
     public let center: CGPoint
     public let radius: CGFloat
     public let strength: Float
+    public let createdAt: Date?
 
-    public init(center: CGPoint, radius: CGFloat, strength: Float) {
+    public init(center: CGPoint, radius: CGFloat, strength: Float, createdAt: Date? = nil) {
         precondition(center.x.isFinite && center.y.isFinite && radius.isFinite && strength.isFinite)
         precondition(radius >= 0 && (0...1).contains(strength))
         self.center = center
         self.radius = radius
         self.strength = strength
+        self.createdAt = createdAt
     }
 }
 

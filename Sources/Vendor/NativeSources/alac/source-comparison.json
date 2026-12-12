@@ -1,5 +1,5 @@
 {
-  "comparedFiles": 10115,
+  "comparedFiles": 10398,
   "gitOnly": [
     ".gitattributes",
     ".gitignore",
@@ -21,6 +21,7 @@
     "libavutil/.gitignore",
     "libavutil/tests/.gitignore",
     "libswresample/tests/.gitignore",
+    "libswscale/aarch64/.gitignore",
     "libswscale/tests/.gitignore",
     "tests/.gitignore",
     "tests/api/.gitignore",

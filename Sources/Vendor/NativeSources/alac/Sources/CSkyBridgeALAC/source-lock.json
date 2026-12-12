@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "8.1.3",
-  "archive": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
-  "archiveSha256": "7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3",
-  "signature": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz.asc",
-  "signatureSha256": "5f2880c7fea01f8694d30cb9d06362f77241ee67ce5926b157a226b18f08a538",
+  "version": "9.0.2",
+  "archive": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+  "archiveSha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e",
+  "signature": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz.asc",
+  "signatureSha256": "d617fd94ea354dadd2a8bb16243d37c44e1e9729b06b6ad58fe30bfb0fa943f2",
   "signingKey": "https://ffmpeg.org/ffmpeg-devel.asc",
   "signingKeySha256": "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5",
   "signingKeyFingerprint": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
   "providerContract": 1,
   "patch": {
     "path": "ffmpeg-strict-errors.patch",
-    "sha256": "dcc4b485de545b3233de8e42b7eab31110fee3f06c027212e46c69d7688c3391",
+    "sha256": "1559e2f5cbe5c64c67c8804c74c17b384aec54784a250666a1e903d61e2f9abc",
     "files": [
       {
         "path": "libavcodec/alac.c",
@@ -20,8 +20,8 @@
       },
       {
         "path": "libavcodec/avcodec.h",
-        "originalSha256": "909f5c2fe7caf26601c39cd96acbc6f58f49ec5a78914d2e5b524a3fc2571afc",
-        "patchedSha256": "8c8ebf923c89f75b8442ca21d9cf9ab9d6c1dce6ab92b9316111f5ea35e6f165"
+        "originalSha256": "324452903f0d3b4bb4078652ca32c9ca29d7b3db5e005e1af04487409bd3090d",
+        "patchedSha256": "293044a2a87a59368cf760825b8b2a43e0e592464845031556b9bc884167de33"
       }
     ]
   },
@@ -32,27 +32,27 @@
   "scope": "ALAC packet decoding only; no container, protocol, resampler, capture or output runtime. SDK and product/playback qualification are separate.",
   "buildPatch": {
     "path": "ffmpeg-build-probes.patch",
-    "sha256": "14fad52cb5a9a05f470dcd07056ab7d37128b43d4cd6187a7bf780051f31283d",
+    "sha256": "1a163405f04af48abef8d4a565618dd7b9c73494376a2ec995c6cf404a0540ab",
     "files": [
       {
         "path": "configure",
-        "originalSha256": "90a34b121a93da888a5ba0d340cae0190dc7329fc3a6cecb22873af4d5cb9f47",
-        "patchedSha256": "4832339d26d453301e7c949ff29a566f9adca658563516db8a95de151c8d135d"
+        "originalSha256": "5b281b249ad5ad859030b4da0a24ec105b5abff7b3d87a65b302df8bf5fd9833",
+        "patchedSha256": "684f4a2858325bcb16da8ceb6cf9f1cf84097f79bfb035978cf6bc568ba4987a"
       },
       {
         "path": "ffbuild/common.mak",
-        "originalSha256": "2d2a581e53e729feacf4adfd6f236ce979aa2f9ca6ebad603e9b836951c8a9ff",
-        "patchedSha256": "48032c86b3b443076de84c40fcf7db858cb91b76c4024e3fbcd5f349044a78d2"
+        "originalSha256": "d034717744c175698b077c831abc2b6a5aff1c7baef5e30b19a30343289c1cc3",
+        "patchedSha256": "1e7735fed4a29f571bb7c15d49378e8e812b3e2e1a910e4b93a2f1c60a36ea52"
       }
     ]
   },
   "gitSource": {
     "name": "ffmpeg-alac",
-    "version": "8.1.3",
-    "ref": "n8.1.3",
-    "commit": "1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7",
+    "version": "9.0.2",
+    "ref": "n9.0.2",
+    "commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
     "repository": "https://github.com/FFmpeg/FFmpeg.git",
-    "git_tree": "4617f177ba2b559e393d7ca16cb8bba1bbde6ed2",
-    "source_archive_sha256": "801838344d51651d45ab3ce6502a2627da7746492475711ff2adfb723aeaf7b6"
+    "git_tree": "f314f188666de54687c464fc975e5ee43fae26e1",
+    "source_archive_sha256": "d250dbe3301b5645d45adadc19a10d5c57a046f22ea731c7e2bc68d43aa6cdee"
   }
 }

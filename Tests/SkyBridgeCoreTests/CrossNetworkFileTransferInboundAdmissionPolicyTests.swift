@@ -162,6 +162,11 @@ final class CrossNetworkFileTransferInboundAdmissionPolicyTests: XCTestCase {
         )
     }
 
+    func testMetadataWaitIncludesTheEntirePerFileApprovalWindowAndReplyBudget() {
+        XCTAssertEqual(FileTransferApprovalTiming.decisionSeconds, 60)
+        XCTAssertEqual(FileTransferApprovalTiming.webRTCMetadataAckSeconds - FileTransferApprovalTiming.decisionSeconds, 15)
+    }
+
     func testAllResponseOperationsAreRejectedFromRequestAdmission() {
         for operation in [
             CrossNetworkFileTransferOp.error,

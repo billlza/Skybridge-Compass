@@ -5,6 +5,14 @@ import XCTest
 
 @MainActor
 final class TrustRecordKeychainReadTests: XCTestCase {
+    func testOrdinaryTestProcessNeverOpensTheProductTrustStore() async throws {
+        let trust = TrustSyncService.shared
+        try await trust.requireInitialLoadForTesting()
+        XCTAssertTrue(trust.usesIsolatedTestKeychain)
+        trust.setInMemoryPersistenceForTesting(false)
+        XCTAssertTrue(trust.usesIsolatedTestKeychain)
+    }
+
     func testNativeFileKeychainEnumerationReadsEveryExactItem() throws {
         let service = "com.skybridge.tests.trust-read.\(UUID().uuidString)"
         var createdAccounts: [String] = []

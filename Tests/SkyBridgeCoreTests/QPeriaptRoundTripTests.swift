@@ -968,13 +968,14 @@ final class QPeriaptRoundTripTests: XCTestCase {
         let outboundMessageA = try await initiator.buildMessageA(
             identityKeyHandle: .softwareKey(initiatorSigningKeyPair.privateKey.bytes),
             identityPublicKey: initiatorIdentity,
-            policy: handshakePolicy,
+            policy: .strictPQC,
             offeredSuites: [.qperiaptABI2PolicyBound],
             extensionsRaw: extensionBinding
         )
         let messageA = try HandshakeMessageA.decode(from: outboundMessageA.encoded)
 
         XCTAssertEqual(messageA.supportedSuites, [.qperiaptABI2PolicyBound])
+        XCTAssertEqual(messageA.policy.deterministicEncode(), handshakePolicy.deterministicEncode())
         XCTAssertEqual(messageA.keyShares.count, 1)
         XCTAssertEqual(
             messageA.keyShares[0].shareBytes.count,

@@ -60,6 +60,7 @@ struct CloudSurfaceTests {
         #expect(surface.colorPixelFormat == .bgra8Unorm)
         let metalLayer = try #require(surface.layer as? CAMetalLayer)
         #expect(metalLayer.colorspace?.name == CGColorSpace.sRGB)
+        #expect(metalLayer.isOpaque == (kind != .fogBackdrop))
         #expect(surface.delegate != nil)
         let coordinator = try #require(surface.delegate as? AtmosphereNativeView.Coordinator)
         let observer = SurfaceFrameObserver(coordinator: coordinator)
@@ -145,6 +146,144 @@ struct CloudSurfaceTests {
         return nil
     }
     #endif
+}
+
+@MainActor
+struct FogVolumeRenderingTests {
+    private let width = 640
+    private let height = 480
+
+    @Test(arguments: [800, 1800, 5000])
+    func fogDensityVariesSmoothlyAcrossTheCanvas(maxParticles: Int) throws {
+        let config = CinematicFogConfiguration(targetFPS: 60, maxParticles: maxParticles)
+        let fog = FullScreenFogRenderer(config: config)
+        let first = try alphaFrame(fog)
+        fog.update(deltaTime: 0.4)
+        let later = try alphaFrame(fog)
+        #expect(first != later)
+
+        for frame in [first, later] {
+            let range = Int(try #require(frame.max())) - Int(try #require(frame.min()))
+            #expect(range > 20, "The fog must retain visible density variation")
+            var largestStep = 0
+            for y in 1..<height {
+                for x in 1..<width {
+                    let i = y * width + x
+                    let alpha = Int(frame[i])
+                    largestStep = max(largestStep, abs(alpha - Int(frame[i - 1])), abs(alpha - Int(frame[i - width])))
+                }
+            }
+            // The 0.4 maximum opacity spans at least 15 pixels between samples at this size.
+            #expect(largestStep <= 8, "Adjacent pixels must blend across density samples")
+        }
+    }
+
+    @Test func clearingAFogPatchFollowsThePointerBetweenSamples() throws {
+        let fog = FullScreenFogRenderer(config: .init(targetFPS: 60, maxParticles: 5000))
+        let x = 341, y = 301, radius = 12
+        let zone = WeatherRainClearZone(center: CGPoint(x: x, y: y), radius: CGFloat(radius), strength: 1)
+        let base = try alphaFrame(fog)
+        let cleared = try alphaFrame(fog, zones: [zone])
+        let center = y * width + x
+        #expect(base[center] > 30)
+        #expect(cleared[center] < base[center] / 8)
+        let overlap = try alphaFrame(fog, zones: [zone, zone])
+        for offset in [-radius / 2, radius / 2] {
+            let i = center + offset
+            let fraction = Double(cleared[i]) / Double(base[i])
+            #expect((0.35...0.65).contains(fraction))
+            #expect(abs(Double(overlap[i]) / Double(base[i]) - fraction * fraction) < 0.04)
+        }
+        #expect(cleared[center + radius + 1] == base[center + radius + 1])
+        #expect(cleared[center - (radius + 1) * width] == base[center - (radius + 1) * width])
+        let aged = WeatherRainClearZone(center: zone.center, radius: 80, strength: 1, createdAt: .distantPast)
+        #expect(try alphaFrame(fog, zones: [aged]) == base, "An expired sweep must leave every fog pixel intact")
+        let zero = WeatherRainClearZone(center: zone.center, radius: 80, strength: 0)
+        #expect(try alphaFrame(fog, zones: [zero]) == base)
+        let weak = WeatherRainClearZone(center: zone.center, radius: 80, strength: 0.25)
+        let dimmed = try alphaFrame(fog, zones: [weak])
+        #expect(abs(Double(dimmed[center]) / Double(base[center]) - 0.75) < 0.03)
+    }
+
+    @Test(arguments: [60, 120, 240])
+    func fogRequiresADeliberateSweepAndCountsAContinuousStrokeOnce(inputHz: Int) throws {
+        let manager = InteractiveClearManager(automaticallyStarts: false)
+        manager.resetDisperseState(for: .foggy)
+        let start = ProcessInfo.processInfo.systemUptime
+        for i in 0...inputHz {
+            let t = Double(i) / Double(inputHz)
+            manager.handleMouseMove(CGPoint(x: 200 + t * 140, y: 480), at: start + t)
+        }
+        #expect(manager.clearZones.isEmpty)
+        #expect(manager.disperseEnergy == 0)
+        #expect(manager.globalOpacity == 1)
+
+        for i in 0...inputHz / 2 {
+            let t = Double(i) / Double(inputHz)
+            manager.handleMouseMove(CGPoint(x: 340 + t * 1600, y: 480), at: start + 2 + t)
+        }
+        #expect(manager.disperseEnergy == 35)
+        try #require(manager.clearZones.count == 1)
+        let sweep = manager.clearZones[0].weatherRenderZone
+        let began = try #require(sweep.createdAt)
+        #expect(sweep.fogStrength(at: began) > 0)
+        #expect(abs(sweep.fogStrength(at: began.addingTimeInterval(0.5)) - sweep.strength / 2) < 0.001)
+        #expect(sweep.fogStrength(at: began.addingTimeInterval(1)) == 0)
+
+        // Re-entering far from the exit is a new pointer sequence.
+        manager.endPointerInteraction()
+        manager.handleMouseMove(CGPoint(x: 10, y: 10), at: start + 3)
+        #expect(manager.clearZones.count == 1)
+        #expect(manager.disperseEnergy == 35)
+        manager.resetDisperseState(for: .rainy)
+        manager.handleMouseMove(CGPoint(x: 10, y: 10), at: start + 4)
+        #expect(manager.clearZones.count == 1, "Rain still responds to ordinary pointer motion")
+    }
+
+    @Test func fogRecognizesACoalescedSweepWithoutCountingAPauseOrTeleport() {
+        let manager = InteractiveClearManager(automaticallyStarts: false)
+        manager.resetDisperseState(for: .foggy)
+        let start = ProcessInfo.processInfo.systemUptime
+        // Coordinates and callback intervals observed on the native dashboard.
+        for (elapsed, x) in [(0.0, 435.0), (1.687, 438.0), (1.842, 800.0), (2.006, 1164.0)] {
+            manager.handleMouseMove(CGPoint(x: x, y: 432), at: start + elapsed)
+        }
+        #expect(manager.disperseEnergy == 35)
+        #expect(manager.clearZones.count == 1)
+
+        manager.resetDisperseState(for: .foggy)
+        for (elapsed, x) in [(0.0, 30.0), (1.0, 900.0), (1.17, 915.0), (1.34, 930.0)] {
+            manager.handleMouseMove(CGPoint(x: x, y: 432), at: start + 3 + elapsed)
+        }
+        #expect(manager.disperseEnergy == 0)
+        #expect(manager.clearZones.isEmpty)
+    }
+
+    @Test func aWeakClearZoneNeverIntensifiesDuringRecovery() {
+        var patch = DynamicClearZone(center: .zero, radius: 80, strength: 0.25, maxLifetime: 4)
+        patch.update(deltaTime: 1)
+        #expect(abs(patch.strength - 0.1875) < 0.0001)
+        patch.update(deltaTime: 3)
+        #expect(patch.strength == 0)
+    }
+
+    private func alphaFrame(_ fog: FullScreenFogRenderer, zones: [WeatherRainClearZone] = []) throws -> [UInt8] {
+        let canvas = Canvas { context, size in
+            fog.render(context: &context, in: size, clearZones: zones)
+        }
+        .frame(width: CGFloat(width), height: CGFloat(height))
+        let image = try #require(ImageRenderer(content: canvas).cgImage)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let bitmap = try #require(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                bitsPerComponent: 8, bytesPerRow: width,
+                                                space: CGColorSpaceCreateDeviceGray(),
+                                                bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+            bitmap.draw(image, in: bounds)
+        }
+        return pixels
+    }
 }
 
 @MainActor

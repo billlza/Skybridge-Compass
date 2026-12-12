@@ -21,12 +21,13 @@ public struct SystemMonitorView: View {
     @StateObject private var settingsManager = SettingsManager.shared
     
     @State private var isMonitoring = false
+    @State private var explicitlyStopped = false
     @State private var systemLoad: Double = 0.0
     @State private var overallHealth: String = "正常"
     @State private var thermalStatus: String = "正常"
     @State private var helperInstalled: Bool = false
-    @State private var pollingStarted: Bool = false
-    @State private var hasInitializedMonitoring = false
+    @State private var sampleSubscription: AnyCancellable?
+    @State private var visibleSampleTime: Date?
     
     private let logger = Logger(subsystem: "SkyBridgeCore", category: "SystemMonitorView")
     
@@ -134,12 +135,12 @@ public struct SystemMonitorView: View {
     }
 
     private func formatTemperature(_ value: Double, state: MetricState) -> String {
-        let valueText = value > 0 ? "\(String(format: "%.1f", value))°C" : nil
+        let valueText = value.isFinite && (-10...130).contains(value) ? "\(String(format: "%.1f", value))°C" : nil
         return formatNumericMetric(valueText, state: state)
     }
 
     private func formatPower(_ value: Double, state: MetricState) -> String {
-        let valueText = value > 0 ? "\(String(format: "%.1f", value))W" : nil
+        let valueText = value.isFinite && value >= 0 ? "\(String(format: "%.1f", value))W" : nil
         return formatNumericMetric(valueText, state: state)
     }
 
@@ -199,7 +200,7 @@ public struct SystemMonitorView: View {
     }
 
     private func formatFanRPM(_ fans: [Int], state: MetricState) -> String {
-        let valueText = fans.isEmpty ? nil : "\(fans.first ?? 0) RPM"
+        let valueText = fans.isEmpty ? nil : fans.map(String.init).joined(separator: " / ") + " RPM"
         return formatNumericMetric(valueText, state: state)
     }
 
@@ -246,26 +247,10 @@ public struct SystemMonitorView: View {
             liveSnapshotPanel
                 .padding()
         }
+        .skyBridgeContentGlassViewport()
         .task {
-            guard !hasInitializedMonitoring else { return }
-            hasInitializedMonitoring = true
             await initializeAndStartMonitoring()
             helperInstalled = HelperInstaller.isHelperInstalled()
-        }
-        .task {
-            if pollingStarted { return }
-            pollingStarted = true
-            for await _ in Timer.publish(every: 1.0, on: .main, in: .common).autoconnect().values {
-                if let monitor = systemPerformanceMonitor, monitor.isMonitoring {
-                    if !isMonitoring {
-                        isMonitoring = true
-                        logger.info("✅ 系统监控已自动启动")
-                    }
-                    updateSystemData()
-                } else if isMonitoring && systemPerformanceMonitor?.isMonitoring == false {
-                    isMonitoring = false
-                }
-            }
         }
         .onDisappear {
             suspendViewMonitoring()
@@ -278,7 +263,7 @@ public struct SystemMonitorView: View {
             advancedMonitoringNotice
             monitoringModeCard
 
-            if let monitor = systemPerformanceMonitor, isMonitoring {
+            if let monitor = systemPerformanceMonitor, isMonitoring, visibleSampleTime != nil {
                 if hasEnabledMonitorDisplayMetric {
                     liveSnapshotMetrics(for: monitor)
                     liveSnapshotHighlights(for: monitor)
@@ -300,25 +285,18 @@ public struct SystemMonitorView: View {
             }
         }
         .padding(24)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
-        )
+        .skyBridgeContentGlass(cornerRadius: 24)
     }
 
     private var liveSnapshotHeader: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Live Snapshot")
+                Text(monitorLabel("title"))
                     .font(.title2)
                     .fontWeight(.bold)
-                Text("Unified monitor view for current health, load, network and thermal headroom.")
+                Text(monitorLabel("summary"))
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
@@ -327,87 +305,100 @@ public struct SystemMonitorView: View {
                 Label(
                     isMonitoring
                         ? LocalizationManager.shared.localizedString("monitor.status.monitoring")
-                        : LocalizationManager.shared.localizedString("monitor.status.initializing"),
+                        : explicitlyStopped ? monitorLabel("paused") : LocalizationManager.shared.localizedString("monitor.status.initializing"),
                     systemImage: "dot.radiowaves.left.and.right"
                 )
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background((isMonitoring ? Color.green : Color.gray).opacity(0.16), in: Capsule())
-                .foregroundColor(isMonitoring ? .green : .secondary)
+                .foregroundStyle(.primary)
 
                 if isMonitoring {
                     Button(action: stopMonitoring) {
-                        Label(LocalizationManager.shared.localizedString("monitor.action.stop"), systemImage: "stop.circle.fill")
-                            .foregroundColor(.red)
+                        Label {
+                            Text(LocalizationManager.shared.localizedString("monitor.action.stop"))
+                        } icon: {
+                            Image(systemName: "stop.circle.fill").foregroundStyle(.red)
+                        }
                     }
-                    .buttonStyle(.borderless)
+                    .skyBridgeSecondaryButton()
                 }
             }
         }
     }
 
+    private func monitorLabel(_ key: String) -> String {
+        LocalizationManager.shared.localizedString("monitor.live." + key)
+    }
+
+    private func usage(_ number: Double?) -> String {
+        number.map { String(format: "%.1f%%", $0) } ?? monitorLabel("noSample")
+    }
+
     private func liveSnapshotMetrics(for monitor: SystemPerformanceMonitor) -> some View {
-        LazyVGrid(
-            columns: [
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12)
-            ],
-            spacing: 12
-        ) {
-            liveSnapshotMetricCard(
-                title: "CPU",
-                value: String(format: "%.1f%%", monitor.cpuUsage),
-                subtitle: "System load",
-                color: loadColor,
-                icon: "cpu"
-            )
-            liveSnapshotMetricCard(
-                title: "Memory",
-                value: String(format: "%.1f%%", monitor.memoryUsage),
-                subtitle: "Pressure",
-                color: .blue,
-                icon: "memorychip"
-            )
-            liveSnapshotMetricCard(
-                title: "Bandwidth",
-                value: String(format: "%.2f Mbps", monitor.networkThroughputMbps),
-                subtitle: "Live traffic",
-                color: .green,
-                icon: "network"
-            )
-            liveSnapshotMetricCard(
-                title: "Thermal",
-                value: formatTemperature(max(monitor.cpuTemperature, monitor.gpuTemperature), state: preferredTemperatureState(for: monitor)),
-                subtitle: thermalStatus,
-                color: thermalColor,
-                icon: "thermometer"
-            )
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+            if settingsManager.showMonitorCPU {
+                liveSnapshotMetricCard(title: "CPU", value: usage(monitor.kernel.cpuPercent),
+                    subtitle: monitorLabel("cpuInterval"), color: loadColor, icon: "cpu")
+            }
+            if settingsManager.showMonitorMemory {
+                let memory = monitor.kernel
+                let fraction = memory.usedMemoryBytes.map {
+                    String(format: "%.1f / %.1f GiB", Double($0) / 1_073_741_824, Double(memory.totalMemoryBytes) / 1_073_741_824)
+                } ?? monitorLabel("noSample")
+                liveSnapshotMetricCard(title: monitorLabel("memory"), value: usage(memory.memoryPercent),
+                    subtitle: fraction, color: .blue, icon: "memorychip")
+            }
+            if settingsManager.showMonitorDisk {
+                liveSnapshotMetricCard(title: monitorLabel("disk"), value: usage(monitor.measuredDisk),
+                    subtitle: monitorLabel("volume"), color: .indigo, icon: "internaldrive")
+            }
+            if settingsManager.showMonitorNetwork {
+                liveSnapshotMetricCard(title: monitorLabel("throughput"),
+                    value: monitor.measuredNetwork.map { String(format: "%.2f Mbps", $0.total) } ?? monitorLabel("noSample"),
+                    subtitle: monitor.networkInterfaces.isEmpty ? monitorLabel("primary") : monitor.networkInterfaces,
+                    color: .green, icon: "network")
+            }
+            liveSnapshotMetricCard(title: "GPU", value: formatPercentCompact(monitor.gpuUsage, state: monitor.gpuUsageState),
+                subtitle: metricSourceText(monitor.gpuUsageState.source), color: .purple, icon: "cpu")
+            if settingsManager.showMonitorTemperature {
+                liveSnapshotMetricCard(title: monitorLabel("thermalPressure"), value: thermalStatus,
+                    subtitle: "macOS", color: thermalColor, icon: "thermometer")
+            }
         }
     }
 
     private func liveSnapshotHighlights(for monitor: SystemPerformanceMonitor) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            liveSnapshotInsightRow(
-                title: "Overall Health",
-                detail: overallHealth,
-                caption: "Aggregates CPU, memory, disk and thermal headroom.",
-                color: healthColor
-            )
-            liveSnapshotInsightRow(
-                title: "Thermal Envelope",
-                detail: thermalStatus,
-                caption: "CPU \(formatTemperature(monitor.cpuTemperature, state: monitor.cpuTemperatureState)) • GPU \(formatTemperature(monitor.gpuTemperature, state: monitor.gpuTemperatureState))",
-                color: thermalColor
-            )
-            liveSnapshotInsightRow(
-                title: "Cooling + Transport",
-                detail: "Fan \(formatFanRPM(monitor.fanSpeed, state: monitor.fanState))",
-                caption: "Network throughput \(String(format: "%.2f", monitor.networkThroughputMbps)) Mbps",
-                color: .cyan
-            )
+            liveSnapshotInsightRow(title: monitorLabel("resources"), detail: overallHealth,
+                caption: monitorLabel("thresholds"), color: healthColor)
+            if settingsManager.showMonitorMemory {
+                let pressure = monitor.kernel.pressure
+                liveSnapshotInsightRow(title: monitorLabel("memoryPressure"),
+                    detail: pressure.map { monitorLabel($0 == 1 ? "normal" : $0 == 2 ? "elevated" : "critical") } ?? monitorLabel("noSample"),
+                    caption: monitorLabel("memoryPressureSource"), color: pressure == 4 ? .red : pressure == 2 ? .orange : .blue)
+            }
+            if settingsManager.showMonitorTemperature {
+                liveSnapshotInsightRow(title: monitorLabel("dieTemperature"),
+                    detail: "CPU " + formatTemperature(monitor.cpuTemperature, state: monitor.cpuTemperatureState)
+                        + " · GPU " + formatTemperature(monitor.gpuTemperature, state: monitor.gpuTemperatureState),
+                    caption: monitorLabel("temperatureSource"), color: thermalColor)
+            }
+            if settingsManager.showMonitorFanSpeed {
+                liveSnapshotInsightRow(title: monitorLabel("fans"), detail: formatFanRPM(monitor.fanSpeed, state: monitor.fanState),
+                    caption: monitorLabel("fanSource"), color: .cyan)
+            }
+            if settingsManager.showMonitorNetwork, let rate = monitor.measuredNetwork {
+                liveSnapshotInsightRow(title: monitorLabel("traffic"), detail: String(format: "↓ %.2f · ↑ %.2f Mbps", rate.download, rate.upload),
+                    caption: monitorLabel("primary"), color: .green)
+            }
+            if monitor.monitoringMode == .expertPrivate {
+                liveSnapshotInsightRow(title: monitorLabel("power"),
+                    detail: monitor.powerReadings.isEmpty ? formatPower(monitor.gpuPower, state: monitor.gpuPowerState) :
+                        monitor.powerReadings.map { $0.component.rawValue.uppercased() + " " + formatPowerReading($0, monitor: monitor) }.joined(separator: " · "),
+                    caption: monitorLabel("powerSource"), color: .orange)
+            }
         }
     }
 
@@ -415,27 +406,26 @@ public struct SystemMonitorView: View {
         let points = Array(monitor.historyPoints.suffix(20))
 
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Trend")
+            Text(monitorLabel("trend"))
                 .font(.headline)
             if points.isEmpty {
                 Text(LocalizationManager.shared.localizedString("monitor.noData"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
             } else {
                 Chart {
                     ForEach(points) { point in
-                        LineMark(
-                            x: .value("Time", point.timestamp),
-                            y: .value("CPU", point.cpuUsage)
-                        )
-                        .foregroundStyle(.orange)
-
-                        LineMark(
-                            x: .value("Time", point.timestamp),
-                            y: .value("Memory", point.memoryUsage)
-                        )
-                        .foregroundStyle(.blue)
+                        if settingsManager.showMonitorCPU {
+                            LineMark(x: .value("Time", point.timestamp), y: .value("CPU", point.cpuUsage),
+                                     series: .value("Metric", "CPU"))
+                                .foregroundStyle(.orange)
+                        }
+                        if settingsManager.showMonitorMemory {
+                            LineMark(x: .value("Time", point.timestamp), y: .value("Memory", point.memoryUsage),
+                                     series: .value("Metric", "Memory"))
+                                .foregroundStyle(.blue)
+                        }
                     }
                 }
                 .chartLegend(.visible)
@@ -443,10 +433,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.black.opacity(0.08))
-        )
+        .skyBridgeContentGlass(cornerRadius: 18, reading: true)
     }
 
     private var liveSnapshotStatusStrip: some View {
@@ -463,7 +450,7 @@ public struct SystemMonitorView: View {
             )
             liveSnapshotStatusPill(
                 title: LocalizationManager.shared.localizedString("monitor.indicator.load"),
-                value: "\(String(format: "%.0f", systemLoad))%",
+                value: systemPerformanceMonitor?.kernel.loadAvailable == true ? "\(String(format: "%.0f", systemLoad))%" : monitorLabel("noSample"),
                 color: loadColor
             )
         }
@@ -480,25 +467,22 @@ public struct SystemMonitorView: View {
             diagnosticRow(title: "Fan", detail: metricDiagnosticText(monitor.fanState))
         }
         .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.black.opacity(0.08))
-        )
+        .skyBridgeContentGlass(cornerRadius: 18, reading: true)
     }
 
     private var liveSnapshotWaitingState: some View {
         VStack(spacing: 16) {
-            ProgressView()
-                .scaleEffect(1.4)
-                .padding(.top, 8)
-
-            Text(LocalizationManager.shared.localizedString("monitor.waiting.cpuStable"))
-                .font(.headline)
-
-            Text(LocalizationManager.shared.localizedString("monitor.waiting.tip"))
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
+            if explicitlyStopped {
+                Button(monitorLabel("start")) {
+                    explicitlyStopped = false
+                    systemPerformanceMonitor?.startMonitoring(afterDelay: 0)
+                }
+                .skyBridgeSecondaryButton()
+            } else {
+                ProgressView()
+                Text(monitorLabel("firstSample"))
+                    .foregroundStyle(Color.skyBridgePanelSecondary)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 320)
     }
@@ -510,19 +494,16 @@ public struct SystemMonitorView: View {
                 .font(.title3.weight(.semibold))
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Text(value)
                 .font(.title3.weight(.bold))
             Text(subtitle)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(color.opacity(0.10))
-        )
+        .skyBridgeContentGlass(cornerRadius: 18, reading: true)
     }
 
     private func liveSnapshotInsightRow(title: String, detail: String, caption: String, color: Color) -> some View {
@@ -539,25 +520,22 @@ public struct SystemMonitorView: View {
                     Spacer()
                     Text(detail)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(color)
+                        .foregroundStyle(.primary)
                 }
                 Text(caption)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.black.opacity(0.06))
-        )
+        .skyBridgeContentGlass(cornerRadius: 18, reading: true)
     }
 
     private func liveSnapshotStatusPill(title: String, value: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Text(value)
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(color)
@@ -565,10 +543,7 @@ public struct SystemMonitorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(color.opacity(0.10))
-        )
+        .skyBridgeContentGlass(cornerRadius: 16, reading: true)
     }
 
     private func diagnosticRow(title: String, detail: String) -> some View {
@@ -578,55 +553,51 @@ public struct SystemMonitorView: View {
             Spacer()
             Text(detail)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .multilineTextAlignment(.trailing)
         }
     }
 
-    private func preferredTemperatureState(for monitor: SystemPerformanceMonitor) -> MetricState {
-        if monitor.cpuTemperatureState.availability != .unavailable {
-            return monitor.cpuTemperatureState
-        }
-        return monitor.gpuTemperatureState
-    }
-    
  // MARK: - 子视图组件
     
  // 高级监控提示
+    private var needsSensorHelp: Bool {
+        guard !helperInstalled, let monitor = systemPerformanceMonitor, monitor.monitoringMode == .expertPrivate,
+              visibleSampleTime != nil else { return false }
+        return [monitor.cpuTemperatureState, monitor.gpuTemperatureState, monitor.fanState, monitor.gpuPowerState]
+            .contains { $0.availability == .unavailable }
+    }
+
     @ViewBuilder
     private var advancedMonitoringNotice: some View {
 // 根据是否已安装 Helper 显示提示，避免在视图构建期间做 XPC 调用
-            if !helperInstalled {
+            if needsSensorHelp {
                 HStack(alignment: .center, spacing: 12) {
                     Image(systemName: "shield.lefthalf.filled")
                         .foregroundColor(.orange)
                     Text(LocalizationManager.shared.localizedString("monitor.helper.suggest"))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                     Spacer()
                     Button(LocalizationManager.shared.localizedString("monitor.helper.enable")) { enableAdvancedMonitoring() }
+                        .skyBridgeSecondaryButton()
                 }
                 .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(.ultraThinMaterial)
-                )
-            } else {
+                .skyBridgeContentGlass(cornerRadius: 10, reading: true)
+            } else if helperInstalled {
  // 提供卸载入口
                 HStack(alignment: .center, spacing: 12) {
                     Image(systemName: "externaldrive.fill.trianglebadge.exclamationmark")
                         .foregroundColor(.red)
                     Text(LocalizationManager.shared.localizedString("monitor.helper.uninstall.tip"))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                     Spacer()
                     Button(LocalizationManager.shared.localizedString("monitor.helper.uninstall")) { uninstallAdvancedMonitoring() }
+                        .skyBridgeSecondaryButton()
                 }
                 .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(.ultraThinMaterial)
-                )
+                .skyBridgeContentGlass(cornerRadius: 10, reading: true)
             }
     }
 
@@ -635,19 +606,20 @@ public struct SystemMonitorView: View {
         HStack(spacing: 12) {
             Text(LocalizationManager.shared.localizedString("monitor.mode.title"))
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Picker("", selection: modeSelection) {
                 Text(modeLabel(.standardPublic)).tag(MonitoringMode.standardPublic)
                 Text(modeLabel(.expertPrivate)).tag(MonitoringMode.expertPrivate)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
+            if !helperInstalled, !needsSensorHelp {
+                Button(monitorLabel("optionalService"), action: enableAdvancedMonitoring)
+                    .skyBridgeSecondaryButton()
+            }
         }
         .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 10, reading: true)
     }
 
     private var hasEnabledMonitorDisplayMetric: Bool {
@@ -665,14 +637,11 @@ public struct SystemMonitorView: View {
                 .font(.headline)
             Text(LocalizationManager.shared.localizedString("settings.systemMonitor.display.noneEnabled.detail"))
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  /// 系统概览卡片
@@ -702,7 +671,7 @@ public struct SystemMonitorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("CPU")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             Text("\(String(format: "%.1f", monitor.cpuUsage))%")
                                 .font(.title3)
                                 .fontWeight(.medium)
@@ -714,7 +683,7 @@ public struct SystemMonitorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("内存")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             Text("\(String(format: "%.1f", monitor.memoryUsage))%")
                                 .font(.title3)
                                 .fontWeight(.medium)
@@ -725,7 +694,7 @@ public struct SystemMonitorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("磁盘")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             Text("\(String(format: "%.1f", monitor.diskUsage))%")
                                 .font(.title3)
                                 .fontWeight(.medium)
@@ -736,7 +705,7 @@ public struct SystemMonitorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("网络")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             Text("\(String(format: "%.2f", monitor.networkThroughputMbps)) Mbps")
                                 .font(.title3)
                                 .fontWeight(.medium)
@@ -748,7 +717,7 @@ public struct SystemMonitorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("GPU")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             Text(formatPercentCompact(monitor.gpuUsage, state: monitor.gpuUsageState))
                                 .font(.title3)
                                 .fontWeight(.medium)
@@ -760,7 +729,7 @@ public struct SystemMonitorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("系统负载")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             let cpuCount = Double(ProcessInfo.processInfo.activeProcessorCount)
                             let normalized = (monitor.loadAverage1Min / max(cpuCount, 1.0)) * 100.0
                             Text("\(String(format: "%.1f", min(max(normalized, 0.0), 100.0)))%")
@@ -772,10 +741,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  /// 详细监控卡片
@@ -851,10 +817,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  /// 内存详情卡片
@@ -889,10 +852,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 
     private var diskDetailCard: some View {
@@ -918,10 +878,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 
     private var networkDetailCard: some View {
@@ -947,10 +904,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  /// GPU详细卡片
@@ -981,10 +935,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  /// 散热详情卡片
@@ -1029,10 +980,7 @@ public struct SystemMonitorView: View {
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  /// 系统状态指示器
@@ -1045,7 +993,7 @@ public struct SystemMonitorView: View {
                     .frame(width: 12, height: 12)
                 Text(LocalizationManager.shared.localizedString("monitor.indicator.health"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                 Text(overallHealth)
                     .font(.caption)
                     .fontWeight(.medium)
@@ -1058,7 +1006,7 @@ public struct SystemMonitorView: View {
                     .frame(width: 12, height: 12)
                 Text(LocalizationManager.shared.localizedString("monitor.indicator.thermal"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                 Text(thermalStatus)
                     .font(.caption)
                     .fontWeight(.medium)
@@ -1071,17 +1019,14 @@ public struct SystemMonitorView: View {
                     .frame(width: 12, height: 12)
                 Text(LocalizationManager.shared.localizedString("monitor.indicator.load"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                 Text("\(String(format: "%.0f", systemLoad))%")
                     .font(.caption)
                     .fontWeight(.medium)
             }
         }
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 
     @ViewBuilder
@@ -1155,10 +1100,7 @@ public struct SystemMonitorView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 220)
             .padding()
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(.ultraThinMaterial)
-            )
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         }
     }
 
@@ -1209,10 +1151,7 @@ public struct SystemMonitorView: View {
         }
         .font(.caption)
         .padding()
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
  // MARK: - 颜色计算
@@ -1220,16 +1159,10 @@ public struct SystemMonitorView: View {
  /// 健康状态颜色
     private var healthColor: Color {
         switch overallHealth {
-        case LocalizationManager.shared.localizedString("health.excellent"):
-            return .green
-        case LocalizationManager.shared.localizedString("health.good"):
-            return .blue
-        case LocalizationManager.shared.localizedString("health.fair"):
-            return .yellow
-        case LocalizationManager.shared.localizedString("health.caution"):
-            return .orange
-        default:
-            return .red
+        case monitorLabel("within"): return .green
+        case monitorLabel("elevated"): return .orange
+        case monitorLabel("exceeded"): return .red
+        default: return .secondary
         }
     }
     
@@ -1282,16 +1215,25 @@ public struct SystemMonitorView: View {
         systemPerformanceMonitor = monitor
         
  // ✅ 自动启动监控（延迟启动，等待CPU负载平稳）
-        monitor.startMonitoring(afterDelay: 10.0)
+        if !explicitlyStopped { monitor.startMonitoring(afterDelay: 0) }
         
  // 监听监控状态变化
         observeMonitoringStatus()
         
-        logger.info("✅ SystemPerformanceMonitor初始化完成，将在10秒后自动启动")
+        logger.info("✅ SystemPerformanceMonitor视图已绑定")
     }
     
  /// 监听监控状态
-    private func observeMonitoringStatus() {}
+    private func observeMonitoringStatus() {
+        guard let monitor = systemPerformanceMonitor else { return }
+        sampleSubscription = monitor.$lastSampleTime.combineLatest(monitor.$isMonitoring)
+            .receive(on: DispatchQueue.main)
+            .sink { sampledAt, running in
+                isMonitoring = running
+                visibleSampleTime = sampledAt
+                if running { updateSystemData() }
+            }
+    }
     
  /// 启用高级监控（使用现代 SMAppService API 安装 Helper）
     private func enableAdvancedMonitoring() {
@@ -1345,7 +1287,8 @@ public struct SystemMonitorView: View {
  /// 暂停当前视图的本地轮询；共享 SystemPerformanceMonitor 生命周期由 PerformanceModeManager 持有。
     private func suspendViewMonitoring() {
         isMonitoring = false
-        pollingStarted = false
+        sampleSubscription?.cancel()
+        sampleSubscription = nil
         logger.info("⏸️ 系统监控视图轮询已暂停")
     }
 
@@ -1353,6 +1296,7 @@ public struct SystemMonitorView: View {
     private func stopMonitoring() {
         guard isMonitoring else { return }
 
+        explicitlyStopped = true
         isMonitoring = false
         systemPerformanceMonitor?.stopMonitoring()
 
@@ -1361,87 +1305,26 @@ public struct SystemMonitorView: View {
     
  /// 更新热状态
     private func updateThermalStatus(monitor: SystemPerformanceMonitor) {
-        let tempStates = [monitor.cpuTemperatureState, monitor.gpuTemperatureState]
-        if tempStates.allSatisfy({ $0.availability == .unavailable }) {
-            thermalStatus = LocalizationManager.shared.localizedString("monitor.metric.availability.unavailable")
-            return
+        let key: String
+        switch monitor.kernel.thermal {
+        case .nominal: key = "thermal.nominal"
+        case .fair: key = "thermal.fair"
+        case .serious: key = "thermal.serious"
+        case .critical: key = "thermal.critical"
+        @unknown default: key = "common.unknown"
         }
-        if tempStates.allSatisfy({ $0.availability == .stale }) {
-            thermalStatus = LocalizationManager.shared.localizedString("monitor.metric.availability.stale")
-            return
-        }
-        let maxTemp = max(monitor.cpuTemperature, monitor.gpuTemperature)
-        
-        switch maxTemp {
-        case 0..<45:
-            thermalStatus = LocalizationManager.shared.localizedString("thermal.low")
-        case 45..<65:
-            thermalStatus = LocalizationManager.shared.localizedString("thermal.nominal")
-        case 65..<80:
-            thermalStatus = LocalizationManager.shared.localizedString("thermal.fair")
-        case 80..<90:
-            thermalStatus = LocalizationManager.shared.localizedString("thermal.serious")
-        default:
-            thermalStatus = LocalizationManager.shared.localizedString("thermal.critical")
-        }
+        thermalStatus = LocalizationManager.shared.localizedString(key)
     }
-    
- /// 更新整体健康状态
-    private func updateOverallHealth(monitor: SystemPerformanceMonitor) {
-        var healthScore = 100.0
-        
- // 根据CPU使用率扣分
-        if monitor.cpuUsage > 80 {
-            healthScore -= 30
-        } else if monitor.cpuUsage > 60 {
-            healthScore -= 15
-        } else if monitor.cpuUsage > 40 {
-            healthScore -= 5
-        }
-        
-// 根据内存使用率扣分
-        if monitor.memoryUsage > 85 {
-            healthScore -= 20
-        } else if monitor.memoryUsage > 70 {
-            healthScore -= 10
-        }
 
-        if monitor.diskUsage > settingsManager.diskThreshold {
-            healthScore -= 15
-        } else if monitor.diskUsage > 80 {
-            healthScore -= 8
+    private func updateOverallHealth(monitor: SystemPerformanceMonitor) {
+        guard let cpu = monitor.kernel.cpuPercent, let memory = monitor.kernel.memoryPercent,
+              let disk = monitor.measuredDisk, let pressure = monitor.kernel.pressure else {
+            overallHealth = monitorLabel("noSample")
+            return
         }
-        
- // 根据GPU使用率扣分
-        if monitor.gpuUsage > 90 {
-            healthScore -= 15
-        }
-        
- // 根据热状态扣分
-        switch thermalStatus {
-        case "过热":
-            healthScore -= 25
-        case "偏热":
-            healthScore -= 10
-        case "危险":
-            healthScore -= 50
-        default:
-            break
-        }
-        
- // 确定健康状态
-        switch healthScore {
-        case 90...100:
-            overallHealth = LocalizationManager.shared.localizedString("health.excellent")
-        case 75..<90:
-            overallHealth = LocalizationManager.shared.localizedString("health.good")
-        case 60..<75:
-            overallHealth = LocalizationManager.shared.localizedString("health.fair")
-        case 40..<60:
-            overallHealth = LocalizationManager.shared.localizedString("health.caution")
-        default:
-            overallHealth = LocalizationManager.shared.localizedString("health.warning")
-        }
+        let overloaded = cpu >= settingsManager.cpuThreshold || memory >= settingsManager.memoryThreshold
+            || disk >= settingsManager.diskThreshold || pressure >= 4 || monitor.kernel.thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        overallHealth = monitorLabel(overloaded ? "exceeded" : pressure == 2 || monitor.kernel.thermal == .fair ? "elevated" : "within")
     }
 }
 

@@ -16,7 +16,7 @@ packages:
     path: ..
   WebRTC:
     url: https://github.com/stasel/WebRTC
-    exactVersion: 150.0.0
+    exactVersion: 158.0.0
   SkyBridgeCameraKitLocal:
     path: ../Packages/SkyBridgeCameraKit
   SkyBridgeWeatherRenderingLocal:
@@ -30,7 +30,7 @@ targets:
       path: "SkyBridgeCompassiOS/Supporting Files/Info.plist"
       properties:
         CFBundleShortVersionString: "1.0.2"
-        CFBundleVersion: "23"
+        CFBundleVersion: "31"
         CFBundleURLTypes:
           - CFBundleURLName: com.skybridge.compass.ios
             CFBundleURLSchemes:
@@ -173,7 +173,7 @@ targets:
       path: "Widgets/Info.plist"
       properties:
         CFBundleShortVersionString: "1.0.2"
-        CFBundleVersion: "23"
+        CFBundleVersion: "31"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     sources:

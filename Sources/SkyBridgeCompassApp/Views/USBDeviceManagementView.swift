@@ -35,7 +35,7 @@ struct USBDeviceManagementView: View {
                         if let lastScan = lastScanTime {
                             Text(String(format: LocalizationManager.shared.localizedString("usb.lastScan"), dateFormatter.string(from: lastScan)))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                     }
                     
@@ -49,10 +49,11 @@ struct USBDeviceManagementView: View {
                             Text(LocalizationManager.shared.localizedString("action.refresh"))
                         }
                     }
+                    .skyBridgeSecondaryButton()
                     .disabled(isScanning)
                 }
                 .padding()
-                .background(.ultraThinMaterial)
+                .skyBridgeContentGlass(cornerRadius: 14, reading: true)
                 
                 Divider()
                 
@@ -62,15 +63,15 @@ struct USBDeviceManagementView: View {
  // 设备统计卡片
                         deviceStatsCards
                         if let error = usbManager.lastScanError {
-                            Text(String(localized: "设备扫描失败，当前显示上次记录：") + error).foregroundStyle(.red)
+                            inventoryWarning(String(localized: "设备扫描失败，当前显示上次记录：") + error)
                         }
                         if let usbInventoryError {
-                            Text(usbInventoryError).foregroundStyle(.red)
+                            inventoryWarning(usbInventoryError)
                         }
                         ForEach(appleUSBDevices, id: \.udid) { device in
                             USBPeerConnectionRow(udid: device.udid)
                         }
-                        if let androidInventoryError { Text(androidInventoryError).foregroundStyle(.red) }
+                        if let androidInventoryError { inventoryWarning(androidInventoryError) }
                         AndroidUSBConnectionView(devices: androidUSBDevices,
                             inventoryCurrent: !isScanning && androidInventoryError == nil,
                             refreshDevices: refreshDevices)
@@ -84,14 +85,8 @@ struct USBDeviceManagementView: View {
                     }
                     .padding(20)
                 }
-                .background(
-                    themeConfiguration.cardBackgroundMaterial,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(themeConfiguration.borderColor, lineWidth: 1)
-                )
+                .skyBridgeContentGlassViewport()
+                .skyBridgeContentGlass(cornerRadius: 18)
                 .padding(16)
             }
         }
@@ -142,11 +137,23 @@ struct USBDeviceManagementView: View {
     
  // MARK: - 空状态视图
     
+    private func inventoryWarning(_ message: String) -> some View {
+        Label {
+            Text(message).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .font(.callout)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .skyBridgeContentGlass(cornerRadius: 10, reading: true)
+    }
+
     private var emptyStateView: some View {
         VStack(spacing: 16) {
             Image(systemName: "cable.connector")
                 .font(.system(size: 48))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             
             Text(LocalizationManager.shared.localizedString("usb.empty.title"))
                 .font(.title2)
@@ -154,7 +161,7 @@ struct USBDeviceManagementView: View {
             
             Text(LocalizationManager.shared.localizedString("usb.empty.subtitle"))
                 .font(.body)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -283,7 +290,7 @@ private struct USBPeerConnectionRow: View {
                     .foregroundStyle(.green)
                     .accessibilityIdentifier("usb.connected.\(udid)")
                 if let suite = active.connection.negotiatedSuiteName {
-                    Text(suite).font(.caption).foregroundStyle(.secondary)
+                    Text(suite).font(.caption).foregroundStyle(Color.skyBridgePanelSecondary)
                 }
             } else {
                 HStack {
@@ -307,17 +314,17 @@ private struct USBPeerConnectionRow: View {
             }
             if peers.isEmpty && activeUSBPeer == nil {
                 Text(String(localized: "先在设备管理中完成配对，再选择此 USB 连接。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Color.skyBridgePanelSecondary)
             }
             if let outcome, activeUSBPeer == nil {
                 Text(outcome).font(.callout).foregroundStyle(failed ? .red : .secondary)
             }
             DisclosureGroup(LocalizationManager.shared.localizedString("usb.connection.details")) {
-                Text("USB · \(udid)").font(.caption).foregroundStyle(.secondary)
+                Text("USB · \(udid)").font(.caption).foregroundStyle(Color.skyBridgePanelSecondary)
             }
         }
         .padding(16)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
         .task(id: udid) { await identifyKnownCablePeer() }
     }
 
@@ -404,15 +411,11 @@ struct USBStatCard: View {
             
             Text(title)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding()
-        .background(themeConfiguration.cardBackgroundMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(themeConfiguration.borderColor, lineWidth: 1)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 }
 
@@ -436,7 +439,7 @@ struct DeviceCard: View {
                     
                     Text(device.deviceType.description)
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
                 
                 Spacer()
@@ -475,7 +478,7 @@ struct DeviceCard: View {
                         Text(LocalizationManager.shared.localizedString("usb.device.capabilities"))
                             .font(.caption)
                             .fontWeight(.medium)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                         
                         LazyVGrid(columns: [
                             GridItem(.adaptive(minimum: 80))
@@ -495,11 +498,7 @@ struct DeviceCard: View {
             }
         }
         .padding()
-        .background(themeConfiguration.cardBackgroundMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(themeConfiguration.borderColor, lineWidth: 1)
-        )
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
     
     private var deviceIcon: some View {
@@ -536,7 +535,7 @@ struct DeviceCard: View {
         HStack {
             Text(label + ":")
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .frame(width: 60, alignment: .leading)
             
             Text(value)

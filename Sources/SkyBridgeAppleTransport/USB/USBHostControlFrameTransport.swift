@@ -4,7 +4,7 @@ import os
 import SkyBridgeProtocolCore
 
 public enum USBHostControlFrameError: Error, Equatable, Sendable {
-    case invalidFrame, queueFull, invalidConfiguration
+    case invalidFrame, queueFull, invalidConfiguration, writeBoundaryInProgress
 }
 
 /// Existing MAIN frames over one already-open native USB logical stream. All
@@ -38,6 +38,7 @@ public final class USBHostControlFrameTransport: Sendable {
     public func belongs(to connection: USBHostMultiplexConnection) -> Bool { core.stream.belongs(to: connection) }
     var pendingFrameCount: Int { core.pendingFrameCount }
     var readInProgress: Bool { core.readInProgress }
+    var writeBoundaryReserved: Bool { core.writeBoundaryReserved }
 
     /// The complete, canonical length-prefixed frame is admitted synchronously.
     /// Native effects happen on the owned writer, outside the caller's state lock.
@@ -65,6 +66,22 @@ public final class USBHostControlFrameTransport: Sendable {
         defer { withExtendedLifetime(self) {} }
         return try await core.receiveFrame(maximumBytes: maximumBytes)
     }
+
+    /// Let the one active frame finish, then pause native admission while a
+    /// synchronous ownership transition runs. Queued frames still have to pass
+    /// their own authorization checks when the writer resumes.
+    public func withWriteBoundary<Value: Sendable>(timeout: Duration = .seconds(5),
+        _ transition: @Sendable () throws -> Value) async throws -> Value {
+        guard timeout > .zero && timeout <= .seconds(5) else { throw USBHostMultiplexError.invalidTimeout }
+        let budget = try USBMultiplexBudget(timeout)
+        try Task.checkCancellation()
+        let permit = try core.reserveWriteBoundary()
+        defer { core.releaseWriteBoundary(permit); withExtendedLifetime(self) {} }
+        try await core.awaitWriteBoundary(permit, budget: budget)
+        try Task.checkCancellation()
+        return try transition()
+    }
+
     public func close() { core.retire(USBHostMultiplexError.closed) }
     public func closeAndAwait(timeout: Duration = .seconds(5)) async throws {
         defer { withExtendedLifetime(self) {} }
@@ -127,6 +144,7 @@ private final class USBControlFrameCore: Sendable {
     private struct State: Sendable {
         var queue: [USBControlFramePending] = []
         var active: USBControlFramePending?
+        var writeBoundary: UUID?
         var bytes = 0
         var reading = false
         var failure: (any Error)?
@@ -136,6 +154,7 @@ private final class USBControlFrameCore: Sendable {
     private let readTimeout: Duration
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let writerWake = USBMultiplexWake(), deadlineWake = USBMultiplexWake(), readExit = USBMultiplexWake()
+    private let writeBoundaryWake = USBMultiplexWake()
     init(stream: USBHostMultiplexConnection.Stream, frameLimit: Int, byteLimit: Int, readTimeout: Duration) {
         self.stream = stream; self.frameLimit = frameLimit; self.byteLimit = byteLimit; self.readTimeout = readTimeout
     }
@@ -143,6 +162,40 @@ private final class USBControlFrameCore: Sendable {
     var isReady: Bool { failure == nil && !stream.isClosed }
     var pendingFrameCount: Int { state.withLock { $0.queue.count + ($0.active == nil ? 0 : 1) } }
     var readInProgress: Bool { state.withLock { $0.reading } }
+    var writeBoundaryReserved: Bool { state.withLock { $0.writeBoundary != nil } }
+
+    func reserveWriteBoundary() throws -> UUID {
+        try state.withLock { value in
+            if let error = value.failure { throw error }
+            guard !stream.isClosed else { throw USBHostMultiplexError.closed }
+            guard value.writeBoundary == nil else { throw USBHostControlFrameError.writeBoundaryInProgress }
+            let permit = UUID()
+            value.writeBoundary = permit
+            return permit
+        }
+    }
+
+    func awaitWriteBoundary(_ permit: UUID, budget: USBMultiplexBudget) async throws {
+        while true {
+            let ready = try state.withLock { value in
+                if let error = value.failure { throw error }
+                guard value.writeBoundary == permit, !stream.isClosed else { throw USBHostMultiplexError.ownerRetired }
+                try budget.check()
+                return value.active == nil
+            }
+            if ready { return }
+            guard try await writeBoundaryWake.wait(until: budget.deadline) else { throw USBHostMultiplexError.timedOut }
+        }
+    }
+
+    func releaseWriteBoundary(_ permit: UUID) {
+        let released = state.withLock { value in
+            guard value.writeBoundary == permit else { return false }
+            value.writeBoundary = nil
+            return true
+        }
+        if released { writerWake.signal() }
+    }
 
     func enqueue(_ pending: USBControlFramePending) throws {
         try state.withLock { value in
@@ -181,13 +234,13 @@ private final class USBControlFrameCore: Sendable {
         guard let owned else { return }
         // Publish failure before native cancellation/cleanup, which is a separate fact.
         for pending in owned { pending.lease.retire(cause); pending.finish(.failure(cause)) }
-        stream.close(); writerWake.signal(); deadlineWake.signal(); readExit.signal()
+        stream.close(); writerWake.signal(); deadlineWake.signal(); readExit.signal(); writeBoundaryWake.signal()
     }
 
     func writeLoop() async {
         while failure == nil {
             let pending = state.withLock { value -> USBControlFramePending? in
-                guard value.failure == nil, !value.queue.isEmpty else { return nil }
+                guard value.failure == nil, value.writeBoundary == nil, !value.queue.isEmpty else { return nil }
                 let pending = value.queue.removeFirst(); value.active = pending; return pending
             }
             guard let pending else {
@@ -211,7 +264,7 @@ private final class USBControlFrameCore: Sendable {
                 value.active = nil; value.bytes -= pending.bytes.count
                 return value.failure.map { .failure($0) } ?? result
             }
-            pending.finish(outcome); deadlineWake.signal()
+            pending.finish(outcome); deadlineWake.signal(); writeBoundaryWake.signal()
         }
     }
 

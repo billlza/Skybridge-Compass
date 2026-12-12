@@ -126,6 +126,7 @@ def main():
             data.update(provider=variant, name=name, expectedValid=reference is not None)
             observations.append(data)
     run('bridge-contract', [sys.executable, snapshot / 'check_bridge.py', '--library', out / 'strict-bridge.dylib',
+                           '--provider-lock', snapshot / 'source-lock.json',
                            '--fixtures', args.fixtures.resolve(), '--evidence', out / 'contract'])
     contract = json.loads((out / 'contract/receipt.json').read_text())
     assert contract['status'] == 'passed'

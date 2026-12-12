@@ -3,6 +3,10 @@ name: macos-release-publish
 on:
   workflow_dispatch:
     inputs:
+      major_product_update:
+        description: "Require supported-version P2P and WebRTC physical qualification for this product milestone"
+        type: boolean
+        default: false
       candidate_run_id:
         description: "macos-release-readiness run id containing the immutable signed candidate"
         required: true
@@ -268,6 +272,18 @@ jobs:
             echo "MACOS_PUBLISH_DMG_PATH=${dmg_paths[0]}"
             echo "MACOS_PUBLISH_EVIDENCE_ROOT=$evidence_root"
           } >> "$GITHUB_ENV"
+
+      - name: Recheck published baseline and mixed-version P2P and WebRTC evidence
+        env:
+          SKYBRIDGE_MAJOR_PRODUCT_UPDATE: ${{ inputs.major_product_update && 'true' || 'false' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 Scripts/check_current_apple_transfers.py \
+            --evidence-dir "$MACOS_PUBLISH_EVIDENCE_ROOT/connectivity" \
+            --candidate "$MACOS_PUBLISH_CANDIDATE_ROOT/macos-release-candidate.json"
+          bash Scripts/check_published_major_interop.sh \
+            "$MACOS_PUBLISH_EVIDENCE_ROOT/connectivity" \
+            "$MACOS_PUBLISH_CANDIDATE_ROOT/macos-release-candidate.json"
 
       - name: Validate Full Readiness Against Candidate-Bound Evidence
         env:

@@ -25,7 +25,7 @@ final class InboundFileTransferApprovalService: ObservableObject {
     private var pendingDecision: PendingDecision?
     private let decisionTimeout: Duration
 
-    init(decisionTimeout: Duration = .seconds(60)) {
+    init(decisionTimeout: Duration = .seconds(FileTransferApprovalTiming.decisionSeconds)) {
         self.decisionTimeout = decisionTimeout
     }
 

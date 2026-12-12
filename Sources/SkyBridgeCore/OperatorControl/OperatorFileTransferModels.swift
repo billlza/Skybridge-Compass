@@ -136,6 +136,51 @@ public struct OperatorTrustRecoveryRequest: Sendable {
     }
 }
 
+public struct OperatorFileRecipient: Codable, Equatable, Sendable {
+    public let device_ref: String
+    public let name: String
+    public let transport: String
+
+    public init?(recipient: FileTransferManager.Recipient) {
+        guard let ref = recipient.operatorReference else { return nil }
+        device_ref = ref
+        name = recipient.deviceName
+        switch recipient.transport {
+        case .lan: transport = "network"
+        case .usb: transport = "usb"
+        case .webRTC: transport = "webrtc"
+        }
+    }
+
+    public static func isSessionReference(_ ref: String) -> Bool {
+        let bytes = ref.utf8
+        return ref.hasPrefix("file-") && bytes.count == 69
+            && bytes.dropFirst(5).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    public static func resolve(_ ref: String, among current: [FileTransferManager.Recipient]) throws -> FileTransferManager.Recipient {
+        let matches = current.filter { $0.operatorReference == ref }
+        guard matches.count == 1, let selected = matches.first else {
+            throw CrossnetControlFailure.sessionMutationRejected("file_recipient_no_longer_current")
+        }
+        return selected
+    }
+}
+
+public struct OperatorFileRecipientsResult: Codable, Equatable, Sendable {
+    public let runtime_target: String
+    public let recipients: [OperatorFileRecipient]
+
+    public init(_ current: [FileTransferManager.Recipient]) throws {
+        let entries = current.compactMap(OperatorFileRecipient.init)
+        guard Set(entries.map(\.device_ref)).count == entries.count else {
+            throw CrossnetControlFailure.internalError("ambiguous file recipient references")
+        }
+        runtime_target = "mac_app_runtime"
+        recipients = entries
+    }
+}
+
 public struct OperatorFileSendRequest: Sendable {
     public let operationID: String
     public let deviceRef: String
@@ -143,7 +188,8 @@ public struct OperatorFileSendRequest: Sendable {
     public let timeoutSeconds: Int
 
     public init(operationID: String, params: CrossnetControlParams) throws {
-        guard let deviceRef = params.string("device_ref"), UUID(uuidString: deviceRef) != nil,
+        guard let deviceRef = params.string("device_ref"),
+              UUID(uuidString: deviceRef) != nil || OperatorFileRecipient.isSessionReference(deviceRef),
               let path = params.string("path"), path.hasPrefix("/"), !path.contains("\0"),
               let timeout = params.int("timeout_seconds"), (1...3600).contains(timeout) else {
             throw CrossnetControlFailure.malformedRequest("file send requires a device reference, absolute path and 1...3600 second deadline")

@@ -4,6 +4,12 @@ import XCTest
 @testable import SkyBridgeCore
 
 final class WebRTCOutboundFileTransferSupportTests: XCTestCase {
+    func testNewWireTransferIDMatchesAndroidCanonicalUUIDText() throws {
+        let canonical = "01234567-89ab-4def-8123-456789abcdef"
+        let uuid = try XCTUnwrap(UUID(uuidString: canonical))
+        XCTAssertEqual(WebRTCOutboundFileTransferSupport.wireTransferID(for: uuid), canonical)
+    }
+
     func testWaiterKeyKeepsIdentifiersAndOptionalIndexAsTypedFields() {
         let key = WebRTCOutboundFileTransferSupport.waiterKey(
             sessionID: "session|with-delimiter",
@@ -67,6 +73,23 @@ final class WebRTCOutboundFileTransferSupportTests: XCTestCase {
                 WebRTCInboundFileTransferSupport.maxTotalChunks
             )
         }
+    }
+
+    func testCompletionReceiptRequiresTerminalOperationAndFullSHA256() {
+        let digest = Data(SHA256.hash(data: Data()))
+        let nonTerminal = CrossNetworkFileTransferMessage(
+            op: .chunkAck, transferId: "transfer", receivedBytes: 0, fileSha256: digest
+        )
+        XCTAssertThrowsError(try WebRTCOutboundFileTransferSupport.validateCompletionAck(
+            nonTerminal, expectedFileSize: 0, expectedFileSha256: digest
+        ))
+        let truncated = Data(digest.prefix(16))
+        let partialHash = CrossNetworkFileTransferMessage(
+            op: .completeAck, transferId: "transfer", receivedBytes: 0, fileSha256: truncated
+        )
+        XCTAssertThrowsError(try WebRTCOutboundFileTransferSupport.validateCompletionAck(
+            partialHash, expectedFileSize: 0, expectedFileSha256: truncated
+        ))
     }
 
     func testValidateCompletionAckRequiresExactBytesAndHash() throws {
@@ -378,11 +401,13 @@ final class WebRTCOutboundFileTransferSupportTests: XCTestCase {
         let sessionB = makeWebRTCSession(sessionID: sessionID)
         let keys = makeSessionKeys(sessionID: sessionID, byte: 0x41)
         let controlToken = UUID()
+        let keyEpoch = UUID()
         let ownerA = CrossNetworkConnectionManager.WebRTCFileTransferOperationOwner(
             sessionID: sessionID,
             session: sessionA,
             sessionObjectIdentifier: ObjectIdentifier(sessionA),
             controlTaskToken: controlToken,
+            keyEpoch: keyEpoch,
             keys: keys
         )
         let ownerB = CrossNetworkConnectionManager.WebRTCFileTransferOperationOwner(
@@ -390,6 +415,7 @@ final class WebRTCOutboundFileTransferSupportTests: XCTestCase {
             session: sessionB,
             sessionObjectIdentifier: ObjectIdentifier(sessionB),
             controlTaskToken: controlToken,
+            keyEpoch: keyEpoch,
             keys: keys
         )
 
@@ -402,15 +428,33 @@ final class WebRTCOutboundFileTransferSupportTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoredKeysCannotCompleteWaiterFromRetiredGeneration() {
+        let room = "same-room"
+        let session = makeWebRTCSession(sessionID: room)
+        let keys = makeSessionKeys(sessionID: "crypto-session", byte: 0x42)
+        let control = UUID()
+        func owner(epoch: UUID) -> CrossNetworkConnectionManager.WebRTCFileTransferOperationOwner {
+            .init(sessionID: room, session: session, sessionObjectIdentifier: ObjectIdentifier(session),
+                  controlTaskToken: control, keyEpoch: epoch, keys: keys)
+        }
+        let previous = owner(epoch: UUID())
+        let restored = owner(epoch: UUID())
+        XCTAssertFalse(CrossNetworkConnectionManager.isSameWebRTCFileTransferOperationOwner(previous, restored))
+        XCTAssertTrue(CrossNetworkConnectionManager.isSameWebRTCFileTransferOperationOwner(restored, restored))
+    }
+
+    @MainActor
     func testExactOwnerMatcherRejectsOldAcknowledgementAndFatalAfterRekeyButAcceptsB() {
         let sessionID = "file-owner-rekey"
         let session = makeWebRTCSession(sessionID: sessionID)
         let controlToken = UUID()
+        let keyEpoch = UUID()
         let ownerBeforeRekey = CrossNetworkConnectionManager.WebRTCFileTransferOperationOwner(
             sessionID: sessionID,
             session: session,
             sessionObjectIdentifier: ObjectIdentifier(session),
             controlTaskToken: controlToken,
+            keyEpoch: keyEpoch,
             keys: makeSessionKeys(sessionID: sessionID, byte: 0x41)
         )
         let ownerAfterRekey = CrossNetworkConnectionManager.WebRTCFileTransferOperationOwner(
@@ -418,6 +462,7 @@ final class WebRTCOutboundFileTransferSupportTests: XCTestCase {
             session: session,
             sessionObjectIdentifier: ObjectIdentifier(session),
             controlTaskToken: controlToken,
+            keyEpoch: keyEpoch,
             keys: makeSessionKeys(sessionID: sessionID, byte: 0x42)
         )
 

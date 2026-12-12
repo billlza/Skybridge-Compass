@@ -1,15 +1,15 @@
-import SwiftUI
 import SkyBridgeCore
+import SwiftUI
 
-/// UI sheet shown when a peer requests pairing/trust bootstrap (KEM identity exchange).
 @available(macOS 14.0, *)
 public struct PairingTrustApprovalSheet: View {
     public let request: PairingTrustApprovalService.Request
     public let onDecision: (PairingTrustApprovalService.Decision) -> Void
-    
+
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var service = PairingTrustApprovalService.shared
-    
+    @State private var rememberedRequestID: UUID?
+
     public init(
         request: PairingTrustApprovalService.Request,
         onDecision: @escaping (PairingTrustApprovalService.Decision) -> Void
@@ -17,230 +17,138 @@ public struct PairingTrustApprovalSheet: View {
         self.request = request
         self.onDecision = onDecision
     }
-    
+
+    private var presentation: PairingApprovalPresentation {
+        PairingApprovalPresentation(
+            isCurrent: service.pendingRequest?.id == request.id,
+            binding: request.policyBindingKey,
+            suite: service.pendingVerificationSuite,
+            code: service.pendingVerificationCode,
+            hasDecision: service.pendingDecision != nil,
+            rejected: service.pendingDecision == .reject,
+            webRTCComparison: request.webRTCMode == .numberComparison,
+            webRTCSessionOnly: request.webRTCMode == .sessionOnly
+        )
+    }
+
+    var completionText: String {
+        guard service.pendingRequest?.id == request.id else { return PairingApprovalPresentation.inactive.instructions }
+        return service.pendingResolutionNotice ?? presentation.instructions
+    }
+
+    private var mayRemember: Bool {
+        guard request.webRTCMode != .sessionOnly, let key = request.policyBindingKey else { return false }
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 List {
                     Section {
-                        HStack(alignment: .center, spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color.accentColor.opacity(0.12))
-                                Image(systemName: "lock.shield.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                            .frame(width: 42, height: 42)
-                            
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(request.displayName)
-                                    .font(.headline)
-                                    .lineLimit(1)
-                                Text("请求建立/更新 PQC 引导信任（KEM 身份公钥）")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
+                        Label {
+                            Text(request.displayName)
+                                .font(.title2.weight(.semibold))
+                                .textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "lock.shield.fill").foregroundStyle(Color.accentColor)
                         }
-                        .padding(.vertical, 4)
-                    }
 
-                    if shouldShowVerificationStage {
-                        Section("验证码（用于 iOS PQC 身份验证）") {
-                            if let code = service.pendingVerificationCode, !code.isEmpty {
-                                LabeledContent("6 位验证码") {
-                                    Text(code)
-                                        .font(.system(size: 30, weight: .bold, design: .monospaced))
-                                        .textSelection(.enabled)
-                                }
-
-                                if let suite = service.pendingVerificationSuite, !suite.isEmpty {
-                                    LabeledContent("Suite", value: suite)
-                                }
-                            } else {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("等待完成重握手并生成验证码…")
-                                        .foregroundStyle(.secondary)
-                                }
+                        if let number = presentation.number {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("本次配对号码").font(.subheadline).foregroundStyle(.secondary)
+                                Text(number)
+                                    .font(.system(size: 38, weight: .semibold, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .accessibilityLabel(Text(number.map(String.init).joined(separator: " ")))
                             }
+                            .padding(.vertical, 4)
+                        }
+
+                        Text(completionText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if presentation.awaitsDecision && mayRemember {
+                        Section {
+                            Toggle("记住这台设备", isOn: Binding(
+                                get: { rememberedRequestID == request.id },
+                                set: { rememberedRequestID = $0 ? request.id : nil }
+                            ))
+                            .disabled(service.isPendingResolutionInFlight)
+                            Text("默认仅允许本次请求。记住后，此 Mac 可以自动批准来自同一设备身份的同类请求。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    
-                    Section("设备信息") {
-                        LabeledContent("平台", value: (request.platform?.isEmpty == false ? request.platform! : "未知"))
+
+                    DisclosureGroup("高级设备详情") {
+                        if let platform = request.platform, !platform.isEmpty {
+                            LabeledContent("平台", value: platform)
+                        }
                         if let model = request.model, !model.isEmpty {
                             LabeledContent("型号", value: model)
                         }
                         if let os = request.osVersion, !os.isEmpty {
                             LabeledContent("系统", value: os)
                         }
-                    }
-                    
-                    Section("识别信息") {
-                        LabeledContent("Device ID", value: request.declaredDeviceId)
-                        LabeledContent("Endpoint", value: request.peerEndpoint)
+                        LabeledContent("设备 ID", value: request.declaredDeviceId)
+                        LabeledContent("连接地址", value: request.peerEndpoint)
                         if let algorithm = request.protocolIdentityAlgorithm, !algorithm.isEmpty {
-                            LabeledContent("协议签名算法", value: algorithm)
+                            LabeledContent("签名算法", value: algorithm)
                         }
                         if let fingerprint = request.protocolIdentityFingerprint, !fingerprint.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("协议身份指纹")
-                                    .foregroundStyle(.secondary)
+                            LabeledContent("身份指纹") {
                                 Text(fingerprint)
-                                    .font(.system(.body, design: .monospaced))
+                                    .font(.system(.caption, design: .monospaced))
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        LabeledContent("KEM Keys", value: "\(request.kemKeyCount)")
+                        if let suite = service.pendingVerificationSuite, service.pendingRequest?.id == request.id {
+                            LabeledContent("协议套件", value: suite)
+                        }
+                        if request.kemKeyCount > 0 {
+                            LabeledContent("KEM 公钥数", value: String(request.kemKeyCount))
+                        }
                     }
                 }
-                
+
                 Divider()
-                
-                VStack(alignment: .leading, spacing: 10) {
-                    if shouldShowCompletionOnly {
-                        Text(completionText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 10) {
-                            Spacer(minLength: 0)
-                            Button {
-                                service.userDismissedCurrentPrompt()
-                                dismiss()
-                            } label: {
-                                Text("完成")
-                                    .frame(minWidth: 90)
-                            }
-                            .buttonStyle(.borderedProminent)
+                HStack {
+                    if service.isPendingResolutionInFlight {
+                        ProgressView("正在处理确认…").controlSize(.small)
+                    }
+                    Spacer()
+                    if presentation.awaitsDecision {
+                        Button(request.webRTCMode == .numberComparison ? "号码不一致，拒绝" : "拒绝", role: .destructive) { resolve(.reject) }
+                        Button(request.webRTCMode == .sessionOnly ? "仅允许本次连接" : presentation == .legacyRequest ? "允许配对" : "号码一致，确认") {
+                            resolve(mayRemember && rememberedRequestID == request.id ? .alwaysAllow : .allowOnce)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!presentation.permitsApproval)
                     } else {
-                        Text(promptText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-
-                        if service.isPendingResolutionInFlight {
-                            ProgressView("正在安全写入协议身份信任…")
-                                .controlSize(.small)
-                        }
-
-                        if let notice = service.pendingResolutionNotice {
-                            Label(notice, systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote)
-                                .foregroundStyle(.orange)
-                        }
-                        
-                        HStack(spacing: 10) {
-                            Button(role: .destructive) {
-                                resolve(.reject)
-                            } label: {
-                                Text("拒绝")
-                                    .frame(minWidth: 76)
-                            }
-                            .disabled(decisionControlsDisabled)
-                            
-                            Spacer(minLength: 0)
-                            
-                            Button {
-                                resolve(.allowOnce)
-                            } label: {
-                                Text("允许本次")
-                                    .frame(minWidth: 90)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(decisionControlsDisabled)
-                            
-                            Button {
-                                resolve(.alwaysAllow)
-                            } label: {
-                                Text("始终允许")
-                                    .frame(minWidth: 90)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                            .disabled(decisionControlsDisabled)
-                        }
+                        Button("关闭") { close() }
+                            .keyboardShortcut(.cancelAction)
                     }
                 }
-                .padding(16)
-                .background(.regularMaterial)
+                .disabled(service.isPendingResolutionInFlight)
+                .padding()
             }
-            .navigationTitle("受信任申请")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        service.userDismissedCurrentPrompt()
-                        dismiss()
-                    } label: {
-                        Text("关闭")
-                    }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(service.isPendingResolutionInFlight)
-                }
-            }
+            .navigationTitle("设备配对")
         }
-        .frame(minWidth: 560, minHeight: 480)
+        .frame(minWidth: 480, minHeight: 365)
         .interactiveDismissDisabled(service.isPendingResolutionInFlight)
     }
-    
-    private var shouldShowVerificationStage: Bool {
-        guard service.pendingRequest?.id == request.id else { return false }
-        if isProtocolIdentityBindingPrompt {
-            return service.pendingVerificationCode?.isEmpty == false
-        }
-        guard let decision = service.pendingDecision else { return false }
-        return decision != .reject
-    }
 
-    private var shouldShowCompletionOnly: Bool {
-        guard shouldShowVerificationStage else { return false }
-        guard service.pendingDecision != nil else { return false }
-        return true
-    }
-
-    private var isProtocolIdentityBindingPrompt: Bool {
-        if service.pendingVerificationSuite == "PIB-1" {
-            return true
-        }
-        return request.policyBindingKey?.hasPrefix("PIB-1") == true
-    }
-
-    private var promptText: String {
-        if isProtocolIdentityBindingPrompt {
-            return "请确认 Mac 与 iPhone/iPad 显示的 6 位验证码完全一致；一致后才允许建立协议身份 pin。"
-        }
-        return "该申请用于建立/更新 PQC 引导所需的 KEM 身份公钥信任信息。选择“始终允许”会记住该设备。"
-    }
-
-    var completionText: String {
-        if let notice = service.pendingResolutionNotice {
-            return notice
-        }
-        if service.pendingDecision == .reject {
-            return "协议身份授权已拒绝，连接不会继续。"
-        }
-        if service.pendingVerificationSuite == "PIB-1-v3-candidate" {
-            return "候选身份尚未获得授权。请在另一端显示同一验证码并批准；收到签名确认后，本机还会要求你显式批准，之后才会写入信任。"
-        }
-        if isProtocolIdentityBindingPrompt {
-            return "协议身份确认已处理。另一端现在可以继续 SKR-1 signed KEM refresh。"
-        }
-        return "请将上方 6 位验证码输入到 iPhone/iPad 的“PQC 身份验证”界面，以完成论文叙事中的 OOB pairing ceremony。"
+    private func close() {
+        guard service.pendingRequest?.id == request.id, !service.isPendingResolutionInFlight else { return }
+        service.userDismissedCurrentPrompt()
+        dismiss()
     }
 
     private func resolve(_ decision: PairingTrustApprovalService.Decision) {
-        guard !decisionControlsDisabled else { return }
+        guard !service.isPendingResolutionInFlight, presentation.awaitsDecision,
+              decision == .reject || presentation.permitsApproval else { return }
         onDecision(decision)
-        // Sheet dismissal is driven by `pendingRequest`. For allow decisions we keep the sheet open
-        // to surface the transcript-bound SAS verification code.
-    }
-
-    private var decisionControlsDisabled: Bool {
-        service.pendingDecision != nil || service.isPendingResolutionInFlight
     }
 }

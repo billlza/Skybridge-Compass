@@ -65,6 +65,7 @@ class ReleaseBuildJobsTests(unittest.TestCase):
                     "HELPER_EXECUTABLE=PowerMetricsHelper",
                     "SKYBRIDGE_SWIFTPM_RELEASE_SCRATCH_PATH='/private/release scratch'",
                     "is_release_distribution_context() { return 0; }",
+                    'SKYBRIDGE_SWIFTPM_MACOS_LINK_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker 26.5)',
                     "exercise_producer() {",
                     block,
                     "}",

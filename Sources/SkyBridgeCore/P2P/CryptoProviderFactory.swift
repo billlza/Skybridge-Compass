@@ -70,6 +70,11 @@ public enum CryptoProviderFactory {
 
 
     @available(macOS 14.0, iOS 17.0, *)
+    public static func captureWebRTCInventory(identityAlgorithm: ProtocolSigningAlgorithm) throws -> LANPQCProviderInventory {
+        try captureLANInventory(identityAlgorithm: identityAlgorithm, policy: PQCModePolicyStore.standard.snapshot())
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
     public static func captureLANHandshakePlan(candidates: [String], pinnedFingerprints: Set<String>) async throws -> LANPQCHandshakePlan {
         let policy = try PQCModePolicyStore.standard.snapshot()
         let inventory = try captureLANInventory(identityAlgorithm: try await SettingsManager.shared.committedProtocolIdentityConfiguration().algorithm, policy: policy)

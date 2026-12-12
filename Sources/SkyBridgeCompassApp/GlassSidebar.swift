@@ -1,11 +1,10 @@
 import SwiftUI
-import SkyBridgeWeatherRendering
 import SkyBridgeCore
 import Foundation
 import Darwin
 
 /// 液态玻璃材质侧边栏组件
-/// 使用SwiftUI 4.0的最新Liquid Glass效果
+/// 侧栏的外轮廓与材质由原生 NavigationSplitView 提供。
 @available(macOS 14.0, *)
 struct GlassSidebar: View {
     @Binding var selectedTab: SidebarTab
@@ -49,19 +48,7 @@ struct GlassSidebar: View {
                 .environmentObject(themeConfiguration)
         }
         .frame(width: isExpanded ? 280 : 80)
-        .background(
- // 使用液态玻璃效果作为背景
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: 0)
-        )
-        .overlay(
- // 右侧边框
-            Rectangle()
-                .frame(width: 1)
-                .foregroundColor(Color.white.opacity(0.1)),
-            alignment: .trailing
-        )
-        .weatherGlassSurface(cornerRadius: 0)
+        // NavigationSplitView supplies the single sidebar material and its outside edge.
         .animation(.spring(response: 0.6, dampingFraction: 0.8), value: isExpanded)
         .background(
             Group {
@@ -293,13 +280,23 @@ struct SidebarTabButton: View {
     let namespace: Namespace.ID
     let action: () -> Void
     
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var selectionColor: Color {
+        Color(nsColor: controlActiveState == .inactive ? .unemphasizedSelectedContentBackgroundColor : .selectedContentBackgroundColor)
+    }
+
+    private var selectedTextColor: Color {
+        Color(nsColor: controlActiveState == .inactive ? .unemphasizedSelectedTextColor : .alternateSelectedControlTextColor)
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
  // 图标
                 Image(systemName: tab.icon)
                     .font(.system(size: isExpanded ? 18 : 22, weight: .semibold))
-                    .foregroundColor(isSelected ? .white : tab.color)
+                    .foregroundColor(isSelected ? selectedTextColor : tab.color)
                     .symbolRenderingMode(.hierarchical)
                     .frame(width: isExpanded ? 28 : 44, height: isExpanded ? 28 : 44)
                 
@@ -307,7 +304,7 @@ struct SidebarTabButton: View {
  // 标题
                     Text(tab.title)
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(isSelected ? .white : .primary)
+                        .foregroundColor(isSelected ? selectedTextColor : .primary)
                         .transition(.opacity.combined(with: .move(edge: .leading)))
                     
                     Spacer()
@@ -321,7 +318,7 @@ struct SidebarTabButton: View {
                     if isSelected {
  // 选中状态背景
                         RoundedRectangle(cornerRadius: 10)
-                            .fill(selectedTabGradient(for: tab.color))
+                            .fill(selectionColor)
                             .matchedGeometryEffect(id: "selectedTab", in: namespace)
                     } else if isHovered {
  // 悬停状态背景
@@ -335,21 +332,7 @@ struct SidebarTabButton: View {
         .animation(.spring(response: 0.4, dampingFraction: 0.9), value: isSelected)
         .animation(.easeInOut(duration: 0.2), value: isHovered)
     }
-    
- /// ✅ 兼容性：为选中标签生成渐变（macOS 14+ 使用 .gradient 优先，旧版使用 LinearGradient）
-    private func selectedTabGradient(for color: Color) -> some ShapeStyle {
-        if #available(macOS 14.0, *) {
-            return AnyShapeStyle(color.gradient)
-        } else {
-            return AnyShapeStyle(
-                LinearGradient(
-                    colors: [color, color.opacity(0.8)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
-        }
-    }
+
 }
 
 

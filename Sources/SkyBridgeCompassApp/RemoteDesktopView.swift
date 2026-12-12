@@ -101,20 +101,7 @@ struct RemoteDesktopView: View {
         }
         .frame(width: 240)
         .padding(16)
-        .background {
-            if #available(macOS 26.0, *) {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.clear)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
-            } else {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(themeConfiguration.cardBackgroundMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(themeConfiguration.borderColor, lineWidth: 1)
-                    )
-            }
-        }
+        .modifier(RemoteDesktopPanel(cornerRadius: 20))
     }
 
     private var searchBar: some View {
@@ -122,7 +109,7 @@ struct RemoteDesktopView: View {
  // 搜索框
             HStack {
                 Image(systemName: "magnifyingglass")
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 TextField(LocalizationManager.shared.localizedString("remote.search.placeholder"), text: $searchText)
                     .textFieldStyle(.plain)
@@ -243,6 +230,7 @@ struct RemoteDesktopView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .top)
         }
+        .skyBridgeContentGlassViewport()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
  // 背景透明，由 DashboardBackgroundView 统一提供主题背景；各面板自带玻璃/材质表面，
  // 不再叠加不透明深色渐变（那会形成与全局主题割裂的硬边深色矩形）。
@@ -259,7 +247,7 @@ struct RemoteDesktopView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Remote desktops and validated local camera stream endpoints will appear here after connection.")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     HStack(spacing: 12) {
                         Button(LocalizationManager.shared.localizedString("remote.connect.recommended")) {
@@ -271,7 +259,7 @@ struct RemoteDesktopView: View {
                             newConnectionPrefersAdvanced = true
                             showingConnectionSheet = true
                         }
-                        .buttonStyle(.bordered)
+                        .skyBridgeSecondaryButton()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -330,7 +318,7 @@ struct RemoteDesktopView: View {
 
                     Text("\(session.protocolDescription) • \(session.bandwidthMbps, specifier: "%.1f") Mbps")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
             }
 
@@ -413,10 +401,7 @@ struct RemoteDesktopView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
+        .skyBridgeContentGlass(cornerRadius: 18, reading: true)
     }
 
  /// 连接模式徽章 - 显示当前使用的通道
@@ -545,7 +530,7 @@ struct RemoteDesktopView: View {
         VStack(spacing: 24) {
             Image(systemName: "display")
                 .font(.system(size: 64))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
 
             VStack(spacing: 8) {
                 Text(LocalizationManager.shared.localizedString("remote.empty.title"))
@@ -554,7 +539,7 @@ struct RemoteDesktopView: View {
 
                 Text(LocalizationManager.shared.localizedString("remote.empty.subtitle"))
                     .font(.body)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .multilineTextAlignment(.center)
             }
 
@@ -569,7 +554,7 @@ struct RemoteDesktopView: View {
                     newConnectionPrefersAdvanced = true
                     showingConnectionSheet = true
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .controlSize(.large)
             }
         }
@@ -597,7 +582,7 @@ struct RemoteDesktopView: View {
                             .lineLimit(1)
                         Text(session.protocolDescription)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                             .lineLimit(1)
                     }
 
@@ -644,7 +629,7 @@ struct RemoteDesktopView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon)
                 .font(.caption2.weight(.semibold))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Text(value)
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.primary)
@@ -667,27 +652,14 @@ struct RemoteDesktopView: View {
                 if let trailing {
                     Text(trailing)
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
             }
 
             content()
         }
         .padding(20)
-        .background {
-            if #available(macOS 26.0, *) {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.clear)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
-            } else {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(themeConfiguration.cardBackgroundMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(themeConfiguration.borderColor, lineWidth: 1)
-                    )
-            }
-        }
+        .modifier(RemoteDesktopPanel(cornerRadius: 24))
     }
 
     private func syncSelectedSession(with sessions: [RemoteSessionSummary]) {
@@ -748,7 +720,7 @@ struct RemoteDesktopView: View {
                 .foregroundColor(color)
             Text(label)
                 .font(.caption2)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
             Text(value)
                 .font(.caption)
                 .fontWeight(.medium)
@@ -919,7 +891,7 @@ struct SessionRowView: View {
 
                 Text(session.protocolDescription)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .lineLimit(1)
             }
 
@@ -933,7 +905,7 @@ struct SessionRowView: View {
 
                 Text("Mbps")
                     .font(.caption2)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
         }
         .padding(.vertical, 8)
@@ -967,7 +939,7 @@ struct RecentSessionRowView: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "clock")
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .frame(width: 16, height: 16)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -977,7 +949,7 @@ struct RecentSessionRowView: View {
 
                 Text(String(format: LocalizationManager.shared.localizedString("remote.recent.lastConnected"), formatLastConnected()))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .lineLimit(1)
             }
 
@@ -1036,7 +1008,7 @@ struct NewConnectionSheet: View {
                 Section(LocalizationManager.shared.localizedString("remote.form.recommended.section")) {
                     Text(LocalizationManager.shared.localizedString("remote.form.recommended.body"))
                         .font(.callout)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Button(LocalizationManager.shared.localizedString("remote.form.openDeviceDiscovery")) {
@@ -1069,7 +1041,7 @@ struct NewConnectionSheet: View {
 
                                 Text(LocalizationManager.shared.localizedString("remote.camera.contract"))
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.skyBridgePanelSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
 
                                 if usesPlaintextRTSP {
@@ -1081,7 +1053,7 @@ struct NewConnectionSheet: View {
                                 } else if usesSecureRTSP {
                                     Text(LocalizationManager.shared.localizedString("remote.camera.tlsNotice"))
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 }
                             } else {
                                 TextField(LocalizationManager.shared.localizedString("remote.form.hostname"), text: $hostname)
@@ -1090,7 +1062,7 @@ struct NewConnectionSheet: View {
                                 if selectedProtocol == .rdp {
                                     Text(LocalizationManager.shared.localizedString("remote.form.rdp.certificateNotice"))
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
@@ -1547,7 +1519,7 @@ struct RemoteDesktopSettingsView: View {
                 .disabled(true)
                 Text("键盘布局映射暂未支持，按键将按原始键码透传")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.skyBridgePanelSecondary)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("双击间隔: \(settingsManager.settings.interactionSettings.doubleClickInterval) 毫秒")
@@ -1599,7 +1571,7 @@ struct RemoteDesktopSettingsView: View {
                 }
                 Text(settingsManager.settings.networkSettings.connectionType.remoteDesktopScopeDescription)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("带宽限制: \(settingsManager.settings.networkSettings.bandwidthLimit == 0 ? "无限制" : "\(Int(settingsManager.settings.networkSettings.bandwidthLimit)) Mbps")")
@@ -1871,6 +1843,24 @@ enum ConnectionMode: String, CaseIterable {
         case .auto: return .cyan
         case .nearField: return .green
         case .farFieldRDP: return .blue
+        }
+    }
+}
+
+/// Older macOS versions keep the original, slightly tighter session-panel corners.
+private struct RemoteDesktopPanel: ViewModifier {
+    let cornerRadius: CGFloat
+    @EnvironmentObject private var themeConfiguration: ThemeConfiguration
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.skyBridgeContentGlass(cornerRadius: cornerRadius, reading: true)
+        } else {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius - 2, style: .continuous)
+            content.background(
+                shape.fill(themeConfiguration.cardBackgroundMaterial)
+                    .overlay(shape.strokeBorder(themeConfiguration.borderColor, lineWidth: 1))
+            )
         }
     }
 }

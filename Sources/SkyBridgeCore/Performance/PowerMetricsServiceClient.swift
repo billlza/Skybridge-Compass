@@ -8,10 +8,10 @@ import Foundation
 /// XPC 客户端（连接提权的 PowerMetrics Helper）。
 /// 如果服务不存在/不可达，所有API立即返回 nil，不阻塞主线程。
 @available(macOS 14.0, *)
-final class PowerMetricsServiceClient: @unchecked Sendable {
+actor PowerMetricsServiceClient {
  // nonisolated 对于 Sendable 类型是安全的，不需要 unsafe
     nonisolated static let shared = PowerMetricsServiceClient()
-    private nonisolated init() {}
+    private init() {}
 
  // 服务名需与后续Helper保持一致
     private let serviceName = "com.skybridge.PowerMetricsHelper"
@@ -26,7 +26,6 @@ final class PowerMetricsServiceClient: @unchecked Sendable {
     private let retryBackoff: TimeInterval = 5.0
     private let maxCachedSnapshotAge: TimeInterval = 8.0
     private let maxCachedServiceInfoAge: TimeInterval = 30.0
-    private var serviceAvailable: Bool? = nil
     private var nextRetryAt: Date = .distantPast
 
     func fetchLatestSnapshot() async -> PowerMetricsSnapshot? {
@@ -37,28 +36,23 @@ final class PowerMetricsServiceClient: @unchecked Sendable {
         lastFetchTime = now
 
         // If we've already detected the helper is unavailable, skip repeated connection attempts.
-        if serviceAvailable == false || now < nextRetryAt {
+        if now < nextRetryAt {
             return nil
         }
 
  // 若系统无服务则直接返回nil
         guard let conn = ensureConnection() else { return nil }
+        let connectionID = ObjectIdentifier(conn)
         guard let proxy = conn.remoteObjectProxyWithErrorHandler({ [weak self] _ in
-            // Helper missing / connection invalidated → back off to avoid system log spam.
-            self?.serviceAvailable = false
-            self?.nextRetryAt = Date().addingTimeInterval(self?.retryBackoff ?? 5.0)
-            self?.connection?.invalidate()
-            self?.connection = nil
+            Task { await self?.invalidate(connectionID) }
         }) as? PowerMetricsXPCProtocol else {
-            serviceAvailable = false
-            nextRetryAt = Date().addingTimeInterval(retryBackoff)
+            invalidate(connectionID)
             return nil
         }
 
         let snapshot = await fetchSnapshotWithTimeout(proxy: proxy, timeout: fetchTimeout)
-        if let snapshot {
+        if let snapshot, connection === conn {
             lastSnapshot = snapshot
-            serviceAvailable = true
             nextRetryAt = .distantPast
             return snapshot
         }
@@ -71,27 +65,23 @@ final class PowerMetricsServiceClient: @unchecked Sendable {
             return cached
         }
 
-        if serviceAvailable == false || now < nextRetryAt {
+        if now < nextRetryAt {
             return nil
         }
 
         guard let conn = ensureConnection() else { return nil }
+        let connectionID = ObjectIdentifier(conn)
         guard let proxy = conn.remoteObjectProxyWithErrorHandler({ [weak self] _ in
-            self?.serviceAvailable = false
-            self?.nextRetryAt = Date().addingTimeInterval(self?.retryBackoff ?? 5.0)
-            self?.connection?.invalidate()
-            self?.connection = nil
+            Task { await self?.invalidate(connectionID) }
         }) as? PowerMetricsXPCProtocol else {
-            serviceAvailable = false
-            nextRetryAt = Date().addingTimeInterval(retryBackoff)
+            invalidate(connectionID)
             return nil
         }
 
         let info = await fetchServiceInfoWithTimeout(proxy: proxy, timeout: serviceInfoTimeout)
-        if let info {
+        if let info, connection === conn {
             lastServiceInfo = info
             lastServiceInfoFetchTime = now
-            serviceAvailable = true
             nextRetryAt = .distantPast
             return info
         }
@@ -102,174 +92,61 @@ final class PowerMetricsServiceClient: @unchecked Sendable {
         let value: PowerMetricsXPCProtocol
     }
 
-    private func fetchSnapshotWithTimeout(
-        proxy: PowerMetricsXPCProtocol,
-        timeout: TimeInterval
-    ) async -> PowerMetricsSnapshot? {
-        enum SnapshotResult: Sendable {
-            case snapshot(PowerMetricsSnapshot?)
-            case timeout
-        }
-
-        let sendableProxy = SendableProxy(value: proxy)
-
-        // 取消安全的 continuation 盒子：避免 timeout 赢了后 task 被 cancel，但 continuation 永远不 resume 的问题
-        final class ContinuationBox<T: Sendable>: @unchecked Sendable {
-            private let lock = NSLock()
-            private var continuation: CheckedContinuation<T, Never>?
-            private var pendingValue: T?
-            private var hasResumed: Bool = false
-
-            func setContinuation(_ cont: CheckedContinuation<T, Never>) {
-                lock.lock()
-                defer { lock.unlock() }
-                if let pending = pendingValue, !hasResumed {
-                    hasResumed = true
-                    pendingValue = nil
-                    cont.resume(returning: pending)
-                    return
-                }
-                continuation = cont
-            }
-
-            func resumeOnce(_ value: T) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !hasResumed else { return }
-                hasResumed = true
-                if let cont = continuation {
-                    continuation = nil
-                    cont.resume(returning: value)
-                } else {
-                    pendingValue = value
-                }
-            }
-        }
-        let result = await withTaskGroup(of: SnapshotResult.self) { group in
-            group.addTask {
-                let box = ContinuationBox<Data?>()
-                let data: Data? = await withTaskCancellationHandler {
-                    await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
-                        box.setContinuation(continuation)
-                        sendableProxy.value.fetchSnapshot { data in
-                            box.resumeOnce(data)
-                        }
-                    }
-                } onCancel: {
-                    // timeout 赢了会 cancel 这个 task：这里必须 resume，让 continuation 结束
-                    box.resumeOnce(nil)
-                }
-                let snapshot = data.flatMap { try? JSONDecoder().decode(PowerMetricsSnapshot.self, from: $0) }
-                return .snapshot(snapshot)
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                return .timeout
-            }
-            let first = await group.next() ?? .timeout
-            group.cancelAll()
-            return first
-        }
-
-        switch result {
-        case .snapshot(let snapshot):
-            return snapshot
-        case .timeout:
-            return nil
-        }
+    private func fetchSnapshotWithTimeout(proxy: PowerMetricsXPCProtocol, timeout: TimeInterval) async -> PowerMetricsSnapshot? {
+        let proxy = SendableProxy(value: proxy)
+        return await request(timeout: timeout) { proxy.value.fetchSnapshot(completion: $0) }
     }
 
-    private func fetchServiceInfoWithTimeout(
-        proxy: PowerMetricsXPCProtocol,
-        timeout: TimeInterval
-    ) async -> PowerMetricsServiceInfo? {
-        enum ServiceInfoResult: Sendable {
-            case value(PowerMetricsServiceInfo?)
-            case timeout
-        }
+    private func fetchServiceInfoWithTimeout(proxy: PowerMetricsXPCProtocol, timeout: TimeInterval) async -> PowerMetricsServiceInfo? {
+        let proxy = SendableProxy(value: proxy)
+        return await request(timeout: timeout) { proxy.value.fetchServiceInfo(completion: $0) }
+    }
 
-        let sendableProxy = SendableProxy(value: proxy)
-        let result = await withTaskGroup(of: ServiceInfoResult.self) { group in
+    private func request<Value: Decodable & Sendable>(timeout: TimeInterval,
+        send: @escaping @Sendable (@escaping @Sendable (Data?) -> Void) -> Void) async -> Value? {
+        let data = await withTaskGroup(of: Data?.self) { group in
+            let reply = PowerMetricsReply()
             group.addTask {
-                final class ContinuationBox<T: Sendable>: @unchecked Sendable {
-                    private let lock = NSLock()
-                    private var continuation: CheckedContinuation<T, Never>?
-                    private var pendingValue: T?
-                    private var hasResumed = false
-
-                    func setContinuation(_ cont: CheckedContinuation<T, Never>) {
-                        lock.lock()
-                        defer { lock.unlock() }
-                        if let pendingValue, !hasResumed {
-                            hasResumed = true
-                            self.pendingValue = nil
-                            cont.resume(returning: pendingValue)
-                            return
-                        }
-                        continuation = cont
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        if reply.install(continuation) { send { reply.finish($0) } }
                     }
-
-                    func resumeOnce(_ value: T) {
-                        lock.lock()
-                        defer { lock.unlock() }
-                        guard !hasResumed else { return }
-                        hasResumed = true
-                        if let continuation {
-                            self.continuation = nil
-                            continuation.resume(returning: value)
-                        } else {
-                            pendingValue = value
-                        }
-                    }
-                }
-
-                let box = ContinuationBox<Data?>()
-                let data: Data? = await withTaskCancellationHandler {
-                    await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
-                        box.setContinuation(continuation)
-                        sendableProxy.value.fetchServiceInfo { response in
-                            box.resumeOnce(response)
-                        }
-                    }
-                } onCancel: {
-                    box.resumeOnce(nil)
-                }
-                let info = data.flatMap { try? JSONDecoder().decode(PowerMetricsServiceInfo.self, from: $0) }
-                return .value(info)
+                } onCancel: { reply.finish(nil) }
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                return .timeout
+                try? await Task.sleep(for: .seconds(timeout))
+                return nil
             }
-            let first = await group.next() ?? .timeout
+            let result = await group.next() ?? nil
             group.cancelAll()
-            return first
+            return result
         }
-
-        switch result {
-        case .value(let info):
-            return info
-        case .timeout:
-            return nil
-        }
+        return data.flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
     }
 
     private func ensureConnection() -> NSXPCConnection? {
-        if serviceAvailable == false || Date() < nextRetryAt {
+        if Date() < nextRetryAt {
             return nil
         }
         if let c = connection { return c }
         let c = NSXPCConnection(machServiceName: serviceName, options: .privileged)
         c.remoteObjectInterface = NSXPCInterface(with: PowerMetricsXPCProtocol.self)
+        let connectionID = ObjectIdentifier(c)
         c.invalidationHandler = { [weak self] in
-            self?.connection = nil
-            self?.serviceAvailable = false
-            self?.nextRetryAt = Date().addingTimeInterval(self?.retryBackoff ?? 5.0)
+            Task { await self?.invalidate(connectionID) }
         }
         c.resume()
         connection = c
-        serviceAvailable = true
         return c
+    }
+
+    private func invalidate(_ id: ObjectIdentifier) {
+        guard let current = connection, ObjectIdentifier(current) == id else { return }
+        connection = nil
+        nextRetryAt = Date().addingTimeInterval(retryBackoff)
+        lastServiceInfo = nil
+        lastSnapshot = nil
+        current.invalidate()
     }
 
     private func freshCachedSnapshot(now: Date) -> PowerMetricsSnapshot? {
@@ -284,6 +161,38 @@ final class PowerMetricsServiceClient: @unchecked Sendable {
         let age = now.timeIntervalSince(lastServiceInfoFetchTime)
         guard age >= 0, age <= maxCachedServiceInfoAge else { return nil }
         return info
+    }
+}
+
+/// A cancelled timeout may finish before the XPC request installs its continuation.
+final class PowerMetricsReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private var response: Data?
+    private var continuation: CheckedContinuation<Data?, Never>?
+
+    func install(_ continuation: CheckedContinuation<Data?, Never>) -> Bool {
+        lock.lock()
+        if completed {
+            let result = response
+            lock.unlock()
+            continuation.resume(returning: result)
+            return false
+        }
+        self.continuation = continuation
+        lock.unlock()
+        return true
+    }
+
+    func finish(_ data: Data?) {
+        lock.lock()
+        guard !completed else { lock.unlock(); return }
+        completed = true
+        response = data
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: data)
     }
 }
 

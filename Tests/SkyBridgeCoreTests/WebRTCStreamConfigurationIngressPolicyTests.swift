@@ -5,6 +5,35 @@ import SkyBridgeRealtimeMedia
 
 final class WebRTCStreamConfigurationIngressPolicyTests: XCTestCase {
     @MainActor
+    func testPendingPairingRetainsOnlyTheLastValidViewerTransactionForItsOwner() async throws {
+        let gate = WebRTCPairingApprovalGate()
+        let exchange = AppMessage.PairingIdentityExchangePayload(
+            deviceId: "phone", kemPublicKeys: [.init(suiteWireId: CryptoSuite.xwingMLDSA.wireId,
+                                                     publicKey: Data(repeating: 0x42, count: 1_216))])
+        let admitted = XCTestExpectation(description: "secure owner issued")
+        var owner: UUID?
+        XCTAssertEqual(gate.start(for: exchange) { token in owner = token; admitted.fulfill() }, .started)
+        let result = await XCTWaiter.fulfillment(of: [admitted], timeout: 2)
+        XCTAssertEqual(result, .completed)
+        let exactOwner = try XCTUnwrap(owner)
+        let transaction = RemoteDesktopStreamConfigurationTransaction()
+        let initial = streamConfiguration(streamConfigurationTransaction: transaction)
+        let conflicting = streamConfiguration(clipboardSyncEnabled: false, streamConfigurationTransaction: transaction)
+        let next = streamConfiguration(clipboardSyncEnabled: false)
+        XCTAssertFalse(gate.deferRemoteRequest(streamConfiguration(streamConfigurationTransaction: nil)))
+        XCTAssertTrue(gate.deferRemoteRequest(initial))
+        XCTAssertTrue(gate.deferRemoteRequest(initial))
+        XCTAssertFalse(gate.deferRemoteRequest(conflicting))
+        XCTAssertTrue(gate.deferRemoteRequest(next))
+        XCTAssertNil(gate.recordCommit(UUID()))
+        XCTAssertTrue(gate.blocksBusiness)
+        XCTAssertEqual(gate.recordCommit(exactOwner), next)
+        XCTAssertNil(gate.recordCommit(exactOwner))
+        gate.invalidate()
+        XCTAssertFalse(gate.owns(exactOwner))
+    }
+
+    @MainActor
     func testRemoteEffectsRequireCommittedActiveConfiguration() {
         XCTAssertFalse(
             CrossNetworkConnectionManager.allowsWebRTCCommittedRemoteControlEffect(

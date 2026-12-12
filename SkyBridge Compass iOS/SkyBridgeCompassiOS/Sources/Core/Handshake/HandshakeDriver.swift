@@ -2811,6 +2811,18 @@ public actor HandshakeContext {
         guard let suiteProvider = provider(for: suite) else {
             throw HandshakeError.failed(.suiteNegotiationFailed)
         }
+        // The context-bound KEM and the signed offer must commit to the same Q-only policy.
+        let offerPolicy: HandshakePolicy
+        if suite == .qperiaptABI2PolicyBound {
+            offerPolicy = HandshakePolicy(
+                requirePQC: true,
+                allowClassicFallback: false,
+                minimumTier: .qperiaptPQC,
+                requireSecureEnclavePoP: policy.requireSecureEnclavePoP
+            )
+        } else {
+            offerPolicy = policy
+        }
 
         // Commit the same identity envelope that MessageA places on the wire. The responder
         // reconstructs its KEM application context from that encoded field, not the raw key.
@@ -2845,7 +2857,7 @@ public actor HandshakeContext {
                     suite: suite,
                     clientNonce: nonce,
                     recipientPublicKey: peerKEM,
-                    policy: policy,
+                    policy: offerPolicy,
                     offeredSuites: supportedSuites,
                     capabilities: capabilities,
                     identityPublicKey: identityKeys.encoded,
@@ -2892,7 +2904,7 @@ public actor HandshakeContext {
             supportedSuites: supportedSuites,
             keyShares: keyShares,
             clientNonce: nonce,
-            policy: policy,
+            policy: offerPolicy,
             capabilities: capabilities,
             signature: Data(),
             identityPublicKeys: identityKeys,

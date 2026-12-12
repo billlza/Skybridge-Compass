@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 public enum PersistedMessageDirection: Int32, Codable, Sendable, CaseIterable {
@@ -134,17 +135,28 @@ public struct LegacyMessageMigration: Sendable, Equatable {
     public let messages: [PersistedMessageRecord]
     public let deliveryIntents: [PersistedDeliveryIntent]
     public let issues: [MessageRepositoryMigrationIssue]
+    let recreatedEmptyQueue: LegacyMessageSource?
 
     public init(
         sources: [LegacyMessageSource],
         messages: [PersistedMessageRecord],
         deliveryIntents: [PersistedDeliveryIntent],
-        issues: [MessageRepositoryMigrationIssue] = []
+        issues: [MessageRepositoryMigrationIssue] = [],
+        emptyQueueDocument: (sourceID: String, bytes: Data)? = nil
     ) {
         self.sources = sources
         self.messages = messages
         self.deliveryIntents = deliveryIntents
         self.issues = issues
+        // The older queue writer serializes an idle queue as precisely these two bytes.
+        // Bind this zero-row observation to the same document the adapter will archive.
+        if let document = emptyQueueDocument, document.bytes == Data("[]".utf8) {
+            let digest = SHA256.hash(data: document.bytes).map { String(format: "%02x", $0) }.joined()
+            let observed = LegacyMessageSource(sourceID: document.sourceID, contentDigest: digest)
+            recreatedEmptyQueue = sources.contains(observed) ? observed : nil
+        } else {
+            recreatedEmptyQueue = nil
+        }
     }
 
     public static let empty = LegacyMessageMigration(

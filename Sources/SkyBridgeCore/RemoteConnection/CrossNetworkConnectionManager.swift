@@ -295,6 +295,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             }
         }
     }
+    private var webRTCPresenceLeases: [String: ConnectionPresenceService.PresenceLease] = [:]
+    private var roomKEMBySessionID: [String: CurrentPathRoomKEM] = [:]
     private var pendingWebRTCJoinBootstrapBySessionId: [String: PendingWebRTCJoinBootstrap] = [:]
     private struct PendingPreSessionSignalingEnvelope {
         let envelope: WebRTCSignalingEnvelope
@@ -314,11 +316,13 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     private var sessionSnapshotMetadataBySessionId: [String: SessionSnapshotMetadata] = [:]
     private var webrtcJoinHeartbeatTasksBySessionId: [String: Task<Void, Never>] = [:]
     private var webrtcOfferResendTasksBySessionId: [String: Task<Void, Never>] = [:]
+    private var codeOfferDeadlines: [String: WebRTCCodeOfferDeadline] = [:]
     private var webrtcConnectionTimeoutTasksBySessionId: [String: Task<Void, Never>] = [:]
     private struct WebRTCControlTaskRecord {
+        let handshakeState: WebRTCHandshakeLoopState
         let token: UUID
         let sessionObjectIdentifier: ObjectIdentifier
-        let inboundFileTransferReceiver: WebRTCInboundFileTransferReceiver
+        let inboundFileTransferReceiver: WebRTCFileTransferChannel
         let task: Task<Void, Never>
     }
 
@@ -350,7 +354,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     private var webrtcAwaitingStreamConfigurationSessionIds: Set<String> = []
     private var webrtcSessionReadyDiagnosticSessionIds: Set<String> = []
     private var webrtcRemoteControlNoticeApprovedSessionOwners: [String: ObjectIdentifier] = [:]
-    private var webrtcRemoteControlNoticePendingSessionOwners: [String: ObjectIdentifier] = [:]
+    private var webrtcRemoteControlNoticePendingSessionOwners: [String: (session: ObjectIdentifier, request: UUID)] = [:]
     private var webrtcProductEvidenceOwnersBySessionId:
         [String: ProductReleaseEvidenceSessionOwner] = [:]
     private var webrtcProductEvidenceMediaTasksBySessionId:
@@ -372,6 +376,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         let session: WebRTCSession
         let sessionObjectIdentifier: ObjectIdentifier
         let controlTaskToken: UUID
+        let keyEpoch: UUID
         let keys: SessionKeys
     }
 
@@ -1032,8 +1037,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         sessionID: String,
         session: WebRTCSession
     ) -> Bool {
-        webrtcRemoteControlNoticePendingSessionOwners[sessionID]
-            == ObjectIdentifier(session)
+        webrtcRemoteControlNoticePendingSessionOwners[sessionID]?.session == ObjectIdentifier(session)
     }
 
     private func beginWebRTCProductEvidenceSessionIfPossible(
@@ -1233,6 +1237,62 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             && lhs.receiveKey == rhs.receiveKey
     }
 
+    func authenticatedFileRecipients() -> [FileTransferManager.Recipient] {
+        guard RemoteDesktopSettingsManager.shared.settings.interactionSettings.enableFileTransfer else { return [] }
+        return webrtcControlTasksBySessionId.keys.sorted().compactMap { sessionID in
+            guard let selection = fileRecipientAuthority(sessionID: sessionID),
+                  let owner = currentWebRTCBoundSessionOperationOwner(sessionID: sessionID),
+                  let reference = P2PEvidenceReference.sessionIncarnation(sessionID: owner.keys.sessionId, transcriptHash: owner.keys.transcriptHash)
+            else { return nil }
+            let identity = owner.identity
+            guard let selectionEpoch = webrtcControlTasksBySessionId[sessionID]?.inboundFileTransferReceiver.receiver?.binding.epoch else { return nil }
+            let name = resolvedCrossNetworkDisplayName(sessionID: sessionID)
+            return FileTransferManager.Recipient(
+                id: "webRTC/\(identity.controlTaskToken)/\(selectionEpoch)/\(reference)",
+                deviceID: selection.deviceID, deviceName: name, transport: .webRTC,
+                protocolFingerprint: selection.fingerprint
+            ) { [weak self, sessionID, identity, selection, name] _, url, attempt in
+                guard let self, let current = self.currentWebRTCBoundSessionOperationOwner(sessionID: sessionID),
+                      current.identity == identity,
+                      let authority = self.fileRecipientAuthority(sessionID: sessionID),
+                      authority == selection,
+                      let operationOwner = self.currentWebRTCFileTransferOperationOwner(
+                        sessionID: sessionID, session: current.session, keys: current.keys,
+                        controlTaskToken: identity.controlTaskToken
+                      ), operationOwner.keyEpoch == selectionEpoch else { throw FileTransferError.secureSessionRequired }
+                try await self.sendFile(url, owner: operationOwner, remoteId: selection.deviceID, remoteName: name, attempt: attempt)
+            }
+        }
+    }
+
+    private func fileRecipientAuthority(sessionID: String) -> (deviceID: String, fingerprint: String)? {
+        guard !webrtcRekeyInProgressSessionIds.contains(sessionID),
+              !strictPQCClassicBootstrapOnlySessionIds.contains(sessionID),
+              let loop = webrtcControlTasksBySessionId[sessionID]?.handshakeState,
+              !loop.pairingApproval.blocksBusiness,
+              let keys = loop.sessionKeys, let installed = webrtcSessionKeysBySessionId[sessionID],
+              Self.isSameWebRTCSecureSession(keys, installed),
+              let authenticated = loop.authenticatedRemoteAuthority,
+              let expected = currentPathExpectedRemoteAuthorityBySessionId[sessionID],
+              !expected.deviceId.isEmpty, expected.protocolSigningAlgorithm == authenticated.protocolSigningAlgorithm,
+              expected.protocolPublicKeyFingerprint == authenticated.protocolPublicKeyFingerprint else { return nil }
+        return (expected.deviceId, authenticated.protocolPublicKeyFingerprint)
+    }
+
+    static func acceptsAuthenticatedPeerDeparture(
+        claimedDeviceID: String?,
+        verifiedDeviceID: String?,
+        packetType: WebRTCAppSecurePacketType,
+        negotiatedSuite: CryptoSuite,
+        ownsSecureSession: Bool
+    ) -> Bool {
+        guard ownsSecureSession, negotiatedSuite.isPQCGroup, packetType == .appControl,
+              let verifiedDeviceID, !verifiedDeviceID.isEmpty,
+              verifiedDeviceID == verifiedDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return false }
+        return claimedDeviceID == verifiedDeviceID
+    }
+
     func currentWebRTCFileTransferOperationOwner(
         sessionID: String,
         session: WebRTCSession,
@@ -1243,6 +1303,11 @@ public final class CrossNetworkConnectionManager: ObservableObject {
               let currentKeys = webrtcSessionKeysBySessionId[sessionID],
               Self.isSameWebRTCSecureSession(currentKeys, keys),
               let controlRecord = webrtcControlTasksBySessionId[sessionID],
+              !controlRecord.handshakeState.pairingApproval.blocksBusiness,
+              !webrtcRekeyInProgressSessionIds.contains(sessionID),
+              let binding = controlRecord.inboundFileTransferReceiver.receiver?.binding,
+              binding.roomID == sessionID,
+              Self.isSameWebRTCSecureSession(binding.keys, currentKeys),
               controlRecord.sessionObjectIdentifier == ObjectIdentifier(session),
               controlTaskToken == nil || controlRecord.token == controlTaskToken else {
             return nil
@@ -1252,6 +1317,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             session: session,
             sessionObjectIdentifier: ObjectIdentifier(session),
             controlTaskToken: controlRecord.token,
+            keyEpoch: binding.epoch,
             keys: keys
         )
     }
@@ -1287,6 +1353,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             && lhs.session === rhs.session
             && lhs.sessionObjectIdentifier == rhs.sessionObjectIdentifier
             && lhs.controlTaskToken == rhs.controlTaskToken
+            && lhs.keyEpoch == rhs.keyEpoch
             && isSameWebRTCSecureSession(lhs.keys, rhs.keys)
     }
 
@@ -1343,7 +1410,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     func invalidateWebRTCBoundSessionConsumer(
         owner: WebRTCBoundSessionOperationOwner
     ) throws {
-        try requireCurrentWebRTCBoundSessionOperationOwner(owner)
+        guard isCurrentWebRTCBoundSessionOperationOwner(owner) else { throw CancellationError() }
+        try Task.checkCancellation()
         guard var gate = webrtcBoundSessionConsumerGatesBySessionId[owner.identity.sessionID]
         else {
             return
@@ -1395,7 +1463,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     private func requireCurrentWebRTCBoundSessionOperationOwner(
         _ owner: WebRTCBoundSessionOperationOwner
     ) throws {
-        guard isCurrentWebRTCBoundSessionOperationOwner(owner) else {
+        guard isCurrentWebRTCBoundSessionOperationOwner(owner),
+              webrtcControlTasksBySessionId[owner.identity.sessionID]?.handshakeState.pairingApproval.blocksBusiness == false else {
             throw CancellationError()
         }
         try Task.checkCancellation()
@@ -1430,6 +1499,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         keys: SessionKeys
     ) -> Bool {
         guard webrtcSessionsBySessionId[sessionID] === session,
+              webrtcControlTasksBySessionId[sessionID]?.handshakeState.pairingApproval.blocksBusiness != true,
               let currentKeys = webrtcSessionKeysBySessionId[sessionID] else {
             return false
         }
@@ -1441,18 +1511,6 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         session: WebRTCSession,
         keys: SessionKeys
     ) async -> Bool {
-        guard isCurrentWebRTCRemoteControlSession(
-            sessionID: sessionID,
-            session: session,
-            keys: keys
-        ) else {
-            return false
-        }
-        await beginWebRTCProductEvidenceSessionIfPossible(
-            sessionID: sessionID,
-            session: session,
-            keys: keys
-        )
         guard isCurrentWebRTCRemoteControlSession(
             sessionID: sessionID,
             session: session,
@@ -1478,24 +1536,29 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             )
             return false
         }
-        webrtcRemoteControlNoticePendingSessionOwners[sessionID] = sessionOwner
+        guard let configuration = webrtcPendingRemoteStreamConfigurationBySessionId[sessionID],
+              !configuration.isStopRequest else { return false }
+        let requestToken = UUID()
+        webrtcRemoteControlNoticePendingSessionOwners[sessionID] = (sessionOwner, requestToken)
         defer {
-            if webrtcRemoteControlNoticePendingSessionOwners[sessionID] == sessionOwner {
+            if webrtcRemoteControlNoticePendingSessionOwners[sessionID]?.request == requestToken {
                 webrtcRemoteControlNoticePendingSessionOwners.removeValue(forKey: sessionID)
             }
         }
 
+        func ownsRequest() -> Bool {
+            webrtcRemoteControlNoticePendingSessionOwners[sessionID]?.request == requestToken
+                && isCurrentWebRTCRemoteControlSession(sessionID: sessionID, session: session, keys: keys)
+        }
+        await beginWebRTCProductEvidenceSessionIfPossible(sessionID: sessionID, session: session, keys: keys)
+        guard ownsRequest() else { return false }
         let noticeCenter = RemoteControlSecurityNoticeCenter.shared
         let localIdentity = noticeCenter.localIdentitySnapshot()
         let noticeMetadata = await waitForWebRTCRemoteControlNoticeMetadata(
             sessionID: sessionID,
             session: session
         )
-        guard isCurrentWebRTCRemoteControlSession(
-            sessionID: sessionID,
-            session: session,
-            keys: keys
-        ) else {
+        guard ownsRequest() else {
             return false
         }
         let remoteIdentity = noticeMetadata.identity
@@ -1536,11 +1599,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         )
 
         let decision = await noticeCenter.requestApproval(descriptor)
-        guard isCurrentWebRTCRemoteControlSession(
-            sessionID: sessionID,
-            session: session,
-            keys: keys
-        ) else {
+        guard ownsRequest() else {
             return false
         }
         guard decision == .approved else {
@@ -2151,6 +2210,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         // the verified join KEM usable for the strict-PQC initial handshake gate without weakening the
         // 701 reject for genuinely-untrusted peers (an empty pin set still yields nothing). Signed
         // refresh keys win on suite-id conflicts.
+        merged.merge(roomKEMBySessionID[sessionID]?.matching(candidates, pinned: pinnedFingerprints) ?? [:]) { signed, _ in signed }
         let authorityBound = await PeerKEMBootstrapStore.shared.authorityBoundPairingKEMPublicKeys(
             forCandidates: candidates,
             pinnedProtocolFingerprints: pinnedFingerprints
@@ -2194,6 +2254,63 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     private func remoteDesktopReconnectBackoffDelayMilliseconds(forAttempt attempt: Int) -> Int {
         RemoteDesktopSettingsManager.shared.settings.networkSettings
             .reconnectBackoffDelayMilliseconds(forAttempt: attempt)
+    }
+
+    private func ownsCodeOfferDeadline(_ window: WebRTCCodeOfferDeadline) -> Bool {
+        codeOfferDeadlines[window.sessionID] === window && window.owns(
+            session: webrtcSessionsBySessionId[window.sessionID].map(ObjectIdentifier.init),
+            startIsCurrent: webRTCSessionStartGate.isCurrent(window.startToken, sessionID: window.sessionID)
+        )
+    }
+
+    private func scheduleCodeOfferDeadline(_ window: WebRTCCodeOfferDeadline) {
+        window.task?.cancel()
+        let phase = window.phase
+        window.task = Task { @MainActor [weak self, weak window] in
+            do { try await ContinuousClock().sleep(until: phase.until) } catch { return }
+            guard let self, let window, !Task.isCancelled, window.phase == phase,
+                  self.ownsCodeOfferDeadline(window) else { return }
+            self.finishCodeOfferDeadline(window)
+        }
+    }
+
+    private func finishCodeOfferDeadline(_ window: WebRTCCodeOfferDeadline, replacing: Bool = false) {
+        guard ownsCodeOfferDeadline(window) else { return }
+        let room = window.sessionID
+        let transportReady = switch readiness {
+        case .transportReady(let id), .handshakeComplete(let id, _): id == room
+        default: false
+        }
+        let updatesStatus = isCurrentGlobalWebRTCSetup(sessionID: room, session: webrtcSessionsBySessionId[room])
+            || (currentConnection == nil && activeConnectionCodeSessionID == room)
+        switch window.action(at: .now, replacing: replacing, transportReady: transportReady) {
+        case .keep: return
+        case .transportAlreadyReady:
+            stopWebRTCConnectionTimeoutWatchdog(for: room)
+        case .retireIdleListener:
+            cleanupWebRTCSession(room, reason: replacing ? "code_listener_replaced" : "code_listener_expired",
+                                 snapshotToken: window.snapshotToken)
+            if updatesStatus { connectionStatus = .idle; readiness = .idle }
+        case .transportTimedOut(let seconds):
+            logger.error("WebRTC connection timeout source=connection-code-offerer timeoutSeconds=\(seconds, privacy: .public)")
+            appendSmokeStatus("webrtc-connection-timeout session=\(room) source=connection-code-offerer timeoutSeconds=\(seconds)")
+            cleanupWebRTCSession(room, reason: "connection_timeout_\(seconds)s", snapshotToken: window.snapshotToken)
+            if updatesStatus { connectionStatus = .failed("WebRTC connection timed out after \(seconds) seconds"); readiness = .idle }
+        }
+    }
+
+    /// Called after validating the current signaling client and an actual non-self JOIN or SDP answer.
+    private func observeCodeOfferPeer(in room: String) -> Bool {
+        guard let window = codeOfferDeadlines[room] else { return true }
+        guard ownsCodeOfferDeadline(window) else { return false }
+        guard case .waiting(let expiry) = window.phase else { return true }
+        let now = ContinuousClock.now
+        guard now < expiry else { finishCodeOfferDeadline(window); return false }
+        let seconds = RemoteDesktopSettingsManager.shared.settings.networkSettings.boundedConnectionTimeoutSeconds
+        guard window.admitPeer(at: now, timeoutSeconds: seconds) else { return false }
+        logger.notice("WebRTC connection-code peer admitted timeoutSeconds=\(seconds, privacy: .public)")
+        scheduleCodeOfferDeadline(window)
+        return true
     }
 
     private func startWebRTCConnectionTimeoutWatchdog(
@@ -2241,12 +2358,15 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     }
 
     private func stopWebRTCConnectionTimeoutWatchdog(for sessionID: String) {
+        codeOfferDeadlines.removeValue(forKey: sessionID)?.task?.cancel()
         if let task = webrtcConnectionTimeoutTasksBySessionId.removeValue(forKey: sessionID) {
             task.cancel()
         }
     }
 
     private func stopAllWebRTCConnectionTimeoutWatchdogs() {
+        for window in codeOfferDeadlines.values { window.task?.cancel() }
+        codeOfferDeadlines.removeAll()
         for (_, task) in webrtcConnectionTimeoutTasksBySessionId {
             task.cancel()
         }
@@ -2316,16 +2436,22 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         }
 
         let localBinding = try requiredCurrentPathLocalIdentity(for: sessionID).binding
-        let provider = CryptoProviderFactory.make(policy: .preferPQC)
-        let kemKeys = KEMPublicKeyInfo.normalizedValidKeys(
-            try await DeviceIdentityKeyManager.shared.pairingIdentityKEMPublicKeys(using: provider)
-        )
+        let inventory = try CryptoProviderFactory.captureWebRTCInventory(identityAlgorithm: localBinding.protocolSigningAlgorithm)
+        var advertised: [KEMPublicKeyInfo] = []
+        for id in inventory.suiteWireIds {
+            let key = try await DeviceIdentityKeyManager.shared.getKEMPublicKey(
+                for: CryptoSuite(wireId: id), provider: inventory.provider(for: id)
+            )
+            advertised.append(KEMPublicKeyInfo(suiteWireId: id, publicKey: key))
+        }
+        try PQCModePolicyStore.standard.withCurrent(inventory.policy) {}
+        let kemKeys = KEMPublicKeyInfo.normalizedValidKeys(advertised)
         try requireCurrentWebRTCSession(session, sessionID: sessionID)
-        guard !kemKeys.isEmpty else {
+        guard !kemKeys.isEmpty, kemKeys.count == advertised.count else {
             throw NSError(
                 domain: "CrossNetworkConnectionManager",
                 code: 8450,
-                userInfo: [NSLocalizedDescriptionKey: "本机没有可用于 WebRTC strict-PQC join bootstrap 的 KEM 公钥"]
+                userInfo: [NSLocalizedDescriptionKey: "本机 WebRTC strict-PQC JOIN 的 KEM 公钥清单为空或不完整"]
             )
         }
 
@@ -2343,6 +2469,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             osVersion: QPeriaptPlatformPolicy.localOSVersionString()
         )
         try requireCurrentWebRTCSession(session, sessionID: sessionID)
+        // Another JOIN for this same session can finish while the key reads above are suspended.
+        if let first = webrtcJoinBootstrapPayloadBySessionId[sessionID] { return first }
         webrtcJoinBootstrapPayloadBySessionId[sessionID] = payload
         return payload
     }
@@ -2501,36 +2629,6 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         )
         guard !kemKeys.isEmpty else { throw WebRTCJoinBootstrapIngestError.missingKEM }
 
-        let receipt: PeerKEMBootstrapStore.AuthorityBoundPairingKEMMutationReceipt
-        do {
-            receipt = try await PeerKEMBootstrapStore.shared.upsertAuthorityBoundPairingKEM(
-                deviceIds: [normalizedRemoteId],
-                kemPublicKeys: kemKeys,
-                platform: payload.platform,
-                osVersion: payload.osVersion,
-                verifiedProtocolFingerprint: verifiedAuthorityFingerprint
-            )
-        } catch let error as WebRTCJoinBootstrapIngestError {
-            throw error
-        } catch {
-            guard isCurrentWebRTCJoinBootstrapOwner(
-                sessionID: sessionID,
-                sourceClient: sourceClient,
-                admissionWitness: admissionWitness,
-                ownerSession: ownerSession
-            ) else {
-                throw CancellationError()
-            }
-            logger.error(
-                "❌ WebRTC join bootstrap KEM mutation failed: session=\(sessionID, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
-            )
-            appendWebRTCSessionDiagnostic(
-                "join-bootstrap-rejected session=\(sessionID) remote=\(normalizedRemoteId) reason=kem_store_failure",
-                sessionID: sessionID
-            )
-            throw WebRTCJoinBootstrapIngestError.storeFailure(error.localizedDescription)
-        }
-
         guard !Task.isCancelled,
               isCurrentWebRTCJoinBootstrapOwner(
                 sessionID: sessionID,
@@ -2539,11 +2637,11 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 ownerSession: ownerSession
               ),
               currentPathExpectedRemoteAuthorityBySessionId[sessionID] == authorityBeforeMutation else {
-            _ = await PeerKEMBootstrapStore.shared
-                .rollbackAuthorityBoundPairingKEMMutation(receipt)
             throw CancellationError()
         }
 
+        roomKEMBySessionID[sessionID] = CurrentPathRoomKEM(deviceID: normalizedRemoteId, fingerprint: verifiedAuthorityFingerprint,
+            keys: Dictionary(kemKeys.map { ($0.suiteWireId, $0.publicKey) }, uniquingKeysWith: { first, _ in first }))
         currentPathExpectedRemoteAuthorityBySessionId[sessionID] = authorityToCommit
         if authorityBeforeMutation == nil {
             appendWebRTCSessionDiagnostic(
@@ -2640,6 +2738,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         ) else {
             return
         }
+        guard observeCodeOfferPeer(in: sessionID) else { return }
         appendWebRTCSessionDiagnostic(
             "join-bootstrap-adopted session=\(sessionID) remote=\(pending.from)",
             sessionID: sessionID
@@ -2935,6 +3034,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         }
         stopJoinHeartbeat(for: sessionID)
         stopOfferResendLoop(for: sessionID)
+        clearPublishedConnectionCode(for: sessionID)
         stopWebRTCConnectionTimeoutWatchdog(for: sessionID)
         webRTCSessionStartGate.invalidate(sessionID: sessionID)
         webrtcLatestOfferBySessionId.removeValue(forKey: sessionID)
@@ -2949,8 +3049,10 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         )
         webrtcMediaAdmissionLeaseBySessionId.removeValue(forKey: sessionID)
         webrtcMediaAdmissionLeaseExpiresAtBySessionId.removeValue(forKey: sessionID)
+        markCrossNetworkPresenceDisconnected(sessionID: sessionID)
         webrtcRemoteIdBySessionId.removeValue(forKey: sessionID)
         currentPathLocalIdentityBySessionId.removeValue(forKey: sessionID)
+        roomKEMBySessionID.removeValue(forKey: sessionID)
         currentPathExpectedRemoteAuthorityBySessionId.removeValue(forKey: sessionID)
         currentPathAdditionalProtocolFingerprintsBySessionId.removeValue(forKey: sessionID)
         authorityBoundWebRTCBootstrapSessionIds.remove(sessionID)
@@ -2978,7 +3080,6 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         stopWebRTCClipboardSyncIfNeeded(for: sessionID)
 #endif
         stopWebRTCLivenessWatchdog(for: sessionID)
-        markCrossNetworkPresenceDisconnected(sessionID: sessionID)
 
         if let controlTask = webrtcControlTasksBySessionId.removeValue(forKey: sessionID) {
 #if os(macOS)
@@ -3333,7 +3434,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
 
     // Cross-network presence is shared control-plane state. Only the macOS online-device
     // aggregation side effect below is platform-specific.
-    private func markCrossNetworkPresenceConnected(
+    func markCrossNetworkPresenceConnected(
         sessionID: String,
         negotiatedSuite: String,
         deviceName: String? = nil
@@ -3348,19 +3449,12 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         ) ?? "Current Path"
         let stablePeerId = resolvedStableCrossNetworkPresencePeerID(sessionID: sessionID)
         let peerId = stablePeerId ?? Self.crossNetworkPresencePeerID(sessionID: sessionID)
-        let sessionRoutePeerId = Self.crossNetworkPresencePeerID(sessionID: sessionID)
-
-        if peerId != sessionRoutePeerId {
-            ConnectionPresenceService.shared.markDisconnected(peerId: sessionRoutePeerId)
-        }
-
-        ConnectionPresenceService.shared.markConnected(
-            peerId: peerId,
-            displayName: displayName,
-            address: nil,
-            cryptoKind: cryptoKind,
-            suite: negotiatedSuite
-        )
+        guard let lease = ConnectionPresenceService.shared.markConnectedOwned(
+            peerId: peerId, displayName: displayName, address: nil,
+            cryptoKind: cryptoKind, suite: negotiatedSuite,
+            replacing: webRTCPresenceLeases[sessionID]
+        ) else { return }
+        webRTCPresenceLeases[sessionID] = lease
 #if os(macOS)
         if let stablePeerId {
             UnifiedOnlineDeviceManager.shared.markDeviceAsConnected(
@@ -3381,15 +3475,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     // Keep the shared connection-presence lifecycle available on every platform.
     private func markCrossNetworkPresenceDisconnected(sessionID: String) {
         let stablePeerId = resolvedStableCrossNetworkPresencePeerID(sessionID: sessionID)
-        let peerId = stablePeerId ?? Self.crossNetworkPresencePeerID(sessionID: sessionID)
-        let sessionRoutePeerId = Self.crossNetworkPresencePeerID(sessionID: sessionID)
         let displayName = currentConnection?.deviceName
-        ConnectionPresenceService.shared.markDisconnected(
-            peerId: sessionRoutePeerId
-        )
-        ConnectionPresenceService.shared.markDisconnected(
-            peerId: peerId
-        )
+        guard let lease = webRTCPresenceLeases.removeValue(forKey: sessionID),
+              ConnectionPresenceService.shared.disconnectIfOwned(lease) else { return }
 #if os(macOS)
         if let stablePeerId {
             UnifiedOnlineDeviceManager.shared.markDeviceAsDisconnected(
@@ -3444,14 +3532,13 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 kind: nil,
                 suite: keys.negotiatedSuite.rawValue
             ) ?? "Current Path"
-            let didPublish = ConnectionPresenceService.shared.publishConnectedAtomically(
-                peerId: peerId,
-                displayName: displayName,
-                address: route.displayAddress,
-                cryptoKind: cryptoKind,
-                suite: keys.negotiatedSuite.rawValue,
-                routeDescriptor: descriptor
+            let updatedLease = ConnectionPresenceService.shared.markConnectedOwned(
+                peerId: peerId, displayName: displayName, address: route.displayAddress,
+                cryptoKind: cryptoKind, suite: keys.negotiatedSuite.rawValue,
+                routeDescriptor: descriptor, replacing: webRTCPresenceLeases[sessionID]
             )
+            if let updatedLease { webRTCPresenceLeases[sessionID] = updatedLease }
+            let didPublish = updatedLease != nil
             appendWebRTCSessionDiagnostic(
                 "authenticated-route-binding-applied session=\(sessionID) kind=fileTransfer published=\(didPublish ? 1 : 0)",
                 sessionID: sessionID
@@ -3506,7 +3593,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
 
             while !Task.isCancelled {
                 guard self.webrtcSessionsBySessionId[sessionID] === session else { break }
-                let hasSessionKeys = self.webrtcSessionKeysBySessionId[sessionID] != nil
+                let sessionKeys = self.webrtcSessionKeysBySessionId[sessionID]
+                let hasSessionKeys = sessionKeys != nil
                 let rekeyInProgress = self.webrtcRekeyInProgressSessionIds.contains(sessionID)
                 let strictBootstrapOnly = self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID)
 
@@ -3536,8 +3624,13 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     break
                 }
 
-                if let lastHeartbeatAt = self.webrtcRemoteDesktopHeartbeatAtBySessionId[sessionID],
-                   Date().timeIntervalSince(lastHeartbeatAt) > heartbeatTimeoutSeconds {
+                let peerActivityAt = self.webrtcRemoteDesktopHeartbeatAtBySessionId[sessionID].map { heartbeatAt in
+                    guard let sessionKeys,
+                          let receiver = self.webrtcControlTasksBySessionId[sessionID]?.inboundFileTransferReceiver.receiver
+                    else { return heartbeatAt }
+                    return receiver.lastPeerActivity(heartbeatAt: heartbeatAt, roomID: sessionID, keys: sessionKeys)
+                }
+                if let peerActivityAt, Date().timeIntervalSince(peerActivityAt) > heartbeatTimeoutSeconds {
                     let reason = "remote_heartbeat_timeout"
                     self.logger.warning(
                         "⚠️ WebRTC 当前路径远端心跳超时: session=\(sessionID, privacy: .public)"
@@ -3831,6 +3924,19 @@ public final class CrossNetworkConnectionManager: ObservableObject {
 
     // MARK: - 连接生命周期管理
 
+    private func explicitWebRTCDeparture() -> WebRTCExplicitDeparture? {
+        guard let sessionID = signalingShardKey,
+              let session = webrtcSessionsBySessionId[sessionID],
+              let client = signalingClient,
+              let handle = signalingLifecycle.currentHandle(),
+              let envelope = WebSocketSignalingClient.directedLeave(
+                sessionID: sessionID, localID: session.localDeviceId,
+                remoteID: webrtcRemoteIdBySessionId[sessionID], handle: handle,
+                token: webrtcSignalingAuthTokenBySessionId[sessionID]
+              ) else { return nil }
+        return WebRTCExplicitDeparture(session: session, client: client, handle: handle, envelope: envelope)
+    }
+
     /// 断开当前跨网连接，释放所有 WebRTC / Signaling 资源。
     ///
     /// 符合 IEEE TDSC 安全生命周期要求：
@@ -3909,9 +4015,26 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         }
 #endif
 
-        // 1) 关闭所有 WebRTC 会话
-        for (_, session) in webrtcSessionsBySessionId {
-            session.close()
+        // Retire exact owners before clearing any room or identity lookup. A
+        // replacement LAN socket for the same peer keeps its own presence.
+        for sessionID in Array(webRTCPresenceLeases.keys) {
+            markCrossNetworkPresenceDisconnected(sessionID: sessionID)
+        }
+
+        let departure = explicitWebRTCDeparture()
+        if departure == nil && !webrtcSessionsBySessionId.isEmpty {
+            logger.info("webrtc_transport event=explicit_leave outcome=route_unavailable")
+        }
+        let retiringSignalingClient = signalingClient
+        signalingClient = nil
+        signalingShardKey = nil
+        var retiringTransport: WebRTCSession.RetiredTransport?
+        for session in webrtcSessionsBySessionId.values {
+            if session === departure?.session {
+                retiringTransport = session.retireTransport()
+            } else {
+                session.close()
+            }
         }
         webrtcSessionsBySessionId.removeAll()
         endAllRouteAttribution()
@@ -3922,6 +4045,19 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             record.task.cancel()
         }
 
+        // No approval or receipt waiter can survive the local disconnect.
+        let waiters = webrtcFileTransferWaiters
+        webrtcFileTransferWaiters.removeAll()
+        for (_, waiter) in waiters {
+            waiter.timeoutTask.cancel()
+            waiter.sendTask?.cancel()
+            waiter.continuation.resume(throwing: CancellationError())
+        }
+
+        if let departure, let retiringTransport {
+            let outcome = await departure.finish(retiringTransport)
+            logger.info("webrtc_transport event=explicit_leave outcome=\(outcome.rawValue, privacy: .public)")
+        }
         let listeners = activeListeners
         activeListeners.removeAll()
         for listener in listeners {
@@ -3963,6 +4099,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         webrtcMediaAdmissionLeaseExpiresAtBySessionId.removeAll()
         webrtcRemoteIdBySessionId.removeAll()
         currentPathLocalIdentityBySessionId.removeAll()
+        roomKEMBySessionID.removeAll()
         currentPathExpectedRemoteAuthorityBySessionId.removeAll()
         currentPathAdditionalProtocolFingerprintsBySessionId.removeAll()
         authorityBoundWebRTCBootstrapSessionIds.removeAll()
@@ -4012,23 +4149,12 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         stopAllWebRTCConnectionTimeoutWatchdogs()
 
         // 6) 关闭 WebSocket 信令
-        if let sc = signalingClient {
-            await sc.close()
+        if let retiringSignalingClient {
+            await retiringSignalingClient.close()
         }
-        signalingClient = nil
-        signalingShardKey = nil
         signalingLifecycle.resetAll()
         resetSignalingState()
         await TURNCredentialService.shared.clearCache()
-
-        // 7) 取消所有文件传输等待
-        let waiters = webrtcFileTransferWaiters
-        webrtcFileTransferWaiters.removeAll()
-        for (_, waiter) in waiters {
-            waiter.timeoutTask.cancel()
-            waiter.sendTask?.cancel()
-            waiter.continuation.resume(throwing: CancellationError())
-        }
 
         // 8) 重置状态
         currentConnection = nil
@@ -4771,6 +4897,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 origin: lease.signalingServerOrigin,
                 wsPath: lease.wsPath
             )
+            for previous in Array(codeOfferDeadlines.values) {
+                if case .waiting = previous.phase { finishCodeOfferDeadline(previous, replacing: true) }
+            }
             webrtcSignalingAuthTokenBySessionId[lease.sessionID] = lease.sessionToken
             webrtcTurnAdmissionLeaseBySessionId[lease.sessionID] = lease.turnAdmissionLease
             storeWebRTCMediaAdmissionLease(lease.mediaAdmissionLease, for: lease.sessionID)
@@ -4782,7 +4911,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
 
             // 2) 当前主路径由服务端发放短期 code + initiator token，code 同时作为 WebRTC sessionId。
             self.connectionCode = code
-            self.connectionCodeExpiresAt = Date().addingTimeInterval(lease.expiresIn)
+            let expiresAt = Date().addingTimeInterval(lease.expiresIn)
+            self.connectionCodeExpiresAt = expiresAt
             self.activeConnectionCodeLeaseMode = requestedLeaseMode
             self.activeConnectionCodeSessionID = lease.sessionID
             self.activeConnectionCodeAuthorityDeviceId = localBinding.deviceId
@@ -4808,7 +4938,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             // 3) 启动 WebRTC offerer（等待对端输入同一 code 后 join，同会话完成 SDP/ICE，DataChannel ready）
             guard startWebRTCOfferSession(
                 sessionID: lease.sessionID,
-                admissionWitness: admissionWitness
+                admissionWitness: admissionWitness,
+                issuedCodeExpiresAt: expiresAt
             ) else {
                 throw CancellationError()
             }
@@ -5276,6 +5407,20 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         }
     }
 
+    private func clearPublishedConnectionCode(for sessionID: String) {
+        guard activeConnectionCodeSessionID == sessionID else { return }
+        if case .waiting(let shown) = connectionStatus, shown == connectionCode { connectionStatus = .idle }
+        connectionCode = nil
+        connectionCodeExpiresAt = nil
+        activeConnectionCodeLeaseMode = nil
+        activeConnectionCodeSessionID = nil
+        activeConnectionCodeAuthorityDeviceId = nil
+        activeConnectionCodeAuthorityFingerprint = nil
+        Self.removeConnectionCodeSnapshot()
+        connectionCodeExpiryTask?.cancel()
+        connectionCodeExpiryTask = nil
+    }
+
     private func scheduleConnectionCodeLeaseInvalidation(
         code: String,
         sessionID: String,
@@ -5303,15 +5448,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     return
                 }
                 self.logger.info("ℹ️ 本地连接码租约到期，已清理旧码: reason=connection_code_lease_expired code=<redacted>")
-                self.connectionCode = nil
-                self.connectionCodeExpiresAt = nil
-                self.activeConnectionCodeLeaseMode = nil
-                self.activeConnectionCodeSessionID = nil
-                self.activeConnectionCodeAuthorityDeviceId = nil
-                self.activeConnectionCodeAuthorityFingerprint = nil
-                Self.removeConnectionCodeSnapshot()
-                self.authorityBoundWebRTCBootstrapSessionIds.remove(sessionID)
-                self.connectionCodeExpiryTask = nil
+                // The listener's real lease deadline and any admitted attempt keep their own ownership.
+                self.clearPublishedConnectionCode(for: sessionID)
                 if case .waiting(let waitingCode) = self.connectionStatus, waitingCode == code {
                     self.connectionStatus = .idle
                 }
@@ -5635,7 +5773,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     @discardableResult
     private func startWebRTCOfferSession(
         sessionID: String,
-        admissionWitness: WebRTCSessionStartGate.AdmissionWitness
+        admissionWitness: WebRTCSessionStartGate.AdmissionWitness,
+        issuedCodeExpiresAt: Date? = nil
     ) -> Bool {
         guard webRTCSessionStartGate.isCurrent(admissionWitness) else {
             return false
@@ -5657,6 +5796,13 @@ public final class CrossNetworkConnectionManager: ObservableObject {
         ) else {
             return webRTCSessionStartGate.isCurrent(admissionWitness)
                 && webRTCSessionStartGate.hasPendingStart(sessionID: sessionID)
+        }
+
+        if let issuedCodeExpiresAt {
+            let window = WebRTCCodeOfferDeadline(sessionID: sessionID, startToken: offerStartToken,
+                leaseDeadline: ContinuousClock.now.advanced(by: .seconds(max(0, issuedCodeExpiresAt.timeIntervalSinceNow))))
+            codeOfferDeadlines[sessionID] = window
+            scheduleCodeOfferDeadline(window)
         }
 
         // 异步获取动态 TURN 凭据
@@ -5832,6 +5978,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
               webrtcSessionsBySessionId[sessionID] == nil else { return }
         beginWebRTCTerminalNotificationTracking(sessionID: sessionID)
         webrtcSessionsBySessionId[sessionID] = session
+        let issuedWindow = codeOfferDeadlines[sessionID]
+        issuedWindow?.attach(ObjectIdentifier(session), startToken: offerStartToken, snapshotToken: snapshotMetadata.snapshotToken)
         beginRouteAttribution(sessionID: sessionID)
         do {
             try await adoptPendingWebRTCJoinBootstrapIfPresent(
@@ -5842,12 +5990,13 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                   webrtcSessionsBySessionId[sessionID] === session else {
                 throw CancellationError()
             }
-            startWebRTCConnectionTimeoutWatchdog(
-                for: sessionID,
-                session: session,
-                source: "connection-code-offerer",
-                snapshotToken: snapshotMetadata.snapshotToken
-            )
+            if issuedWindow == nil {
+                // QR and non-code offerers keep their original eager transport budget.
+                startWebRTCConnectionTimeoutWatchdog(
+                    for: sessionID, session: session, source: "connection-code-offerer",
+                    snapshotToken: snapshotMetadata.snapshotToken
+                )
+            }
             try await session.startAsync()
             try Task.checkCancellation()
             guard webRTCSessionStartGate.isCurrent(offerStartToken, sessionID: sessionID),
@@ -6712,9 +6861,32 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                   webrtcSessionsBySessionId[env.sessionId] === joinOwnerSession else {
                 return
             }
+            guard observeCodeOfferPeer(in: env.sessionId) else { return }
         }
 
         guard let session = webrtcSessionsBySessionId[env.sessionId] else {
+            if let window = codeOfferDeadlines[env.sessionId], ownsCodeOfferDeadline(window) {
+                guard let local = currentPathLocalIdentityBySessionId[env.sessionId]?.binding.deviceId,
+                      !env.from.isEmpty, env.from != local else { return }
+                if env.type == .join {
+                    do {
+                        try await ingestWebRTCJoinBootstrapPayload(env.payload, from: env.from, sessionID: env.sessionId,
+                            sourceClient: sourceClient, admissionWitness: admissionWitness, ownerSession: nil)
+                    } catch is CancellationError { return }
+                    catch {
+                        if ownsCodeOfferDeadline(window) { cleanupWebRTCSession(env.sessionId, reason: "join_bootstrap_ingest_failed") }
+                        return
+                    }
+                    guard signalingClient === sourceClient, webRTCSessionStartGate.isCurrent(admissionWitness),
+                          ownsCodeOfferDeadline(window), observeCodeOfferPeer(in: env.sessionId) else { return }
+                    // Bootstrap authority and KEM were already installed. The owned startup will emit our JOIN and offer.
+                    webrtcRemoteIdBySessionId[env.sessionId] = env.from
+                    return
+                }
+                if env.type == .answer, let sdp = env.payload?.sdp,
+                   (try? WebRTCSession.validateRemoteSessionDescription(sdp, expectedKind: "remote answer")) != nil,
+                   !observeCodeOfferPeer(in: env.sessionId) { return }
+            }
             if env.type == .join {
                 storePendingWebRTCJoinBootstrap(
                     sessionID: env.sessionId,
@@ -6774,6 +6946,10 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             stopJoinHeartbeat(for: env.sessionId)
             stopOfferResendLoop(for: env.sessionId)
             if let sdp = env.payload?.sdp {
+                if codeOfferDeadlines[env.sessionId] != nil, !env.from.isEmpty,
+                   (try? WebRTCSession.validateRemoteSessionDescription(sdp, expectedKind: "remote answer")) != nil {
+                    guard observeCodeOfferPeer(in: env.sessionId) else { return }
+                }
                 session.setRemoteAnswer(sdp)
             }
             Task { @MainActor [weak self] in
@@ -7150,31 +7326,41 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             }
         }
 
-        let inboundFileTransferReceiver = WebRTCInboundFileTransferReceiver(
-            senderAuthorityProvider: { [weak self] requestedSessionID in
-                guard requestedSessionID == sessionID,
-                      let self,
-                      self.isCurrentWebRTCControlLoopOwner(
-                        sessionID: sessionID,
-                        session: session,
-                        controlTaskToken: controlTaskToken
-                      ),
-                      let authority = self.currentPathExpectedRemoteAuthorityBySessionId[requestedSessionID] else {
-                    return nil
+        let inboundFileTransferReceiver = WebRTCFileTransferChannel { [weak self, weak session] keys, epoch in
+            WebRTCInboundFileTransferReceiver(
+                binding: .init(roomID: sessionID, keys: keys, epoch: epoch, isCurrent: { [weak self, weak session] in
+                    guard let self, let session else { return false }
+                    return self.currentWebRTCFileTransferOperationOwner(
+                        sessionID: sessionID, session: session, keys: keys, controlTaskToken: controlTaskToken
+                    )?.keyEpoch == epoch
+                }),
+                senderAuthorityProvider: { [weak self, weak session] requestedSessionID in
+                    guard requestedSessionID == sessionID,
+                          let self, let session,
+                          self.isCurrentWebRTCControlLoopOwner(
+                            sessionID: sessionID,
+                            session: session,
+                            controlTaskToken: controlTaskToken
+                          ),
+                          let authority = self.currentPathExpectedRemoteAuthorityBySessionId[requestedSessionID] else {
+                        return nil
+                    }
+                    return WebRTCInboundFileTransferSenderAuthority(
+                        deviceId: authority.deviceId,
+                        deviceName: authority.deviceName ?? authority.deviceId
+                    )
+                },
+                approvalProvider: { request in
+                    await FileTransferManager.shared.approveInboundWebRTCFileTransfer(request)
                 }
-                return WebRTCInboundFileTransferSenderAuthority(
-                    deviceId: authority.deviceId,
-                    deviceName: authority.deviceName ?? authority.deviceId
-                )
-            },
-            approvalProvider: { request in
-                await FileTransferManager.shared.approveInboundWebRTCFileTransfer(request)
-            }
-        )
+            )
+        }
 
+        let handshakeState = WebRTCHandshakeLoopState()
         let controlTask = Task { [weak self] in
             guard let self else { return }
             await self.consumeInboundHandshakeOrControlChannelWebRTC(
+                handshakeState: handshakeState,
                 sessionID: sessionID,
                 session: session,
                 controlTaskToken: controlTaskToken,
@@ -7195,7 +7381,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 self.releaseWebRTCRemoteInput(
                     sessionID: sessionID,
                     controlTaskToken: controlTaskToken,
-                    reason: "control_channel_closed"
+                    reason: "control_loop_returned"
                 )
 #endif
                 self.webrtcControlTasksBySessionId.removeValue(forKey: sessionID)
@@ -7222,15 +7408,16 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 if self.webrtcSessionsBySessionId[sessionID] === session {
                     self.cleanupWebRTCSession(
                         sessionID,
-                        reason: "control_channel_closed",
+                        reason: "control_loop_returned",
                         disconnectKind: .transient
                     )
-                    self.connectionStatus = .failed("WebRTC control channel closed")
+                    self.connectionStatus = .failed("WebRTC control loop ended")
                     self.readiness = .idle
                 }
             }
         }
         webrtcControlTasksBySessionId[sessionID] = WebRTCControlTaskRecord(
+            handshakeState: handshakeState,
             token: controlTaskToken,
             sessionObjectIdentifier: sessionObjectIdentifier,
             inboundFileTransferReceiver: inboundFileTransferReceiver,
@@ -7239,12 +7426,13 @@ public final class CrossNetworkConnectionManager: ObservableObject {
     }
 
     private func consumeInboundHandshakeOrControlChannelWebRTC(
+        handshakeState: WebRTCHandshakeLoopState,
         sessionID: String,
         session: WebRTCSession,
         controlTaskToken: UUID,
         endpointDescription: String,
         inbound: InboundChunkQueue,
-        inboundFileTransferReceiver: WebRTCInboundFileTransferReceiver
+        inboundFileTransferReceiver: WebRTCFileTransferChannel
     ) async {
         let webRTCHandshakeMaxChunkBytes = 1024
         let webRTCHandshakeMaxPaddedPayloadBytes = (8 * 1024) - 4
@@ -7277,20 +7465,29 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             }
         }
 
+        func ownsDriverObservation(_ driver: HandshakeDriver) throws -> Bool {
+            let ownsDriver = try handshakeState.ownsObservation(of: driver, controlOwnerIsCurrent:
+                self.isCurrentWebRTCControlLoopOwner(sessionID: sessionID, session: session, controlTaskToken: controlTaskToken))
+            if !ownsDriver { logger.notice("webrtc_handshake event=retired_driver_observation_ignored") }
+            return ownsDriver
+        }
+
         @discardableResult
         func failCurrentControlLoop(
-            reason: String,
+            reason: StaticString,
             disconnectKind: SessionDisconnectKind,
             statusMessage: String
         ) -> Bool {
+            let category = String(describing: reason)
             let didCleanup = self.cleanupWebRTCSessionIfCurrentControlLoopOwner(
                 sessionID: sessionID,
                 session: session,
                 controlTaskToken: controlTaskToken,
-                reason: reason,
+                reason: category,
                 disconnectKind: disconnectKind
             )
             if didCleanup {
+                logger.notice("webrtc_handshake event=local_protocol_teardown reason=\(category, privacy: .public)")
                 self.connectionStatus = .failed(statusMessage)
                 self.readiness = .idle
             }
@@ -7301,6 +7498,15 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             try await inbound.next(max: maximumByteCount)
         }
 
+        let diagnosticRole = session.role == .offerer ? "offerer" : "answerer"
+        func recordValidatedHeartbeat() {
+            webrtcRemoteDesktopHeartbeatAtBySessionId[sessionID] = Date()
+            guard let owner = currentWebRTCBoundSessionOperationOwner(sessionID: sessionID),
+                  owner.session === session, owner.identity.controlTaskToken == controlTaskToken,
+                  handshakeState.observeAuthenticatedHeartbeat(for: owner.identity) else { return }
+            logger.notice("webrtc_handshake event=first_authenticated_heartbeat role=\(diagnosticRole, privacy: .public) bootstrap_only=\(self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID), privacy: .public)")
+        }
+
         let transport = DirectHandshakeTransport(sendRaw: { data in
             let rawHandshake = HandshakePadding.unwrapIfNeeded(data, label: "tx/webrtc")
             let tunedHandshake = try HandshakePadding.wrapIfEnabled(
@@ -7308,7 +7514,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 label: "tx/webrtc",
                 maximumPaddingTargetByteCount: webRTCHandshakeMaxPaddedPayloadBytes
             )
+            let frameKind: String
             if let messageB = try? HandshakeMessageB.decode(from: rawHandshake) {
+                frameKind = "message_b"
                 await MainActor.run {
                     self.lastRekeyEvent = "messageB raw=\(rawHandshake.count) padded=\(tunedHandshake.count) suite=\(messageB.selectedSuite.rawValue)"
                 }
@@ -7316,28 +7524,24 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     Self.emitSmokeLog("🧪 WebRTC rekey tx MessageB raw=\(rawHandshake.count) padded=\(tunedHandshake.count) suite=\(messageB.selectedSuite.rawValue)")
                 }
             } else if (try? HandshakeFinished.decode(from: rawHandshake)) != nil {
+                frameKind = "finished"
                 await MainActor.run {
                     self.lastRekeyEvent = "finished raw=\(rawHandshake.count) padded=\(tunedHandshake.count)"
                 }
                 if Self.isSmokeRuntimeEnabled {
                     Self.emitSmokeLog("🧪 WebRTC rekey tx Finished raw=\(rawHandshake.count) padded=\(tunedHandshake.count)")
                 }
+            } else if (try? HandshakeMessageA.decode(from: rawHandshake)) != nil {
+                frameKind = "message_a"
+            } else {
+                frameKind = "unclassified"
             }
             try await sendFramed(tunedHandshake)
+            self.logger.notice("webrtc_handshake event=sent role=\(diagnosticRole, privacy: .public) kind=\(frameKind, privacy: .public)")
         })
 
         let peerDeviceId = webrtcRemoteIdBySessionId[sessionID] ?? "webrtc-\(sessionID)"
         let peer = PeerIdentifier(deviceId: peerDeviceId)
-        let currentPathTrustProvider = CurrentPathHandshakeTrustProvider(
-            expectedRemoteAuthority: currentPathExpectedRemoteAuthorityBySessionId[sessionID],
-            fallbackPeerIDs: [peerDeviceId, endpointDescription],
-            additionalTrustedFingerprints: handshakeTrustedProtocolFingerprints(
-                for: sessionID,
-                candidateDeviceIds: [peerDeviceId]
-            )
-        )
-
-        let handshakeState = WebRTCHandshakeLoopState()
 
         func isLikelyHandshakeControlPacket(_ data: Data) -> Bool {
             WebRTCControlChannelCodec.isLikelyHandshakeControlPacket(data)
@@ -7598,7 +7802,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             WebRTCControlChannelCodec.pairingExchangeFingerprint(payload)
         }
 
-        func makeLocalPairingIdentityExchangePayload() async throws -> AppMessage.PairingIdentityExchangePayload {
+        func makeLocalPairingIdentityExchangePayload(advertiseComparison: Bool) async throws -> AppMessage.PairingIdentityExchangePayload {
             guard self.isCurrentWebRTCControlLoopOwner(
                 sessionID: sessionID,
                 session: session,
@@ -7606,10 +7810,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             ) else {
                 throw CancellationError()
             }
-            let provider = CryptoProviderFactory.make(policy: .preferPQC)
-            let kemKeys = KEMPublicKeyInfo.normalizedValidKeys(
-                try await DeviceIdentityKeyManager.shared.pairingIdentityKEMPublicKeys(using: provider)
-            )
+            let localJoin = try await self.webRTCJoinBootstrapPayload(for: session)
+            let kemKeys = try CrossNetworkWebRTCLocalAppMessageFactory.pairingKEMPublicKeys(fromLocalJoin: localJoin)
             guard self.isCurrentWebRTCControlLoopOwner(
                 sessionID: sessionID,
                 session: session,
@@ -7617,17 +7819,6 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             ) else {
                 throw CancellationError()
             }
-            guard !kemKeys.isEmpty else {
-                throw NSError(
-                    domain: "CrossNetworkConnectionManager",
-                    code: 720,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "local device has no usable PQC KEM public keys to advertise"
-                    ]
-                )
-            }
-
             let localId = session.localDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !localId.isEmpty else {
                 throw NSError(
@@ -7653,6 +7844,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 kemPublicKeys: kemKeys,
                 protocolIdentityPublicKeys: protocolIdentityPublicKeys,
                 remoteVideoFormats: Self.supportedRemoteVideoFormats(),
+                advertiseComparison: advertiseComparison,
+                shareICloudDirectory: ICloudDirectorySharing.shared.available,
                 accountDisplayName: localIdentity?.accountDisplayName,
                 nebulaId: localIdentity?.nebulaId
             )
@@ -7671,7 +7864,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             ) else {
                 throw CancellationError()
             }
-            let payload = try await makeLocalPairingIdentityExchangePayload()
+            let payload = try await makeLocalPairingIdentityExchangePayload(advertiseComparison: keys.negotiatedSuite.isPQCGroup)
             try Task.checkCancellation()
             guard self.isCurrentWebRTCControlLoopOwner(
                 sessionID: sessionID,
@@ -7706,6 +7899,22 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             logger.info(
                 "📤 WebRTC pairingIdentityExchange sent: session=\(sessionID, privacy: .public) stage=\(stage, privacy: .public) keys=\(payload.kemPublicKeys.count, privacy: .public)"
             )
+        }
+
+        var pairingAdvertisementTask: Task<Void, Never>?
+        func advertiseCurrentPairingIdentity(_ keys: SessionKeys) {
+            pairingAdvertisementTask?.cancel()
+            self.webrtcBootstrapReplyFingerprintBySessionId.removeValue(forKey: sessionID)
+            pairingAdvertisementTask = Task { @MainActor in
+                do { try await sendLocalPairingIdentityExchange(keys: keys, force: true, stage: "authenticated-epoch") }
+                catch is CancellationError { return }
+                catch {
+                    guard self.isCurrentWebRTCControlLoopSecureOwner(sessionID: sessionID, session: session,
+                                                                    controlTaskToken: controlTaskToken, keys: keys) else { return }
+                    failCurrentControlLoop(reason: "pairing_advertisement_failed", disconnectKind: .explicit,
+                                           statusMessage: "Could not send device pairing information")
+                }
+            }
         }
 
         func sendLocalAuthenticatedRouteBindings(
@@ -7890,6 +8099,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         }
                     }
 
+                    self.logger.notice("webrtc_handshake event=bootstrap_checked authority=\(self.currentPathExpectedRemoteAuthorityBySessionId[sessionID] != nil, privacy: .public) peer_kem=\(!trustedPeerKEMKeys.isEmpty, privacy: .public) strict=\(strictPQCRequested, privacy: .public)")
                     guard let trustLookupPeerId else { return }
 
                     let hasTrustedPeerKEM = !trustedPeerKEMKeys.isEmpty
@@ -7946,6 +8156,20 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     if selection == .classicOnly {
                         cryptoProvider = CryptoProviderFactory.make(policy: selection)
                         offeredSuites = cryptoProvider.supportedSuites.filter { !$0.isPQCGroup }
+                    } else if strictPQCRequested {
+                        let room = self.roomKEMBySessionID[sessionID]
+                        let currentKeys = room?.matching(
+                            [trustLookupPeerId] + candidateIds,
+                            pinned: self.currentPathTrustedProtocolFingerprints(for: sessionID)
+                        )
+                        let candidates = PQCModeSelection.initialWebRTCPeerSuites(
+                            keySuites: Array(trustedPeerKEMKeys.keys),
+                            joinSuites: currentKeys.map { Set($0.keys) }
+                        )
+                        let inventory = try CryptoProviderFactory.captureWebRTCInventory(identityAlgorithm: sigAAlgorithm)
+                        let plan = try inventory.selecting(candidates)
+                        cryptoProvider = plan.provider
+                        offeredSuites = [CryptoSuite(wireId: plan.suiteWireId)]
                     } else {
                         // Strict / PQC path. The offerer must NOT elect its MessageA suite set purely from
                         // local provider capability — that offers X-Wing-only to an ML-KEM-only peer and
@@ -7991,6 +8215,14 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         offeredSuites = signatureCompatibleShared.filter(\.isPQCGroup)
                     }
 
+                    // Resolve the authority at driver creation. The join response and its
+                    // validated KEM records can arrive after the control channel opened.
+                    let currentPathTrustProvider = CurrentPathHandshakeTrustProvider(
+                        expectedRemoteAuthority: currentPathExpectedRemoteAuthorityBySessionId[sessionID],
+                        fallbackPeerIDs: candidateIds,
+                        additionalTrustedFingerprints: handshakeTrustedProtocolFingerprints(
+                            for: sessionID, candidateDeviceIds: candidateIds), roomKEM: self.roomKEMBySessionID[sessionID]
+                    )
                     let outboundDriver = try HandshakeDriver(
                         transport: transport,
                         cryptoProvider: cryptoProvider,
@@ -8021,7 +8253,10 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     ) else {
                         return
                     }
-                    handshakeState.driver = outboundDriver
+                    guard handshakeState.installInitialOutboundDriverIfIdle(outboundDriver) else {
+                        self.logger.notice("webrtc_handshake event=initial_driver_already_owned")
+                        return
+                    }
 
                     logger.info(
                         "🤝 WebRTC 初始出站握手启动: session=\(sessionID, privacy: .public) peer=\(trustLookupPeerId, privacy: .public) policy=\(selection.rawValue, privacy: .public) mode=\(bootstrapPlan.bootstrapMode, privacy: .public) trustedKEM=\(hasTrustedPeerKEM, privacy: .public) authorityBootstrap=\(bootstrapPlan.usesClassicAuthorityBootstrap, privacy: .public)"
@@ -8053,6 +8288,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     handshakeState.sessionKeys = keys
                     handshakeState.driver = nil
                     self.webrtcSessionKeysBySessionId[sessionID] = keys
+                    inboundFileTransferReceiver.install(keys)
                     let isStrictClassicAuthorityBootstrap =
                         strictPQCRequested && useClassicAuthorityBootstrap && !keys.negotiatedSuite.isPQCGroup
                     if isStrictClassicAuthorityBootstrap {
@@ -8091,6 +8327,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     }
                     self.strictPQCClassicBootstrapOnlySessionIds.remove(sessionID)
                     self.connectionStatus = .connected
+                    self.logger.notice("webrtc_handshake event=established role=offerer")
                     self.readiness = .handshakeComplete(
                         sessionId: sessionID,
                         negotiatedSuite: keys.negotiatedSuite.rawValue
@@ -8105,6 +8342,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         negotiatedSuite: keys.negotiatedSuite.rawValue
                     )
                     startOutboundHeartbeatIfNeeded()
+                    advertiseCurrentPairingIdentity(keys)
                     await sendLocalAuthenticatedRouteBindings(keys: keys, stage: "initial-handshake")
                     guard self.isCurrentWebRTCControlLoopOwner(
                         sessionID: sessionID,
@@ -8126,6 +8364,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         controlTaskToken: controlTaskToken
                     ) else { return }
                     handshakeState.driver = nil
+                    self.logger.notice("webrtc_handshake event=local_initial_handshake_failed role=offerer")
                     let didCleanup = self.cleanupWebRTCSessionIfCurrentControlLoopOwner(
                         sessionID: sessionID,
                         session: session,
@@ -8426,7 +8665,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     additionalTrustedFingerprints: handshakeTrustedProtocolFingerprints(
                         for: sessionID,
                         candidateDeviceIds: candidateIds
-                    )
+                    ), roomKEM: self.roomKEMBySessionID[sessionID]
                 )
 
                 let outboundDriver = try HandshakeDriver(
@@ -8453,6 +8692,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 handshakeState.previousSessionKeysBeforeRekey = establishedKeys
                 handshakeState.driver = outboundDriver
                 self.webrtcRekeyInProgressSessionIds.insert(sessionID)
+                inboundFileTransferReceiver.retireEpoch()
+                handshakeState.pairingApproval.invalidate()
                 self.stopWebRTCScreenStreaming(sessionID: sessionID)
 
                 let offeredSummary = offeredSuites.map(\.rawValue).joined(separator: ",")
@@ -8512,6 +8753,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         sessionKeys: rekeyed
                     )
                     self.webrtcSessionKeysBySessionId[sessionID] = rekeyed
+                    inboundFileTransferReceiver.install(rekeyed)
                     self.connectionStatus = .connected
                     self.readiness = .handshakeComplete(
                         sessionId: sessionID,
@@ -8527,6 +8769,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         negotiatedSuite: rekeyed.negotiatedSuite.rawValue
                     )
                     startOutboundHeartbeatIfNeeded()
+                    advertiseCurrentPairingIdentity(rekeyed)
                     await sendLocalAuthenticatedRouteBindings(keys: rekeyed, stage: "outbound-rekey")
                     guard self.isCurrentWebRTCControlLoopOwner(
                         sessionID: sessionID,
@@ -8582,7 +8825,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         self.webrtcRekeyInProgressSessionIds.remove(sessionID)
                         self.lastRekeyEvent = "failed reason=\(error.localizedDescription)"
                         self.webrtcSessionKeysBySessionId[sessionID] = fallbackKeys
+                        inboundFileTransferReceiver.install(fallbackKeys)
                         startOutboundHeartbeatIfNeeded()
+                        advertiseCurrentPairingIdentity(fallbackKeys)
                         await sendLocalAuthenticatedRouteBindings(keys: fallbackKeys, stage: "outbound-rekey-fallback")
                         guard self.isCurrentWebRTCControlLoopOwner(
                             sessionID: sessionID,
@@ -9137,35 +9382,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 )
                 return
             }
-            guard self.isWebRTCRemoteControlSecurityApproved(
-                sessionID: sessionID,
-                session: session
-            ) else {
-                guard !self.isWebRTCRemoteControlSecurityPending(
-                    sessionID: sessionID,
-                    session: session
-                ) else {
-                    self.appendSmokeStatus(
-                        "stream-deferred session=\(sessionID) reason=security_notice_pending"
-                    )
-                    return
-                }
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard await self.ensureWebRTCRemoteControlSecurityApproved(
-                        sessionID: sessionID,
-                        session: session,
-                        keys: keys
-                    ) else {
-                        return
-                    }
-                    startScreenStreamingIfNeeded(keys: keys)
-                }
-                self.appendSmokeStatus(
-                    "stream-deferred session=\(sessionID) reason=await_security_notice"
-                )
-                return
-            }
+            guard self.isWebRTCRemoteControlSecurityApproved(sessionID: sessionID, session: session) else { return }
             if self.webrtcSessionReadyDiagnosticSessionIds.insert(sessionID).inserted {
                 self.appendWebRTCSessionDiagnostic(
                     "sessionReady session=\(sessionID) suite=\(keys.negotiatedSuite.rawValue)",
@@ -11959,23 +12176,77 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             #endif
         }
 
-        var pairingBootstrapTask: Task<Void, Never>?
-        var pairingBootstrapTaskToken: UUID?
-        func isCurrentPairingBootstrapTaskOwner(_ taskToken: UUID) -> Bool {
-            pairingBootstrapTaskToken == taskToken
-                && self.isCurrentWebRTCControlLoopOwner(
+        func stageRemoteControlRequest(_ config: RemoteDesktopStreamConfiguration, keys pendingKeys: SessionKeys) -> Bool {
+            guard self.isCurrentWebRTCRemoteControlSession(sessionID: sessionID, session: session, keys: pendingKeys) else { return false }
+            if let identity = config.remoteControlSecurityIdentity {
+                let authenticatedDeviceId = self
+                    .currentPathExpectedRemoteAuthorityBySessionId[sessionID]?
+                    .deviceId
+                self.noteWebRTCRemoteSecurityIdentity(
                     sessionID: sessionID,
-                    session: session,
-                    controlTaskToken: controlTaskToken
+                    accountDisplayName: identity.accountDisplayName,
+                    nebulaId: identity.nebulaId,
+                    deviceId: authenticatedDeviceId,
+                    deviceName: identity.deviceName
                 )
-        }
-        defer {
-            initialHandshakeTask?.cancel()
-            pairingBootstrapTaskToken = nil
-            pairingBootstrapTask?.cancel()
+            }
+            let pendingDecision = RemoteDesktopStreamConfigurationTransactionPolicy
+                .ingressDecision(
+                    incoming: config.streamConfigurationTransaction,
+                    lastAccepted: self
+                        .webrtcPendingRemoteStreamConfigurationBySessionId[sessionID]?
+                        .streamConfigurationTransaction,
+                    payloadMatchesLastAccepted: self
+                        .webrtcPendingRemoteStreamConfigurationBySessionId[sessionID] == config
+                )
+            switch pendingDecision {
+            case .apply:
+                self.webrtcPendingRemoteStreamConfigurationBySessionId[sessionID] = config
+            case .acknowledgeDuplicate:
+                break
+            case .rejectMissingTransaction, .rejectConflictingDuplicate:
+                failCurrentControlLoop(
+                    reason: "invalid_pending_stream_configuration_transaction",
+                    disconnectKind: .explicit,
+                    statusMessage: "Invalid pending stream configuration transaction"
+                )
+                return false
+            }
+            Self.updateWebRTCRemoteControlApproval(
+                for: config, isPending: self.isWebRTCRemoteControlSecurityPending(sessionID: sessionID, session: session),
+                request: {
+                    Task { @MainActor [weak self] in
+                        guard let self, await self.ensureWebRTCRemoteControlSecurityApproved(
+                            sessionID: sessionID, session: session, keys: pendingKeys
+                        ) else { return }
+                        startScreenStreamingIfNeeded(keys: pendingKeys)
+                    }
+                },
+                withdraw: {
+                    self.webrtcRemoteControlNoticePendingSessionOwners.removeValue(forKey: sessionID)
+                    RemoteControlSecurityNoticeCenter.shared.endNotice(sessionId: sessionID, transportKind: .webrtc)
+                }
+            )
+            self.logger.info(
+                "⏳ WebRTC viewer 流配置已暂存，等待远控安全提示批准后再应用: session=\(sessionID, privacy: .public)"
+            )
+            self.appendWebRTCSessionDiagnostic(
+                "streamConfigurationDeferred session=\(sessionID) reason=awaiting_security_notice",
+                sessionID: sessionID
+            )
+            self.appendSmokeStatus(
+                "remoteControlStreamConfigDeferred session=\(sessionID) transport=webrtc reason=awaiting_security_notice"
+            )
+            return true
         }
 
-        logger.info("🤝 WebRTC 控制通道：启动入站握手/消息循环 session=\(sessionID, privacy: .public)")
+        defer {
+            initialHandshakeTask?.cancel()
+            pairingAdvertisementTask?.cancel()
+            handshakeState.pairingApproval.invalidate()
+        }
+
+        logger.notice("webrtc_handshake event=reader_started role=\(diagnosticRole, privacy: .public)")
 
         var lastInboundFrameLength = 0
         var lastDecodedFrameLength = 0
@@ -12017,6 +12288,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                             with: keys
                         )
                         lastDecodedFrameLength = opened.payload.count
+                        guard !handshakeState.pairingApproval.blocksBusiness else { continue }
                         try await self.consumeWebRTCBoundSessionRecord(
                             opened.payload,
                             header: carrierHeader,
@@ -12056,16 +12328,11 @@ public final class CrossNetworkConnectionManager: ObservableObject {
 
                 if let activeDriver = handshakeState.driver {
                     let driverState = await activeDriver.getCurrentState()
-                    guard handshakeState.driver === activeDriver,
-                          self.isCurrentWebRTCControlLoopOwner(
-                            sessionID: sessionID,
-                            session: session,
-                            controlTaskToken: controlTaskToken
-                          ) else {
-                        throw CancellationError()
-                    }
-                    lastHandshakeDriverState = String(describing: driverState)
-                    if case .waitingFinished(_, _, .initiator) = driverState,
+                    let current = try ownsDriverObservation(activeDriver)
+                    if current { lastHandshakeDriverState = WebRTCHandshakeLoopState.diagnosticPhase(driverState) }
+                    // This frame has not been dispatched. A retired driver cannot
+                    // classify it; the live keys/driver below still get to consume it.
+                    if current, case .waitingFinished(_, _, .initiator) = driverState,
                        (try? HandshakeMessageA.decode(from: frame)) != nil {
                         lastControlLoopEvent = "duplicate_message_a_while_waiting_finished"
                         logger.warning(
@@ -12081,6 +12348,51 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     do {
                         let openedPayload = try await decryptAppPayload(frame, with: keys)
                         let plaintext = openedPayload.payload
+                        if openedPayload.packetType == .appControl,
+                           let vote = try WebRTCPairingSASDecision.decodeIfPresent(plaintext) {
+                            guard let comparison = handshakeState.pairingApproval.comparison,
+                                  self.isCurrentWebRTCControlLoopSecureOwner(sessionID: sessionID, session: session,
+                                                                            controlTaskToken: controlTaskToken, keys: keys) else {
+                                throw WebRTCPairingSASError.invalidDecision
+                            }
+                            try comparison.receive(vote)
+                            if !vote.accepted {
+                                failCurrentControlLoop(reason: "pairing_numbers_rejected", disconnectKind: .explicit,
+                                                       statusMessage: "对方已拒绝本次号码核对。")
+                                return
+                            }
+                            continue
+                        }
+                        if openedPayload.packetType == .appControl,
+                           let request = try ICloudDirectorySharing.Request.decode(plaintext) {
+                            guard keys.negotiatedSuite.isPQCGroup,
+                                  let owner = self.currentWebRTCBoundSessionOperationOwner(sessionID: sessionID),
+                                  owner.session === session,
+                                  Self.isSameWebRTCSecureSession(owner.keys, keys),
+                                  owner.identity.controlTaskToken == controlTaskToken,
+                                  let admitted = self.fileRecipientAuthority(sessionID: sessionID),
+                                  let algorithm = handshakeState.authenticatedRemoteAuthority?.protocolSigningAlgorithm.rawValue
+                            else { continue }
+                            let isCurrent: @MainActor () -> Bool = { [weak self] in
+                                guard let self, self.isCurrentWebRTCBoundSessionOperationOwner(owner),
+                                      let live = self.fileRecipientAuthority(sessionID: sessionID),
+                                      live.deviceID == admitted.deviceID, live.fingerprint == admitted.fingerprint else { return false }
+                                return PairingTrustApprovalService.shared.remembersWebRTCDevice(
+                                    admitted.deviceID, algorithm: algorithm, fingerprint: admitted.fingerprint
+                                )
+                            }
+                            let label = self.resolvedCrossNetworkDisplayName(sessionID: sessionID)
+                            ICloudDirectorySharing.shared.receive(request, peer: label, isCurrent: isCurrent) { [weak self] reply in
+                                guard let self, isCurrent() else { throw CancellationError() }
+                                var bytes = try JSONEncoder().encode(reply)
+                                if bytes.count > 80 * 1024 {
+                                    bytes = try JSONEncoder().encode(ICloudDirectorySharing.Reply(requestId: request.requestId, status: .unavailable, devices: []))
+                                }
+                                let sealed = try self.sealWebRTCSecurePayload(bytes, with: keys, sessionID: sessionID, packetType: .appControl)
+                                try await session.sendFramedPayloadAsync(TrafficPadding.wrapIfEnabled(sealed, label: "tx/webrtc-icloud-directory"))
+                            }
+                            continue
+                        }
                         if openedPayload.packetType == .appControl,
                            let msg = decodeCompatibilityAppMessage(plaintext) {
                             if Self.isSmokeRuntimeEnabled {
@@ -12121,7 +12433,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     Self.emitSmokeLog("🧪 mac app message=pong id=\(payload.id)")
 	                                }
 	                            }
-                            if self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID) {
+                            let awaitingPairing = handshakeState.pairingApproval.blocksBusiness
+                            if awaitingPairing, !WebRTCPairingApprovalGate.admitsWhilePending(msg) { continue }
+                            if awaitingPairing || self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID) {
                                 let messageKind = bootstrapAppMessageKind(msg)
                                 switch WebRTCBootstrapAppMessagePolicy.admission(for: msg) {
                                 case .continueBootstrapSecurityFlow:
@@ -12141,7 +12455,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                                 )
                                                 return
                                             }
-                                            self.webrtcRemoteDesktopHeartbeatAtBySessionId[sessionID] = Date()
+                                            recordValidatedHeartbeat()
+                                            if awaitingPairing { continue }
                                             self.updateCrossNetworkRemoteMetadata(
                                                 sessionID: sessionID,
                                                 authenticatedDeviceId: authenticatedDeviceId,
@@ -12193,7 +12508,33 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     continue
                                 }
                             }
-		                            switch msg {
+                            switch msg {
+                            case .peerDisconnecting(let notice):
+                                // The authority projection checks the approved peer fingerprint,
+                                // pairing decision and installed key epoch for this exact room.
+                                guard Self.acceptsAuthenticatedPeerDeparture(
+                                    claimedDeviceID: notice.deviceId,
+                                    verifiedDeviceID: self.fileRecipientAuthority(sessionID: sessionID)?.deviceID,
+                                    packetType: openedPayload.packetType,
+                                    negotiatedSuite: keys.negotiatedSuite,
+                                    ownsSecureSession: self.isCurrentWebRTCControlLoopSecureOwner(
+                                        sessionID: sessionID, session: session,
+                                        controlTaskToken: controlTaskToken, keys: keys
+                                    )
+                                ) else {
+                                    logger.notice("webrtc_transport event=authenticated_peer_leave outcome=rejected")
+                                    continue
+                                }
+                                guard self.cleanupWebRTCSessionIfCurrentControlLoopOwner(
+                                    sessionID: sessionID, session: session, controlTaskToken: controlTaskToken,
+                                    reason: "remote_leave", disconnectKind: .remoteLeave
+                                ) else { return }
+                                if self.currentConnection == nil {
+                                    self.connectionStatus = .idle
+                                    self.readiness = .idle
+                                }
+                                logger.notice("webrtc_transport event=authenticated_peer_leave outcome=accepted")
+                                return
 		                            case .pairingIdentityExchange(let rawPayload):
                                 guard let payload = rawPayload.normalizedBootstrapPayload else {
                                     logger.warning(
@@ -12233,13 +12574,22 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                 self.appendSmokeStatus(
                                     "app-pairing-recv session=\(sessionID) formats=\(remoteFormatsSummary)"
                                 )
-                                let policyBindingKey = PairingTrustApprovalService.policyBindingKey(
+                                guard let policyBindingKey = PairingTrustApprovalService.policyBindingKey(
                                     declaredDeviceId: validatedAuthority.declaredDeviceId,
                                     algorithmRawValue: validatedAuthority.protocolSigningAlgorithm.rawValue,
                                     protocolPublicKeyFingerprint:
                                         validatedAuthority.protocolPublicKeyFingerprint
-                                )
+                                ) else { throw WebRTCPairingSASError.invalidDecision }
+                                let supportsComparison = keys.negotiatedSuite.isPQCGroup && payload.capabilities?.contains(WebRTCPairingSASDecision.capability) == true
+                                if supportsComparison {
+                                    let expected = self.currentPathExpectedRemoteAuthorityBySessionId[sessionID]
+                                    guard expected?.protocolSigningAlgorithm == validatedAuthority.protocolSigningAlgorithm,
+                                          expected?.protocolPublicKeyFingerprint == validatedAuthority.protocolPublicKeyFingerprint else {
+                                        throw WebRTCPairingSASError.invalidDecision
+                                    }
+                                }
                                 let request = PairingTrustApprovalService.Request(
+                                    webRTCMode: supportsComparison ? .numberComparison : .sessionOnly,
                                     peerEndpoint: endpointDescription,
                                     declaredDeviceId: validatedAuthority.declaredDeviceId,
                                     policyBindingKey: policyBindingKey,
@@ -12248,43 +12598,18 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     model: payload.modelName,
                                     platform: payload.platform,
                                     osVersion: payload.osVersion,
+                                    protocolIdentityAlgorithm: validatedAuthority.protocolSigningAlgorithm.rawValue,
+                                    protocolIdentityFingerprint: validatedAuthority.protocolPublicKeyFingerprint,
                                     kemKeyCount: payload.kemPublicKeys.count
                                 )
-                                let decision = await PairingTrustApprovalService.shared.decide(for: request)
-                                guard self.isCurrentWebRTCControlLoopOwner(
-                                    sessionID: sessionID,
-                                    session: session,
-                                    controlTaskToken: controlTaskToken
-                                ) else {
-                                    return
-                                }
-                                self.appendSmokeStatus(
-                                    "app-pairing-decision session=\(sessionID) decision=\(decision.rawValue)"
-                                )
-                                if Self.isSmokeRuntimeEnabled {
-                                    Self.emitSmokeLog("🧪 mac pairing decision=\(decision.rawValue)")
-                                }
-                                guard decision != PairingTrustApprovalService.Decision.reject else { break }
-                                pairingBootstrapTaskToken = nil
-                                pairingBootstrapTask?.cancel()
-                                let pairingTaskToken = UUID()
-                                pairingBootstrapTaskToken = pairingTaskToken
-                                pairingBootstrapTask = Task { @MainActor [weak self] in
+                                let comparison = supportsComparison ? WebRTCPairingSAS(requestID: request.id, identityBinding: policyBindingKey,
+                                                                                     transcript: keys.transcriptHash) : nil
+                                let admission = handshakeState.pairingApproval.start(for: payload, comparison: comparison) { [weak self] pairingTaskToken in
                                     guard let self else { return }
-                                    let pairingReservation: PairingIdentityExchangeCommitCoordinator.Reservation
-                                    do {
-                                        pairingReservation = try await PairingIdentityExchangeCommitCoordinator
-                                            .reserve(deviceIds: validatedAuthority.authorizedDeviceIds)
-                                    } catch {
-                                        failCurrentControlLoop(
-                                            reason: "pairing_commit_admission_unavailable",
-                                            disconnectKind: .explicit,
-                                            statusMessage: "WebRTC pairing commit admission was unavailable"
-                                        )
-                                        return
-                                    }
                                     let transportIsCurrent: @MainActor @Sendable () -> Bool = {
-                                        isCurrentPairingBootstrapTaskOwner(pairingTaskToken)
+                                        handshakeState.pairingApproval.owns(pairingTaskToken)
+                                            && !self.webrtcRekeyInProgressSessionIds.contains(sessionID)
+                                            && handshakeState.authenticatedRemoteAuthority == pairingAuthorityLease
                                             && self.isCurrentWebRTCControlLoopSecureOwner(
                                                 sessionID: sessionID,
                                                 session: session,
@@ -12292,109 +12617,161 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                                 keys: keys
                                             )
                                     }
-                                    var commitReceipt: PairingIdentityExchangeCommitCoordinator.CommitReceipt?
-                                    do {
-                                        try Task.checkCancellation()
-                                        guard transportIsCurrent() else {
-                                            throw CancellationError()
+                                    guard transportIsCurrent() else { return }
+                                    defer {
+                                        if handshakeState.pairingApproval.blocksBusiness { PairingTrustApprovalService.shared.endUnconfirmedWebRTCRequest(request.id) }
+                                        if transportIsCurrent(), handshakeState.pairingApproval.blocksBusiness {
+                                            failCurrentControlLoop(reason: "pairing_commit_incomplete", disconnectKind: .explicit,
+                                                                   statusMessage: "WebRTC pairing could not be completed")
                                         }
-                                        let result = try await PairingIdentityExchangeCommitCoordinator
-                                            .commitAuthorityAndKEM(
-                                            reservation: pairingReservation,
-                                            payload: payload,
-                                            authority: pairingAuthorityLease,
-                                            displayName: payload.deviceName,
-                                            platform: payload.platform,
-                                            osVersion: payload.osVersion,
-                                            isCurrent: transportIsCurrent
-                                        )
-                                        guard case .committed(let receipt) = result else { return }
-                                        commitReceipt = receipt
-                                        try await PairingIdentityExchangeCommitCoordinator
-                                            .withMainActorCommittedReceipt(receipt) {
-                                        logger.info(
-                                            "🔑 WebRTC authority-bound pairing commit completed: declared=\(Self.protocolIdentityLogRedaction, privacy: .public) keys=\(payload.kemPublicKeys.count, privacy: .public)"
-                                        )
-                                        var fingerprints = self
-                                            .currentPathAdditionalProtocolFingerprintsBySessionId[sessionID]
-                                            ?? []
-                                        fingerprints.insert(validatedAuthority.protocolPublicKeyFingerprint)
-                                        self.currentPathAdditionalProtocolFingerprintsBySessionId[sessionID] = fingerprints
-
-                                        try await sendLocalPairingIdentityExchange(
-                                            keys: keys,
-                                            force: false,
-                                            stage: "pairing-reply"
-                                        )
-                                        guard await PairingIdentityExchangeCommitCoordinator.isCurrent(
-                                            receipt,
-                                            transportIsCurrent: transportIsCurrent
-                                        ) else { return }
-                                        if let delaySeconds = Self.hostPQCRekeySmokeDelaySeconds {
-                                            self.appendSmokeStatus(
-                                                "rekey-delay session=\(sessionID) seconds=\(delaySeconds)"
-                                            )
-                                            try await Task.sleep(
-                                                for: .milliseconds(Int(delaySeconds * 1000))
-                                            )
-                                            guard await PairingIdentityExchangeCommitCoordinator.isCurrent(
-                                                receipt,
-                                                transportIsCurrent: transportIsCurrent
-                                            ) else { return }
-                                        }
-                                        await maybeStartOutboundPQCRekeyIfNeeded(
-                                            from: payload,
-                                            validatedAuthority: validatedAuthority,
-                                            trigger: "pairing_exchange",
-                                            ownerSession: session,
-                                            ownerControlTaskToken: controlTaskToken
-                                        )
-                                        guard await PairingIdentityExchangeCommitCoordinator.isCurrent(
-                                            receipt,
-                                            transportIsCurrent: transportIsCurrent
-                                        ) else { return }
-                                        self.updateCrossNetworkRemoteMetadata(
-                                            sessionID: sessionID,
-                                            authenticatedDeviceId: validatedAuthority.declaredDeviceId,
-                                            deviceName: payload.deviceName
-                                        )
-                                        self.noteWebRTCRemoteSecurityIdentity(
-                                            sessionID: sessionID,
-                                            accountDisplayName: payload.accountDisplayName,
-                                            nebulaId: payload.nebulaId,
-                                            deviceId: validatedAuthority.declaredDeviceId,
-                                            deviceName: payload.deviceName
-                                        )
-                                        self.webrtcRemoteVideoFormatsBySessionId[sessionID] = Set(
-                                            (payload.remoteVideoFormats ?? []).map { $0.lowercased() }
-                                        )
-                                        }
-                                    } catch is CancellationError {
-                                        if commitReceipt == nil {
-                                            _ = await PairingIdentityExchangeCommitCoordinator
-                                                .rollback(pairingReservation)
-                                        }
-                                        return
-                                    } catch {
-                                        guard isCurrentPairingBootstrapTaskOwner(pairingTaskToken) else {
-                                            if commitReceipt == nil {
-                                                _ = await PairingIdentityExchangeCommitCoordinator
-                                                    .rollback(pairingReservation)
+                                    }
+                                    let decision = await PairingTrustApprovalService.shared.decide(
+                                        for: request, comparisonCode: comparison == nil ? nil : keys.pairingVerificationCode(),
+                                        isCurrent: transportIsCurrent
+                                    )
+                                    guard transportIsCurrent() else { return }
+                                    self.appendSmokeStatus(
+                                        "app-pairing-decision session=\(sessionID) decision=\(decision.rawValue)"
+                                    )
+                                    if Self.isSmokeRuntimeEnabled {
+                                        Self.emitSmokeLog("🧪 mac pairing decision=\(decision.rawValue)")
+                                    }
+                                    var mutualProof: WebRTCPairingSAS.MutualApproval?
+                                    if let comparison {
+                                        do {
+                                            mutualProof = try await comparison.submit(decision) { vote in
+                                                // The peer must see our authenticated capability before our vote.
+                                                try await sendLocalPairingIdentityExchange(keys: keys, force: false, stage: "comparison")
+                                                guard transportIsCurrent() else { throw CancellationError() }
+                                                let cipher = try encryptAppPayload(vote.encode(), with: keys)
+                                                try await sendFramed(TrafficPadding.wrapIfEnabled(cipher, label: "tx/webrtc-pairing-decision"))
+                                                guard transportIsCurrent() else { throw CancellationError() }
+                                            }
+                                            guard transportIsCurrent() else { return }
+                                        } catch {
+                                            if transportIsCurrent() {
+                                                failCurrentControlLoop(reason: "pairing_comparison_incomplete", disconnectKind: .explicit,
+                                                                       statusMessage: "两台设备未能完成号码核对。")
                                             }
                                             return
                                         }
-                                        let diagnostic = self.sanitizeStatus(error.localizedDescription)
-                                        logger.warning(
-                                            "⚠️ WebRTC pairing bootstrap reply failed: session=\(sessionID, privacy: .public) error=\(diagnostic, privacy: .public)"
-                                        )
-                                        self.appendWebRTCSessionDiagnostic(
-                                            "app-pairing-send-failed session=\(sessionID) stage=pairing_reply error=\(diagnostic)",
-                                            sessionID: sessionID
-                                        )
-                                        self.appendSmokeStatus(
-                                            "app-pairing-send-failed session=\(sessionID) stage=pairing_reply error=\(diagnostic)"
-                                        )
                                     }
+                                    guard decision != .reject else {
+                                        failCurrentControlLoop(
+                                            reason: "pairing_approval_denied", disconnectKind: .explicit,
+                                            statusMessage: "WebRTC pairing was not approved"
+                                        )
+                                        return
+                                    }
+                                    let proof = mutualProof
+                                    var receipt: PairingIdentityExchangeCommitCoordinator.CommitReceipt?
+                                    do {
+                                        if decision == .alwaysAllow {
+                                            guard proof?.remember == true else { throw WebRTCPairingSASError.invalidDecision }
+                                            let reservation = try await PairingIdentityExchangeCommitCoordinator
+                                                .reserve(deviceIds: validatedAuthority.authorizedDeviceIds)
+                                            do {
+                                                guard transportIsCurrent() else { throw CancellationError() }
+                                                let result = try await PairingIdentityExchangeCommitCoordinator.commitAuthorityAndKEM(
+                                                    reservation: reservation, payload: payload, authority: pairingAuthorityLease,
+                                                    displayName: payload.deviceName, platform: payload.platform, osVersion: payload.osVersion,
+                                                    isCurrent: transportIsCurrent)
+                                                guard case .committed(let committed) = result else { throw WebRTCPairingSASError.retired }
+                                                receipt = committed
+                                            } catch {
+                                                _ = await PairingIdentityExchangeCommitCoordinator.rollback(reservation)
+                                                throw error
+                                            }
+                                        }
+                                        let committedReceipt = receipt
+                                        @MainActor func transactionIsCurrent() async -> Bool {
+                                            guard let committedReceipt else { return transportIsCurrent() }
+                                            return await PairingIdentityExchangeCommitCoordinator.isCurrent(committedReceipt, transportIsCurrent: transportIsCurrent)
+                                        }
+                                        @MainActor func finishPairing() async throws {
+                                            guard await transactionIsCurrent(), transportIsCurrent() else { throw CancellationError() }
+                                            if let proof {
+                                                try await PairingTrustApprovalService.shared.finishWebRTCComparison(
+                                                    request, proof: proof, isCurrent: transportIsCurrent)
+                                                guard transportIsCurrent() else { throw CancellationError() }
+                                            }
+                                            self.roomKEMBySessionID[sessionID] = CurrentPathRoomKEM(
+                                                deviceID: validatedAuthority.declaredDeviceId, fingerprint: validatedAuthority.protocolPublicKeyFingerprint,
+                                                keys: Dictionary(payload.kemPublicKeys.map { ($0.suiteWireId, $0.publicKey) }, uniquingKeysWith: { first, _ in first }))
+                                            if let config = handshakeState.pairingApproval.recordCommit(pairingTaskToken) {
+                                                if self.isWebRTCRemoteControlSecurityApproved(sessionID: sessionID, session: session) {
+                                                    await self.applyApprovedWebRTCStreamConfiguration(config, sessionID: sessionID, session: session, keys: keys)
+                                                    guard transportIsCurrent() else { return }
+                                                    startScreenStreamingIfNeeded(keys: keys)
+                                                } else if !stageRemoteControlRequest(config, keys: keys) { return }
+                                            }
+                                            logger.info(
+                                                "🔑 WebRTC authority-bound pairing commit completed: declared=\(Self.protocolIdentityLogRedaction, privacy: .public) keys=\(payload.kemPublicKeys.count, privacy: .public)"
+                                            )
+                                            var fingerprints = self
+                                                .currentPathAdditionalProtocolFingerprintsBySessionId[sessionID]
+                                                ?? []
+                                            fingerprints.insert(validatedAuthority.protocolPublicKeyFingerprint)
+                                            self.currentPathAdditionalProtocolFingerprintsBySessionId[sessionID] = fingerprints
+
+                                            try await sendLocalPairingIdentityExchange(
+                                                keys: keys,
+                                                force: false,
+                                                stage: "pairing-reply"
+                                            )
+                                            guard await transactionIsCurrent(), transportIsCurrent() else { return }
+                                            if let delaySeconds = Self.hostPQCRekeySmokeDelaySeconds {
+                                                self.appendSmokeStatus(
+                                                    "rekey-delay session=\(sessionID) seconds=\(delaySeconds)"
+                                                )
+                                                try await Task.sleep(
+                                                    for: .milliseconds(Int(delaySeconds * 1000))
+                                                )
+                                                guard await transactionIsCurrent(), transportIsCurrent() else { return }
+                                            }
+                                            await maybeStartOutboundPQCRekeyIfNeeded(
+                                                from: payload,
+                                                validatedAuthority: validatedAuthority,
+                                                trigger: "pairing_exchange",
+                                                ownerSession: session,
+                                                ownerControlTaskToken: controlTaskToken
+                                            )
+                                            guard await transactionIsCurrent(), transportIsCurrent() else { return }
+                                            self.updateCrossNetworkRemoteMetadata(
+                                                sessionID: sessionID,
+                                                authenticatedDeviceId: validatedAuthority.declaredDeviceId,
+                                                deviceName: payload.deviceName
+                                            )
+                                            self.noteWebRTCRemoteSecurityIdentity(
+                                                sessionID: sessionID,
+                                                accountDisplayName: payload.accountDisplayName,
+                                                nebulaId: payload.nebulaId,
+                                                deviceId: validatedAuthority.declaredDeviceId,
+                                                deviceName: payload.deviceName
+                                            )
+                                            self.webrtcRemoteVideoFormatsBySessionId[sessionID] = Set(
+                                                (payload.remoteVideoFormats ?? []).map { $0.lowercased() }
+                                            )
+                                        }
+                                        if let committedReceipt {
+                                            try await PairingIdentityExchangeCommitCoordinator.withMainActorCommittedReceipt(committedReceipt) {
+                                                try await finishPairing()
+                                            }
+                                        } else {
+                                            try await finishPairing()
+                                        }
+                                    } catch is CancellationError {
+                                        return
+                                    } catch {
+                                        guard transportIsCurrent() else { return }
+                                        self.appendWebRTCSessionDiagnostic("app-pairing-commit-failed", sessionID: sessionID)
+                                        failCurrentControlLoop(reason: "pairing_commit_failed", disconnectKind: .explicit,
+                                                               statusMessage: "无法保存或完成本次配对。")
+                                    }
+                                }
+                                if admission == .busy {
+                                    // Keep the displayed transaction immutable; a different unauthorised exchange cannot replace it.
+                                    logger.debug("webrtc_handshake event=pairing_exchange_busy")
                                 }
 		                            case .heartbeat(let payload):
 		                                guard let authenticatedDeviceId = self
@@ -12417,7 +12794,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     payload.webrtcMedia,
                                     sessionID: sessionID
                                 )
-                                self.webrtcRemoteDesktopHeartbeatAtBySessionId[sessionID] = Date()
+                                recordValidatedHeartbeat()
                                 self.updateCrossNetworkRemoteMetadata(
                                     sessionID: sessionID,
                                     authenticatedDeviceId: authenticatedDeviceId,
@@ -12472,12 +12849,27 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                 break
 	                            }
 	                            continue
-	                        } else if self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID) {
+	                        } else if handshakeState.pairingApproval.blocksBusiness {
+                                if !self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID),
+                                   openedPayload.packetType == .remoteControl,
+                                   let wire = try? JSONDecoder().decode(RemoteMessageWire.self, from: plaintext),
+                                   wire.type == .streamConfiguration,
+                                   let config = try? JSONDecoder().decode(RemoteDesktopStreamConfiguration.self, from: wire.payload),
+                                   !handshakeState.pairingApproval.deferRemoteRequest(config) {
+                                    failCurrentControlLoop(reason: "invalid_pending_stream_configuration_transaction", disconnectKind: .explicit,
+                                                           statusMessage: "Invalid pending stream configuration transaction")
+                                    return
+                                }
+                                continue
+                            } else if self.strictPQCClassicBootstrapOnlySessionIds.contains(sessionID) {
 	                            logger.debug(
 	                                "ℹ️ WebRTC strictPQC classic bootstrap ignored business payload before PQC rekey: session=\(sessionID, privacy: .public)"
 	                            )
 	                            continue
 		                        } else if openedPayload.packetType == .fileTransfer {
+                                // Authenticated old-key file traffic may arrive during rekey. Its receiver was revoked;
+                                // keep reading the control channel so the replacement handshake can finish.
+                                if self.webrtcRekeyInProgressSessionIds.contains(sessionID) { continue }
                                 let ft: CrossNetworkFileTransferMessage
                                 do {
                                     ft = try CrossNetworkFileTransferWireDecoder.decode(plaintext)
@@ -12511,7 +12903,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     session: session,
                                     keys: keys,
                                     controlTaskToken: controlTaskToken
-                                ) else {
+                                ), let epochReceiver = inboundFileTransferReceiver.receiver,
+                                   epochReceiver.binding.epoch == fileTransferOwner.keyEpoch else {
                                     throw CancellationError()
                                 }
                                 guard RemoteDesktopSettingsManager.shared.settings.interactionSettings.enableFileTransfer else {
@@ -12521,12 +12914,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                         message: "remote_desktop_file_transfer_disabled_by_settings"
                                     )
                                     let outPlain = try CrossNetworkFileTransferWireEncoder.encode(response)
-                                    guard self.isCurrentWebRTCControlLoopSecureOwner(
-                                        sessionID: sessionID,
-                                        session: session,
-                                        controlTaskToken: controlTaskToken,
-                                        keys: keys
-                                    ) else {
+                                    guard self.isCurrentWebRTCFileTransferOperationOwner(fileTransferOwner) else {
                                         throw CancellationError()
                                     }
                                     let outCipher = try encryptAppPayload(
@@ -12536,12 +12924,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     )
                                     let outPadded = try TrafficPadding.wrapIfEnabled(outCipher, label: "tx/webrtc-ft-disabled")
                                     try await sendFramed(outPadded)
-                                    guard self.isCurrentWebRTCControlLoopSecureOwner(
-                                        sessionID: sessionID,
-                                        session: session,
-                                        controlTaskToken: controlTaskToken,
-                                        keys: keys
-                                    ) else {
+                                    guard self.isCurrentWebRTCFileTransferOperationOwner(fileTransferOwner) else {
                                         throw CancellationError()
                                     }
                                     self.failFileTransferWaiters(
@@ -12552,12 +12935,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     continue
                                 }
 			                            let sendFileTransferResponse: WebRTCInboundFileTransferReceiver.SendMessage = { response, label in
-			                                    guard self.isCurrentWebRTCControlLoopSecureOwner(
-                                                sessionID: sessionID,
-                                                session: session,
-                                                controlTaskToken: controlTaskToken,
-                                                keys: keys
-                                            ) else {
+			                                    guard self.isCurrentWebRTCFileTransferOperationOwner(fileTransferOwner) else {
                                                 throw CancellationError()
                                             }
 		                                    let outPlain = try CrossNetworkFileTransferWireEncoder.encode(response)
@@ -12568,12 +12946,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                     )
 		                                    let outPadded = try TrafficPadding.wrapIfEnabled(outCipher, label: label)
 		                                    try await sendFramed(outPadded)
-			                                    guard self.isCurrentWebRTCControlLoopSecureOwner(
-                                                sessionID: sessionID,
-                                                session: session,
-                                                controlTaskToken: controlTaskToken,
-                                                keys: keys
-                                            ) else {
+			                                    guard self.isCurrentWebRTCFileTransferOperationOwner(fileTransferOwner) else {
                                                 throw CancellationError()
                                             }
 		                                }
@@ -12599,7 +12972,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                 switch ft.op {
                                 case .metadata, .chunk, .complete, .cancel:
                                     do {
-                                        try inboundFileTransferReceiver.enqueueInboundRequest(
+                                        try epochReceiver.enqueueInboundRequest(
                                             ft,
                                             encodedPayloadByteCount: plaintext.count,
                                             sessionID: sessionID,
@@ -12666,7 +13039,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                         }
                                         return
                                     }
-                                    try await inboundFileTransferReceiver.handle(
+                                    try await epochReceiver.handle(
                                         ft,
                                         sessionID: sessionID,
                                         endpointDescription: endpointDescription,
@@ -12685,65 +13058,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                                 session: session
                                ),
 	                               let config = try? JSONDecoder().decode(RemoteDesktopStreamConfiguration.self, from: rm.payload) {
-	                            guard let pendingKeys = handshakeState.sessionKeys
-	                                    ?? self.webrtcSessionKeysBySessionId[sessionID],
-	                                  self.isCurrentWebRTCRemoteControlSession(
-	                                    sessionID: sessionID,
-	                                    session: session,
-	                                    keys: pendingKeys
-	                                  ) else {
-	                                return
-	                            }
-                                if let identity = config.remoteControlSecurityIdentity {
-                                    let authenticatedDeviceId = self
-                                        .currentPathExpectedRemoteAuthorityBySessionId[sessionID]?
-                                        .deviceId
-                                    self.noteWebRTCRemoteSecurityIdentity(
-                                        sessionID: sessionID,
-                                        accountDisplayName: identity.accountDisplayName,
-                                        nebulaId: identity.nebulaId,
-                                        deviceId: authenticatedDeviceId,
-                                        deviceName: identity.deviceName
-                                    )
-                                }
-                                let pendingDecision = RemoteDesktopStreamConfigurationTransactionPolicy
-                                    .ingressDecision(
-                                        incoming: config.streamConfigurationTransaction,
-                                        lastAccepted: self
-                                            .webrtcPendingRemoteStreamConfigurationBySessionId[sessionID]?
-                                            .streamConfigurationTransaction,
-                                        payloadMatchesLastAccepted: self
-                                            .webrtcPendingRemoteStreamConfigurationBySessionId[sessionID] == config
-                                    )
-                                switch pendingDecision {
-                                case .apply:
-                                    self.webrtcPendingRemoteStreamConfigurationBySessionId[sessionID] = config
-                                case .acknowledgeDuplicate:
-                                    break
-                                case .rejectMissingTransaction, .rejectConflictingDuplicate:
-	                                if self.isCurrentWebRTCRemoteControlSession(
-	                                    sessionID: sessionID,
-	                                    session: session,
-	                                    keys: pendingKeys
-	                                ) {
-	                                    failCurrentControlLoop(
-	                                        reason: "invalid_pending_stream_configuration_transaction",
-	                                        disconnectKind: .explicit,
-	                                        statusMessage: "Invalid pending stream configuration transaction"
-	                                    )
-	                                }
-                                    return
-                                }
-                                self.logger.info(
-                                    "⏳ WebRTC viewer 流配置已暂存，等待远控安全提示批准后再应用: session=\(sessionID, privacy: .public)"
-                                )
-                                self.appendWebRTCSessionDiagnostic(
-                                    "streamConfigurationDeferred session=\(sessionID) reason=awaiting_security_notice",
-                                    sessionID: sessionID
-                                )
-                                self.appendSmokeStatus(
-                                    "remoteControlStreamConfigDeferred session=\(sessionID) transport=webrtc reason=awaiting_security_notice"
-                                )
+                                guard stageRemoteControlRequest(config, keys: keys) else { return }
                                 continue
                             }
                             guard RemoteControlSecurityAdmissionPolicy.allowsInboundWebRTCPayload(
@@ -13200,6 +13515,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         decodedMessageA = try? HandshakeMessageA.decode(from: frame)
                     }
                     if let messageA = decodedMessageA {
+                        logger.notice("webrtc_handshake event=received kind=message_a role=\(diagnosticRole, privacy: .public)")
                         if Self.isSmokeRuntimeEnabled {
                             let suiteSummary = messageA.supportedSuites.map(\.rawValue).joined(separator: ",")
                             Self.emitSmokeLog("🧪 mac rx MessageA bytes=\(frame.count) suites=\(suiteSummary)")
@@ -13218,6 +13534,8 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         if let establishedKeys = handshakeState.sessionKeys {
                             handshakeState.previousSessionKeysBeforeRekey = establishedKeys
                             self.webrtcRekeyInProgressSessionIds.insert(sessionID)
+                            inboundFileTransferReceiver.retireEpoch()
+                            handshakeState.pairingApproval.invalidate()
 #if os(macOS)
                             self.releaseWebRTCRemoteInput(
                                 sessionID: sessionID,
@@ -13385,7 +13703,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                             additionalTrustedFingerprints: handshakeTrustedProtocolFingerprints(
                                 for: sessionID,
                                 candidateDeviceIds: inboundCandidateDeviceIds
-                            )
+                            ), roomKEM: self.roomKEMBySessionID[sessionID]
                         )
 
                         handshakeState.driver = try HandshakeDriver(
@@ -13419,27 +13737,18 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     )
                     continue
                 }
+                if (try? HandshakeFinished.decode(from: frame)) != nil {
+                    logger.notice("webrtc_handshake event=received kind=finished role=\(diagnosticRole, privacy: .public)")
+                } else if (try? HandshakeMessageB.decode(from: frame)) != nil {
+                    logger.notice("webrtc_handshake event=received kind=message_b role=\(diagnosticRole, privacy: .public)")
+                }
                 await activeDriver.handleMessage(frame, from: peer)
-                guard handshakeState.driver === activeDriver,
-                      self.isCurrentWebRTCControlLoopOwner(
-                        sessionID: sessionID,
-                        session: session,
-                        controlTaskToken: controlTaskToken
-                      ) else {
-                    throw CancellationError()
-                }
+                guard try ownsDriverObservation(activeDriver) else { continue }
                 let st = await activeDriver.getCurrentState()
-                guard handshakeState.driver === activeDriver,
-                      self.isCurrentWebRTCControlLoopOwner(
-                        sessionID: sessionID,
-                        session: session,
-                        controlTaskToken: controlTaskToken
-                      ) else {
-                    throw CancellationError()
-                }
-                lastHandshakeDriverState = String(describing: st)
+                guard try ownsDriverObservation(activeDriver) else { continue }
+                lastHandshakeDriverState = WebRTCHandshakeLoopState.diagnosticPhase(st)
                 if Self.isSmokeRuntimeEnabled {
-                    Self.emitSmokeLog("🧪 mac driver state=\(String(describing: st))")
+                    Self.emitSmokeLog("🧪 mac driver state=\(lastHandshakeDriverState)")
                 }
                 switch st {
                 case .waitingFinished(_, let keys, _):
@@ -13450,14 +13759,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 case .established(let keys):
                     let authenticatedAuthority = await activeDriver
                         .getAuthenticatedRemoteAuthority()
-                    guard handshakeState.driver === activeDriver,
-                          self.isCurrentWebRTCControlLoopOwner(
-                            sessionID: sessionID,
-                            session: session,
-                            controlTaskToken: controlTaskToken
-                          ) else {
-                        throw CancellationError()
-                    }
+                    guard try ownsDriverObservation(activeDriver) else { continue }
                     handshakeState.authenticatedRemoteAuthority = authenticatedAuthority
                     let wasInboundRekey = handshakeState.previousSessionKeysBeforeRekey != nil
                     let strictPQCRequired = HandshakePolicy.recommendedDefault(
@@ -13492,6 +13794,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     if isStrictClassicAuthorityBootstrap {
                         self.lastRekeyEvent = "bootstrapOnly suite=\(keys.negotiatedSuite.rawValue)"
                         self.webrtcSessionKeysBySessionId[sessionID] = keys
+                        inboundFileTransferReceiver.install(keys)
                         logger.warning(
                             "⏳ WebRTC inbound strictPQC classic authority bootstrap is bootstrap-only: session=\(sessionID, privacy: .public) event=pqcRekeyPending suite=\(keys.negotiatedSuite.rawValue, privacy: .public)"
                         )
@@ -13500,7 +13803,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                     self.strictPQCClassicBootstrapOnlySessionIds.remove(sessionID)
                     self.lastRekeyEvent = "complete suite=\(keys.negotiatedSuite.rawValue)"
                     self.webrtcSessionKeysBySessionId[sessionID] = keys
+                    inboundFileTransferReceiver.install(keys)
                     self.connectionStatus = .connected
+                    self.logger.notice("webrtc_handshake event=established role=\(diagnosticRole, privacy: .public)")
                     self.readiness = .handshakeComplete(
                         sessionId: sessionID,
                         negotiatedSuite: keys.negotiatedSuite.rawValue
@@ -13515,6 +13820,7 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         negotiatedSuite: keys.negotiatedSuite.rawValue
                     )
 	                    startOutboundHeartbeatIfNeeded()
+	                    advertiseCurrentPairingIdentity(keys)
 	                    await sendLocalAuthenticatedRouteBindings(keys: keys, stage: "inbound-rekey")
 	                    guard self.isCurrentWebRTCControlLoopOwner(
 	                        sessionID: sessionID,
@@ -13562,7 +13868,9 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                         self.webrtcRekeyInProgressSessionIds.remove(sessionID)
                         self.lastRekeyEvent = "failed reason=\(String(describing: reason))"
                         self.webrtcSessionKeysBySessionId[sessionID] = fallbackKeys
+                        inboundFileTransferReceiver.install(fallbackKeys)
                         startOutboundHeartbeatIfNeeded()
+                        advertiseCurrentPairingIdentity(fallbackKeys)
                         await sendLocalAuthenticatedRouteBindings(keys: fallbackKeys, stage: "inbound-rekey-fallback")
                         guard self.isCurrentWebRTCControlLoopOwner(
                             sessionID: sessionID,
@@ -13586,8 +13894,10 @@ public final class CrossNetworkConnectionManager: ObservableObject {
                 }
             }
         } catch is CancellationError {
+            logger.notice("webrtc_handshake event=reader_cancelled role=\(diagnosticRole, privacy: .public) task_cancelled=\(Task.isCancelled, privacy: .public) phase=\(lastHandshakeDriverState, privacy: .public)")
             return
         } catch let error as BoundSessionWebRTCCarrierErrorV1 {
+            logger.notice("webrtc_handshake event=local_staged_admission_rejected role=\(diagnosticRole, privacy: .public)")
             logger.error(
                 "BoundSession WebRTC staged admission rejected: session=\(sessionID, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
             )
@@ -13598,15 +13908,19 @@ public final class CrossNetworkConnectionManager: ObservableObject {
             )
             return
         } catch {
-            logger.warning(
-                """
-                ⚠️ WebRTC 控制通道结束: session=\(sessionID, privacy: .public) \
-                peer=\(peerDeviceId, privacy: .public) error=\(error.localizedDescription, privacy: .public) \
+            let cause: String
+            switch error as? InboundChunkQueue.QueueError {
+            case .finished: cause = "inbound_queue_finished"
+            case .overflow: cause = "inbound_queue_overflow"
+            case .invalidReadLimit: cause = "inbound_queue_invalid_read"
+            case nil: cause = "control_processing_failed"
+            }
+            let rekeyObserved = self.lastRekeyEvent != nil
+            logger.notice("""
+                webrtc_handshake event=reader_ended role=\(diagnosticRole, privacy: .public) cause=\(cause, privacy: .public) \
                 lastFrameLen=\(lastInboundFrameLength, privacy: .public) decodedFrameLen=\(lastDecodedFrameLength, privacy: .public) \
-                driverState=\(lastHandshakeDriverState, privacy: .public) lastEvent=\(lastControlLoopEvent, privacy: .public) \
-                lastRekey=\(self.lastRekeyEvent ?? "-", privacy: .public)
-                """
-            )
+                driverState=\(lastHandshakeDriverState, privacy: .public) lastEvent=\(lastControlLoopEvent, privacy: .public) rekey_observed=\(rekeyObserved, privacy: .public)
+                """)
             let didCleanup = self.cleanupWebRTCSessionIfCurrentControlLoopOwner(
                 sessionID: sessionID,
                 session: session,

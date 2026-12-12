@@ -38,7 +38,7 @@ and sequential native owner have the bounded evidence below; the complete playba
 
 ## Provider and source lock
 
-`source-lock.json` pins the official FFmpeg 8.1.3 archive, detached signature, release public key,
+`source-lock.json` pins the official FFmpeg 9.0.2 archive, detached signature, release public key,
 patches, and license files. The release signature was verified against primary fingerprint
 `FCF986EA15E6E293A5644F10B4322F04D67658D8`. The key was obtained from the official HTTPS endpoint;
 this is not an independent transparency or reproducible-build attestation.

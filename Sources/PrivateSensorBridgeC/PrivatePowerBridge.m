@@ -4,6 +4,7 @@
 #include <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hidsystem/IOHIDEventSystemClient.h>
+#include <IOKit/hidsystem/IOHIDServiceClient.h>
 #include <ctype.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -11,6 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 // Private IOReport symbols used by open-source tooling such as Stats.
 typedef struct IOReportSubscriptionRef* IOReportSubscriptionRef;
@@ -69,16 +71,14 @@ static sb_IOReportChannelGetUnitLabelFn g_IOReportChannelGetUnitLabel = NULL;
 static sb_IOReportSimpleGetIntegerValueFn g_IOReportSimpleGetIntegerValue = NULL;
 
 static bool sb_load_ioreport_symbols(void) {
-    if (g_IOReportCopyChannelsInGroup != NULL) {
-        return true;
-    }
-
-    if (g_ioreportHandle == NULL) {
+    static bool attempted = false;
+    static bool available = false;
+    if (attempted) return available;
+    attempted = true;
+    g_ioreportHandle = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (g_ioreportHandle == NULL)
         g_ioreportHandle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
-        if (g_ioreportHandle == NULL) {
-            return false;
-        }
-    }
+    if (g_ioreportHandle == NULL) return false;
 
     g_IOReportCopyChannelsInGroup = (sb_IOReportCopyChannelsInGroupFn)dlsym(g_ioreportHandle, "IOReportCopyChannelsInGroup");
     g_IOReportCreateSubscription = (sb_IOReportCreateSubscriptionFn)dlsym(g_ioreportHandle, "IOReportCreateSubscription");
@@ -88,52 +88,14 @@ static bool sb_load_ioreport_symbols(void) {
     g_IOReportChannelGetUnitLabel = (sb_IOReportChannelGetUnitLabelFn)dlsym(g_ioreportHandle, "IOReportChannelGetUnitLabel");
     g_IOReportSimpleGetIntegerValue = (sb_IOReportSimpleGetIntegerValueFn)dlsym(g_ioreportHandle, "IOReportSimpleGetIntegerValue");
 
-    return g_IOReportCopyChannelsInGroup != NULL
+    available = g_IOReportCopyChannelsInGroup != NULL
         && g_IOReportCreateSubscription != NULL
         && g_IOReportCreateSamples != NULL
         && g_IOReportChannelGetGroup != NULL
         && g_IOReportChannelGetChannelName != NULL
         && g_IOReportChannelGetUnitLabel != NULL
         && g_IOReportSimpleGetIntegerValue != NULL;
-}
-
-static bool sb_string_has_suffix(const char* string, const char* suffix) {
-    if (string == NULL || suffix == NULL) {
-        return false;
-    }
-    size_t stringLen = strlen(string);
-    size_t suffixLen = strlen(suffix);
-    if (suffixLen > stringLen) {
-        return false;
-    }
-    return strncasecmp(string + (stringLen - suffixLen), suffix, suffixLen) == 0;
-}
-
-static bool sb_string_contains_word(const char* string, const char* word) {
-    if (string == NULL || word == NULL || word[0] == '\0') {
-        return false;
-    }
-
-    const size_t wordLen = strlen(word);
-    const char* cursor = string;
-    while ((cursor = strcasestr(cursor, word)) != NULL) {
-        const char before = cursor == string ? '\0' : cursor[-1];
-        const char after = cursor[wordLen];
-        const bool beforeBoundary = before == '\0' || !isalnum((unsigned char)before);
-        const bool afterBoundary = after == '\0' || !isalnum((unsigned char)after);
-        if (beforeBoundary && afterBoundary) {
-            return true;
-        }
-        cursor += wordLen;
-    }
-    return false;
-}
-
-static bool sb_string_has_prefix(const char* string, const char* prefix) {
-    if (string == NULL || prefix == NULL) {
-        return false;
-    }
-    return strncasecmp(string, prefix, strlen(prefix)) == 0;
+    return available;
 }
 
 static bool sb_energy_totals_has_any(const SBPowerEnergyJoules* totals) {
@@ -163,46 +125,51 @@ static void sb_add_energy_value(double* value, int* flags, int flag, double joul
     *flags |= flag;
 }
 
-static int sb_classify_energy_channel(const char* channelName) {
-    if (channelName == NULL) {
-        return 0;
-    }
+// Subscribe to one unambiguous, whole-component counter. A machine may expose
+// hundreds of overlapping per-core, SRAM and cluster counters alongside it.
+typedef struct { const char *primary; const char *alternate; int flag; } SBPowerChannel;
+static const SBPowerChannel powerChannels[] = {
+    { "CPU Energy", "CPU", SB_IOREPORT_POWER_CPU_FLAG },
+    { "GPU Energy", "GPU", SB_IOREPORT_POWER_GPU_FLAG },
+    { "ANE Energy", "ANE", SB_IOREPORT_POWER_ANE_FLAG },
+    { "DRAM Energy", "DRAM", SB_IOREPORT_POWER_RAM_FLAG },
+    { "Package Energy", "SoC Energy", SB_IOREPORT_POWER_PACKAGE_FLAG }
+};
 
-    if (sb_string_has_prefix(channelName, "ANE")
-        || sb_string_contains_word(channelName, "ANE")
-        || strcasestr(channelName, "Neural") != NULL) {
-        return SB_IOREPORT_POWER_ANE_FLAG;
+static int sb_classify_energy_channel(const char *name) {
+    if (name == NULL) return 0;
+    for (size_t i = 0; i < sizeof(powerChannels)/sizeof(powerChannels[0]); ++i) {
+        if (strcasecmp(name, powerChannels[i].primary) == 0 || strcasecmp(name, powerChannels[i].alternate) == 0)
+            return powerChannels[i].flag;
     }
-
-    if (strcasestr(channelName, "GPU") != NULL
-        || strcasestr(channelName, "GFX") != NULL) {
-        return SB_IOREPORT_POWER_GPU_FLAG;
-    }
-
-    if (strcasestr(channelName, "CPU") != NULL
-        || strcasestr(channelName, "ECPU") != NULL
-        || strcasestr(channelName, "PCPU") != NULL
-        || strcasestr(channelName, "PACC") != NULL
-        || strcasestr(channelName, "EACC") != NULL) {
-        return SB_IOREPORT_POWER_CPU_FLAG;
-    }
-
-    if (sb_string_has_prefix(channelName, "DRAM")
-        || sb_string_contains_word(channelName, "RAM")
-        || strcasestr(channelName, "Memory") != NULL) {
-        return SB_IOREPORT_POWER_RAM_FLAG;
-    }
-
-    if (strcasestr(channelName, "Package") != NULL
-        || strcasestr(channelName, "SoC") != NULL
-        || strcasestr(channelName, "SOC") != NULL
-        || strcasestr(channelName, "Combined") != NULL
-        || strcasestr(channelName, "System Total") != NULL
-        || sb_string_contains_word(channelName, "Total")) {
-        return SB_IOREPORT_POWER_PACKAGE_FLAG;
-    }
-
     return 0;
+}
+
+static bool sb_select_component_counters(CFMutableDictionaryRef channels) {
+    CFArrayRef entries = CFDictionaryGetValue(channels, CFSTR("IOReportChannels"));
+    if (!entries || CFGetTypeID(entries) != CFArrayGetTypeID()) return false;
+    CFMutableArrayRef selected = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    if (!selected) return false;
+    for (size_t i = 0; i < sizeof(powerChannels)/sizeof(powerChannels[0]); ++i) {
+        int best = 0, count = 0;
+        CFDictionaryRef match = NULL;
+        for (CFIndex j = 0; j < CFArrayGetCount(entries); ++j) {
+            CFDictionaryRef entry = CFArrayGetValueAtIndex(entries, j);
+            if (!entry || CFGetTypeID(entry) != CFDictionaryGetTypeID()) continue;
+            CFStringRef name = g_IOReportChannelGetChannelName(entry);
+            char value[128];
+            if (!name || !CFStringGetCString(name, value, sizeof(value), kCFStringEncodingUTF8)) continue;
+            int rank = strcasecmp(value, powerChannels[i].primary) == 0 ? 2 :
+                       strcasecmp(value, powerChannels[i].alternate) == 0 ? 1 : 0;
+            if (rank > best) { best = rank; count = 1; match = entry; }
+            else if (rank > 0 && rank == best) { ++count; }
+        }
+        if (best && count == 1) CFArrayAppendValue(selected, match);
+    }
+    const bool found = CFArrayGetCount(selected) > 0;
+    if (found) CFDictionarySetValue(channels, CFSTR("IOReportChannels"), selected);
+    CFRelease(selected);
+    return found;
 }
 
 static NSDictionary* sb_copy_hid_sensor_values(int32_t page, int32_t usage, int32_t eventType) {
@@ -388,7 +355,7 @@ int sb_hid_read_temperatures(double* cpu_temp_out, double* gpu_temp_out) {
 }
 
 static bool sb_energy_value_to_joules(double rawValue, CFStringRef unitRef, double* joules_out) {
-    if (joules_out == NULL || !isfinite(rawValue) || unitRef == NULL) {
+    if (joules_out == NULL || !isfinite(rawValue) || rawValue < 0 || unitRef == NULL) {
         return false;
     }
 
@@ -397,25 +364,25 @@ static bool sb_energy_value_to_joules(double rawValue, CFStringRef unitRef, doub
         return false;
     }
 
-    if (sb_string_has_suffix(unit, "mJ")) {
+    if (strcmp(unit, "mJ") == 0) {
         *joules_out = rawValue / 1000.0;
         return true;
     }
-    if (sb_string_has_suffix(unit, "uJ")
-        || sb_string_has_suffix(unit, "\xC2\xB5J")
-        || sb_string_has_suffix(unit, "\xCE\xBCJ")) {
+    if (strcmp(unit, "uJ") == 0
+        || strcmp(unit, "\xC2\xB5J") == 0
+        || strcmp(unit, "\xCE\xBCJ") == 0) {
         *joules_out = rawValue / 1000000.0;
         return true;
     }
-    if (sb_string_has_suffix(unit, "nJ")) {
+    if (strcmp(unit, "nJ") == 0) {
         *joules_out = rawValue / 1000000000.0;
         return true;
     }
-    if (sb_string_has_suffix(unit, "pJ")) {
+    if (strcmp(unit, "pJ") == 0) {
         *joules_out = rawValue / 1000000000000.0;
         return true;
     }
-    if (sb_string_has_suffix(unit, "J")) {
+    if (strcmp(unit, "J") == 0) {
         *joules_out = rawValue;
         return true;
     }
@@ -463,10 +430,6 @@ static bool sb_read_energy_joules(SBPowerEnergyJoules* totals_out) {
 
         char channelName[256] = {0};
         if (!CFStringGetCString(nameRef, channelName, sizeof(channelName), kCFStringEncodingUTF8)) {
-            continue;
-        }
-
-        if (strcasestr(channelName, "Energy") == NULL) {
             continue;
         }
 
@@ -526,6 +489,10 @@ int sb_ioreport_open(void) {
         return (int)kIOReturnNoMemory;
     }
 
+    if (!sb_select_component_counters(mutableChannels)) {
+        CFRelease(mutableChannels);
+        return (int)kIOReturnNotFound;
+    }
     CFMutableDictionaryRef subscriptionDict = NULL;
     IOReportSubscriptionRef subscription = g_IOReportCreateSubscription(NULL, mutableChannels, &subscriptionDict, 0, NULL);
     if (subscriptionDict != NULL) {
@@ -545,7 +512,7 @@ int sb_ioreport_open(void) {
     SBPowerEnergyJoules initialEnergy;
     if (sb_read_energy_joules(&initialEnergy)) {
         g_prevEnergyJoules = initialEnergy;
-        g_prevEnergySampleTime = CFAbsoluteTimeGetCurrent();
+        g_prevEnergySampleTime = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1.0e9;
     }
 
     return (int)kIOReturnSuccess;
@@ -618,7 +585,7 @@ int sb_ioreport_read_power(
         return (int)kIOReturnNotFound;
     }
 
-    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    const CFAbsoluteTime now = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1.0e9;
     if (!sb_energy_totals_has_any(&g_prevEnergyJoules) || g_prevEnergySampleTime <= 0) {
         g_prevEnergyJoules = currentEnergy;
         g_prevEnergySampleTime = now;

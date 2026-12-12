@@ -138,6 +138,10 @@ public enum AppMessage: Codable, Sendable, Equatable {
         }
 
         public var normalizedBootstrapPayload: PairingIdentityExchangePayload? {
+            normalizedBootstrapPayload(sentAt: sentAt)
+        }
+
+        func normalizedBootstrapPayload(sentAt: Date) -> PairingIdentityExchangePayload? {
             let trimmedDeviceId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedDeviceId.isEmpty else { return nil }
             let validKEMKeys = KEMPublicKeyInfo.normalizedValidKeys(

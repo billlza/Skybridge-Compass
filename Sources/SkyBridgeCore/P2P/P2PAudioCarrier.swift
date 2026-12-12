@@ -40,6 +40,7 @@ final class P2PAudioCarrier: Sendable {
     }
     private struct State: Sendable {
         var epoch: Epoch?
+        var retiringEpoch: Epoch?
         var peer: Peer?
         var mailbox: P2PAudioMailbox?
         var retired: Set<UUID> = []
@@ -134,6 +135,7 @@ final class P2PAudioCarrier: Sendable {
             Self.retire(&$0, failure: .staleOwner)
             if let history { $0.retired = history.retired }
             else if !sameEpoch { $0.retired.removeAll() }
+            $0.retiringEpoch = nil
             $0.epoch = Epoch(keys: keys, peerBinding: peerBinding, localBinding: localBinding)
             $0.peer = nil
             return true
@@ -142,10 +144,21 @@ final class P2PAudioCarrier: Sendable {
 
     func streamHistory() -> StreamHistory { state.withLock { StreamHistory(retired: $0.retired) } }
 
+    /// MAIN can still authenticate frames queued by the peer before it saw the
+    /// new handshake. Retire the audio owner immediately, and use the old epoch
+    /// only to reject its authenticated audio until Finished is published.
+    func retireForRekey() {
+        state.withLock {
+            if let epoch = $0.epoch { $0.retiringEpoch = epoch }
+            Self.retire(&$0, failure: .staleOwner)
+            $0.epoch = nil; $0.peer = nil
+        }
+    }
+
     func invalidate(resetStreamHistory: Bool = false) {
         state.withLock {
             Self.retire(&$0, failure: .staleOwner)
-            $0.epoch = nil; $0.peer = nil
+            $0.epoch = nil; $0.retiringEpoch = nil; $0.peer = nil
             if resetStreamHistory { $0.retired.removeAll() }
         }
     }
@@ -153,7 +166,7 @@ final class P2PAudioCarrier: Sendable {
     func finish() {
         state.withLock {
             Self.retire(&$0, failure: .staleOwner)
-            $0.terminal = true; $0.epoch = nil; $0.peer = nil
+            $0.terminal = true; $0.epoch = nil; $0.retiringEpoch = nil; $0.peer = nil
         }
     }
 
@@ -332,7 +345,9 @@ final class P2PAudioCarrier: Sendable {
     func receiveAuthenticatedPlaintext(_ plaintext: Data, keys: SessionKeys) throws -> ReceiveDisposition {
         guard let message = try AudioStreamingLANEnvelope.decodeIfPresent(plaintext) else { return .nonAudio }
         return try state.withLock { value in
-            guard !value.terminal, let epoch = value.epoch, epoch.matches(keys) else { throw P2PAudioTransportError.staleOwner }
+            guard !value.terminal else { throw P2PAudioTransportError.staleOwner }
+            if value.retiringEpoch?.matches(keys) == true { return .unavailable }
+            guard let epoch = value.epoch, epoch.matches(keys) else { throw P2PAudioTransportError.staleOwner }
             if value.retired.contains(message.streamID) { return .audio }
             guard let peer = value.peer else { return .unavailable }
             guard let mailbox = value.mailbox else {

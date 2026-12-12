@@ -4398,7 +4398,7 @@ public class DeviceDiscoveryManager: ObservableObject {
     /// 解析服务端点以获取 IP 地址
     public func resolveEndpoint(_ device: DiscoveredDevice) async -> String? {
         // 如果已经有 IP 地址，直接返回
-        if let ip = device.ipAddress {
+        if let ip = ConnectableAddressCanonicalizer.peerConnectionTarget(device.ipAddress) {
             return ip
         }
 
@@ -4538,14 +4538,7 @@ private final class BonjourNetServiceResolver: NSObject, NetServiceDelegate {
 private func preferredIPAddress(from addresses: [Data]?) -> String? {
     guard let addresses, !addresses.isEmpty else { return nil }
 
-    var ipv6Candidate: String?
-    for data in addresses {
-        guard let ip = ipString(from: data) else { continue }
-        // 优先返回 IPv4（更易用于 UI 展示与后续连接）
-        if ip.contains(".") { return ip }
-        if ipv6Candidate == nil { ipv6Candidate = ip }
-    }
-    return ipv6Candidate
+    return ConnectableAddressCanonicalizer.bestLANAddress(addresses.compactMap(ipString(from:)))
 }
 
 private func ipString(from addressData: Data) -> String? {

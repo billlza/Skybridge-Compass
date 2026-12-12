@@ -262,13 +262,97 @@ Scripts/check_macos_release_readiness.sh \
   --file-transfer-artifact-dir "Artifacts/<real-device-file-transfer-smoke>"
 ```
 
-For a release, do not build after physical validation. Dispatch the workflows in this order:
+For publication on the existing stable Mac update feed, dispatch these workflows in order and retain the physically tested candidate bytes.
 
 1. `macos-release-readiness.yml` creates `macos-signed-release-candidate` and its immutable
    `macos-release-candidate.json` identity.
 2. `real-device-release-gate.yml` accepts only four artifacts that contain that exact identity.
 3. `macos-release-publish.yml` revalidates all four identities and publishes the original
    candidate bytes behind the `macos-production-release` approval environment.
+
+### Major product deliveries and supported-version interoperability
+
+**0.1.0 beta 1** starts the supported release line. Qualify the signed candidates
+on macOS, iOS, Android, Windows and Linux. The 1.x releases, the 15:11 iPad
+build and their maintenance backports are retired. For each supported platform
+pair, record both installed image identities and versions. Exercise P2P and
+WebRTC in each direction. Once a previous release is explicitly supported,
+also test both upgrade orders. From the ordinary app, choose files and a
+recipient, reject a mismatched six-digit comparison, confirm the matching
+comparison, remember the device, restart both apps, reconnect and approve the
+files. Interrupt an active batch, observe a nonzero resume offset and verify
+that subsequent files stay bound to the original authenticated device. Match
+each sender receipt against the size and SHA-256 of the file read from the
+recipient's storage. Keep the two endpoint records with each candidate.
+For a WebRTC invitation issued by either side, also enter the code after the
+configured connection timeout has elapsed while the displayed invitation is
+still valid. Confirm the remembered peer can establish a fresh authenticated
+session and deliver a file.
+
+For the signed Mac and iPad, compare digests of the pairing policy and peer
+trust stores before and after selecting “remember” on one screen and “numbers
+do not match” on the other. Both snapshots must match their starting values.
+On a fresh invitation, leave both comparison screens open for at least 16 seconds
+before confirming and remembering on both devices. Restart both apps for each
+invitation direction. Check the original signing identity, observe both screens
+through file admission, and verify a file and its receipt in each direction.
+
+For the first LAN reconnect, let the iPad initiate and wait for the Mac to
+authenticate the inbound PQC session. Restart the iPad app, discover its new
+advertisement, then invoke `crossnet connect-nearby` once. Record the actual
+network transport, signer match and number of outbound handshake attempts.
+The first handshake must succeed. Keep identifiers and public-key comparisons
+on the test runner and export the match results without invitation codes or
+comparison digits. Record elapsed times without retaining the code.
+For beta 1, select `qualification_release=0.1.0-beta.1` in the protected
+evidence workflow. Supply the current Mac candidate, sealed iOS archive identity
+and installed IPA, plus `approved-interop-products/candidate.apk`. The runner
+checks the APK with `apksigner`, `aapt` and `SKYBRIDGE_ANDROID_RELEASE_SIGNERS`.
+Mac/iPad and Mac/Android each contribute six transfers, recorded on both
+endpoints. Send one file each way over P2P, and one each way over WebRTC for
+each invitation issuer. Mac-issued WebRTC on iPad also requires the first
+return after the forward receipt in the same session, with both files at least
+393,217 bytes. Keep the release pending until the remaining device pairs and
+the signed CLI have passed their normal entry points.
+
+Each endpoint writes a schema version 2 capture. The Mac/iPad files use
+`current`, `runs` and `physicalChecks`. The Mac/Android files use `candidate`,
+`runs` and the local `firstPairing` record. Each row names the physical route,
+invitation issuer, direction, identities, signed images, attempt count and
+pairing prompt count. The sending endpoint verifies the remote receipt against
+the source and the receiving endpoint hashes the saved file. Keep invitations,
+comparison digits, keys and file contents out of the records.
+
+#### Stable update feed
+
+Record the coordinated **product version** alongside each platform's
+**distribution version and build** in the release notes. An update offered to
+existing installations on this feed must have a tested upgrade path. The signed Mac updater compares the marketing
+version before the build. A stable Mac candidate older than the published
+marketing version therefore fails the release gate, even with a higher build.
+Preserve the App Store version sequence for the existing iOS record, Android
+versionCode, Windows package upgrade ordering, Linux package ordering and the
+published CLI tags. Assigning the product version does not renumber those
+artifacts. [App Store Connect version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version/)
+
+Before handing over a major product update, run **both P2P and WebRTC on physical devices** with the signed products users will install. Exercise the two candidates together. For each previous release supported on this feed, also qualify the candidate Mac with the supported Android and the supported Mac with the candidate Android. A missing or failing combination blocks major delivery. Keep PQC, identity binding, per-file approval and authenticated receipts enabled throughout. Keep the failed evidence when investigating a regression.
+
+For a coordinated Mac/Android delivery, both the protected evidence handoff and the Mac publish workflow compare the candidate to published non-prerelease Mac versions. Crossing a major version requires paired captures inside the existing connectivity evidence artifact. For a designated major update within the same SemVer major, select `major_product_update` in the handoff and publish workflows to require the same captures. Builds with the same marketing version can be useful for diagnosis but do not establish compatibility with a previously shipped version.
+
+If the shipping Android APK has not changed, supply the identical shipped APK in both slots and exercise the four distinct combinations. On the protected runner place the release-approved artifacts in `$EVIDENCE_ROOT/approved-interop-products/{candidate.apk,previous.apk,previous-macos.dmg}`. Provide the Android SDK `apksigner` and `aapt` on PATH and set the protected environment variable `SKYBRIDGE_ANDROID_RELEASE_SIGNERS` to the approved distribution certificate SHA-256 digests. Staging verifies signatures, package ID, versions and APK bytes. The runner also verifies the previous DMG against the GitHub release asset digest, verifies its signed app and compares its CDHash. These installation artifacts stay on the runner.
+
+Each endpoint's tester records the normal product session separately on the protected runner. Obtain the Mac CDHash from the installed signed app and the Android SHA-256 from the installed base APK after comparing its signing certificate to the distribution certificate. Use the concrete versions and builds of the release candidate and supported baseline. For each route and version pair, send a fresh test file. Record the authenticated identity on each endpoint, the negotiated suite, the actual file transfer UUID, the sender's verified completion receipt and an independent readback from the receiver's Downloads. For WebRTC, exercise mismatch, bilateral confirmation, remembering, restarting both apps and reconnecting without another pairing request.
+
+The stable feed uses `mac-android-interop-macos.json` and `mac-android-interop-android.json`. Each contains `schemaVersion` (1), `platform` (`macos` or `android`), `candidate`, `previous` and `runs`. Each build records its `version`, `build` and `image` as strings. Each run records the following fields.
+
+| Fields | Source |
+| --- | --- |
+| `transfer`, `transport`, `localImage`, `peerImage` | Canonical transfer UUID, observed P2P or WebRTC route (`p2p` or `webrtc`) and the image identifiers of the installed pair. |
+| `localIdentity`, `peerIdentity`, `suite` | Digests of the authenticated signing identities and the exact negotiated PQC suite. Use the same redaction for the two ends. |
+| `direction`, `bytes`, `sha256` | On send, the original file; on receive, the saved file read back from disk. Direction is `send` or `receive`. |
+| `ackBytes`, `ackSha256` (sender only) | Size and digest verified against the remote completion ACK for this transfer and authenticated session. |
+
+The protected runner is responsible for the provenance of the two captures. The validator checks their consistency, required version combinations, exact candidate identity and published Mac baseline. It does not operate the devices. Keep connection codes, six-digit comparisons, file contents and keys out of the evidence files.
 
 The evidence and publication workflows read back the GitHub environment configuration both
 before entering the protected job and after approval. Their explicit `single-maintainer`

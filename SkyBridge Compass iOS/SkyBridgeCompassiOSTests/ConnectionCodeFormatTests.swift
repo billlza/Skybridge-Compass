@@ -1,4 +1,5 @@
 import XCTest
+import enum SkyBridgeProtocolCore.WebRTCCodeOfferPhase
 @testable import SkyBridgeCompass_iOS
 
 @MainActor
@@ -244,6 +245,33 @@ final class ConnectionCodeFormatTests: XCTestCase {
         XCTAssertTrue(CrossNetworkWebRTCManager.canSubmitConnectionCode("ABCDEFGHJK"))
         XCTAssertFalse(CrossNetworkWebRTCManager.canSubmitConnectionCode("ABCDE"))
         XCTAssertFalse(CrossNetworkWebRTCManager.canSubmitConnectionCode("ABCDEFG"))
+    }
+
+    func testHostedCodeAdmitsALatePeerOnceAndKeepsItsNegotiationDeadline() throws {
+        let start = ContinuousClock.now
+        let expiry = start + .seconds(300)
+        var phase = WebRTCCodeOfferPhase.waiting(until: expiry)
+        XCTAssertEqual(phase.until, expiry)
+        let arrival = start + .seconds(240)
+        XCTAssertTrue(phase.admitPeer(at: arrival, timeoutSeconds: 60))
+        XCTAssertFalse(phase.admitPeer(at: arrival + .seconds(50), timeoutSeconds: 60))
+        XCTAssertEqual(phase.until, arrival + .seconds(60))
+        var expired = WebRTCCodeOfferPhase.waiting(until: expiry)
+        XCTAssertFalse(expired.admitPeer(at: expiry, timeoutSeconds: 60))
+
+        // The code-host path must attach the registered lease before signaling can
+        // deliver a JOIN. Link and answerer startup retain their own transport budget.
+        let source = try Self.crossNetworkWebRTCManagerSource()
+        let setup = try XCTUnwrap(source.range(of: "private func connect(\n        sessionId:"))
+        let remainder = source[setup.upperBound...]
+        let install = try XCTUnwrap(remainder.range(of: "hostedCodeOffer = HostedCodeOffer"))
+        let socket = try XCTUnwrap(remainder.range(of: "try await ensureSignalingConnected"))
+        XCTAssertLessThan(install.lowerBound, socket.lowerBound)
+        let timer = try XCTUnwrap(source.range(of: "private func startJoinHeartbeat("))
+        let body = source[timer.upperBound...]
+        let idle = try XCTUnwrap(body.range(of: "Task.sleep(until: expiresAt"))
+        let budget = try XCTUnwrap(body.range(of: "var remaining = max(0, attempts)"))
+        XCTAssertLessThan(idle.lowerBound, budget.lowerBound)
     }
 
     func testConnectionCodeLeaseReuseRequiresUnexpiredServerLease() {

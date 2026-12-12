@@ -48,7 +48,7 @@
     },
     {
       "version": "Windows 10.0.19041",
-      "eligible": true
+      "eligible": false
     },
     {
       "version": "Windows 10.0.26100",
@@ -104,11 +104,11 @@
     },
     {
       "version": "Ubuntu 23.10",
-      "eligible": false
+      "eligible": true
     },
     {
       "version": "Ubuntu 24.03",
-      "eligible": false
+      "eligible": true
     },
     {
       "version": "Ubuntu 24",
@@ -265,6 +265,38 @@
     {
       "version": "iPadOS 27.0.1 extra",
       "eligible": false
+    },
+    {
+      "version": "Windows 10.0.19044",
+      "eligible": false
+    },
+    {
+      "version": "Windows 10.0.22620",
+      "eligible": false
+    },
+    {
+      "version": "Windows 10.0.22621",
+      "eligible": true
+    },
+    {
+      "version": "Ubuntu 20.04",
+      "eligible": false
+    },
+    {
+      "version": "Ubuntu 22.03",
+      "eligible": false
+    },
+    {
+      "version": "Ubuntu 22.04",
+      "eligible": true
+    },
+    {
+      "version": "Ubuntu 22.04.5",
+      "eligible": true
+    },
+    {
+      "version": "Windows 10.0.22621.1",
+      "eligible": false
     }
   ],
   "app": [
@@ -301,7 +333,7 @@
     {
       "platform": "windows",
       "os_version": "10.0.19041",
-      "eligible": true
+      "eligible": false
     },
     {
       "platform": "Windows",
@@ -412,6 +444,36 @@
       "platform": "iPadOS",
       "eligible": false,
       "os_version": "Windows 10.0.26100"
+    },
+    {
+      "platform": "Windows",
+      "os_version": "10.0.19044",
+      "eligible": false
+    },
+    {
+      "platform": "Windows",
+      "os_version": "10.0.22620",
+      "eligible": false
+    },
+    {
+      "platform": "Windows",
+      "os_version": "10.0.22621",
+      "eligible": true
+    },
+    {
+      "platform": "Ubuntu",
+      "os_version": "20.04",
+      "eligible": false
+    },
+    {
+      "platform": "Ubuntu",
+      "os_version": "22.03",
+      "eligible": false
+    },
+    {
+      "platform": "Ubuntu",
+      "os_version": "22.04",
+      "eligible": true
     }
   ]
 }

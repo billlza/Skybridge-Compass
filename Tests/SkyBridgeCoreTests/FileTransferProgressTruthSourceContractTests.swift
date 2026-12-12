@@ -1,4 +1,7 @@
 import XCTest
+import Network
+import dnssd
+@testable import SkyBridgeCore
 
 final class FileTransferProgressTruthSourceContractTests: XCTestCase {
     func testMacFileTransferViewObservesRuntimeProgressObjects() throws {
@@ -64,6 +67,7 @@ final class FileTransferProgressTruthSourceContractTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testMacFileTransferPreservesLocalNetworkPermissionDiagnosis() throws {
         let networkSource = try repositorySource(
             "Sources/SkyBridgeCore/FileTransfer/FileTransferNetworkService.swift"
@@ -72,7 +76,16 @@ final class FileTransferProgressTruthSourceContractTests: XCTestCase {
             "Sources/SkyBridgeUI/FileTransfer/FileTransferView.swift"
         )
 
-        XCTAssertTrue(networkSource.contains("case .waiting(let error):"))
+        let denied = NWError.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied))
+        XCTAssertNil(FileTransferNetworkService.connectionAttemptResult(for: .waiting(denied), path: nil))
+        XCTAssertTrue(FileTransferNetworkService.isLocalNetworkDeniedAtDeadline(state: .waiting(denied), path: nil))
+        XCTAssertFalse(FileTransferNetworkService.isLocalNetworkDeniedAtDeadline(state: .waiting(.posix(.ECONNREFUSED)), path: nil))
+        guard case .failure(let error)? = FileTransferNetworkService.connectionAttemptResult(for: .failed(denied), path: nil),
+              case .localNetworkPermissionDenied = error as? FileTransferNetworkError else {
+            return XCTFail("The shipping connection handler must preserve terminal local-network denial.")
+        }
+        XCTAssertTrue(networkSource.contains("Self.connectionAttemptResult(for: state, path: connection.currentPath)"))
+        XCTAssertTrue(networkSource.contains("Self.isLocalNetworkDeniedAtDeadline(state: attempt.connection.state, path: attempt.connection.currentPath)"))
         XCTAssertTrue(
             networkSource.contains("NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(")
         )
@@ -83,14 +96,17 @@ final class FileTransferProgressTruthSourceContractTests: XCTestCase {
             viewSource.contains("case .localNetworkPermissionDenied = networkError")
         )
         XCTAssertTrue(
-            viewSource.contains("系统设置 → 隐私与安全性 → 本地网络")
+            viewSource.contains("fileTransfer.batch.localNetworkPermission")
         )
         XCTAssertTrue(
             viewSource.contains("FileTransferRouteAvailabilityError")
         )
         XCTAssertTrue(
-            viewSource.contains("这不代表设备离线")
+            viewSource.contains("fileTransfer.batch.secureConnectionLost")
         )
+        let strings = try repositorySource("Sources/SkyBridgeCore/Resources/zh-Hans.lproj/Localizable.strings")
+        XCTAssertTrue(strings.contains("系统设置 → 隐私与安全性 → 本地网络"))
+        XCTAssertTrue(strings.contains("这不代表设备离线"))
         XCTAssertFalse(
             viewSource.contains(
                 "设备离线或没有可用的已认证传输会话"

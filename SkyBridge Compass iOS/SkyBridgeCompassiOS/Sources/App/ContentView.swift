@@ -40,11 +40,15 @@ struct ContentView: View {
         }
         .background(
             PairingTrustPromptWindowPresenter(
-                request: connectionManager.pendingPairingTrustRequest,
+                request: connectionManager.pendingPairingTrustRequest ?? crossNetworkManager.pendingNumberComparison,
                 sceneIsActive: scenePhase == .active,
                 onDecision: { req, decision in
                     Task { @MainActor in
                         do {
+                            if req.purpose == .webRTCNumberComparison {
+                                try crossNetworkManager.resolveNumberComparison(req, decision: decision)
+                                return
+                            }
                             try await connectionManager.resolvePairingTrustRequest(
                                 req,
                                 decision: decision
@@ -278,12 +282,15 @@ struct PairingTrustPromptWindowPresenter: UIViewControllerRepresentable {
             }
 
             let request = pendingPresentation.request
-            let onDecision = pendingPresentation.onDecision
 
             ensureWindow(for: scene)
 
             let token: UUID
             if currentRequestId == request.id, let existingToken = presentationToken {
+                if hostingController?.rootView.presentation?.request == request {
+                    presentWindowIfReady()
+                    return
+                }
                 token = existingToken
             } else {
                 token = UUID()
@@ -294,12 +301,13 @@ struct PairingTrustPromptWindowPresenter: UIViewControllerRepresentable {
                 request: request,
                 onDecision: { [weak self] decision in
                     guard let self,
-                          self.canClaimDecision(requestId: request.id, token: token) else {
+                          self.canClaimDecision(requestId: request.id, token: token),
+                          let current = self.pendingPresentation, current.request == request else {
                         return
                     }
                     self.settledRequestId = request.id
                     self.dismissWindow()
-                    onDecision(request, decision)
+                    current.onDecision(request, decision)
                 }
             )
             hostingController?.rootView = PairingTrustPromptWindowContent(
@@ -725,92 +733,125 @@ private final class PairingTrustPromptHostingController:
 #endif
 
 @available(iOS 17.0, *)
+extension P2PConnectionManager.PairingTrustRequest {
+    var pairingNumberForDisplay: String? {
+        guard purpose != .kemIdentityExchange, let code = verificationCode,
+              code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return code
+    }
+
+    var permitsUserApproval: Bool {
+        purpose == .kemIdentityExchange || ((purpose == .protocolIdentityBinding || purpose == .webRTCNumberComparison) && pairingNumberForDisplay != nil)
+    }
+}
+
+@available(iOS 17.0, *)
 private struct PairingTrustRequestSheet: View {
+    @State private var rememberedRequestID: UUID?
     let request: P2PConnectionManager.PairingTrustRequest
     let onDecision: @MainActor (P2PConnectionManager.PairingTrustDecision) -> Void
 
     var body: some View {
         NavigationStack {
             List {
-                Section(RuntimeLocalization.string("设备信息")) {
-                    LabeledContent(RuntimeLocalization.string("名称"), value: request.deviceName)
+                Section {
+                    Text(request.deviceName).font(.title2.weight(.semibold))
+                    if request.purpose != .kemIdentityExchange {
+                        if let number = request.pairingNumberForDisplay {
+                            Text(number)
+                                .font(.system(size: 34, weight: .bold, design: .monospaced))
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier("pairing.verificationCode")
+                        } else {
+                            Text(RuntimeLocalization.string("pairing.number.unavailable"))
+                        }
+                    }
+                } footer: {
+                    if request.purpose == .protocolIdentityBinding || request.purpose == .webRTCNumberComparison {
+                        Text(RuntimeLocalization.string("pairing.verification.help"))
+                    }
+                }
+
+                if request.purpose.isInformationalComparison {
+                    Section {
+                        Text(RuntimeLocalization.string("pairing.candidate.waiting"))
+                    } footer: {
+                        Text(RuntimeLocalization.string(
+                            request.purpose == .protocolIdentityBindingFinalAcknowledgement
+                                ? "pairing.confirm.waiting.info" : "pairing.candidate.info"
+                        ))
+                    }
+                } else if request.purpose == .webRTCNumberComparison {
+                    Section {
+                        Button(RuntimeLocalization.string("pairing.number.matchOnce")) {
+                            guard request.permitsUserApproval else { return }
+                            onDecision(.allowOnce)
+                        }
+                        .disabled(!request.permitsUserApproval)
+                        .accessibilityIdentifier("pairing.allowOnce")
+                        Button(RuntimeLocalization.string("pairing.number.matchRemember")) {
+                            guard request.permitsUserApproval else { return }
+                            onDecision(.alwaysAllow)
+                        }
+                        .disabled(!request.permitsUserApproval)
+                        .accessibilityIdentifier("pairing.alwaysAllow")
+                        Button(RuntimeLocalization.string("pairing.number.mismatch"), role: .destructive) {
+                            onDecision(.reject)
+                        }
+                        .accessibilityIdentifier("pairing.reject")
+                    } footer: {
+                        Text(RuntimeLocalization.string("pairing.remember.help"))
+                    }
+                } else {
+                    Section {
+                        Toggle(RuntimeLocalization.string("pairing.remember.device"), isOn: Binding(
+                            get: { rememberedRequestID == request.id },
+                            set: { rememberedRequestID = $0 ? request.id : nil }
+                        ))
+                        .accessibilityIdentifier("pairing.remember")
+                    } footer: {
+                        Text(RuntimeLocalization.string("pairing.remember.help"))
+                    }
+
+                    Section {
+                        Button {
+                            guard request.permitsUserApproval else { return }
+                            onDecision(rememberedRequestID == request.id ? .alwaysAllow : .allowOnce)
+                        } label: {
+                            Text(RuntimeLocalization.string(request.purpose == .kemIdentityExchange
+                                ? "pairing.allow.legacy" : "pairing.confirm.match"))
+                        }
+                        .disabled(!request.permitsUserApproval)
+                        .accessibilityIdentifier(rememberedRequestID == request.id ? "pairing.alwaysAllow" : "pairing.allowOnce")
+
+                        Button(role: .destructive) { onDecision(.reject) } label: {
+                            Text(RuntimeLocalization.string("拒绝"))
+                        }
+                        .accessibilityIdentifier("pairing.reject")
+                    }
+                }
+
+                DisclosureGroup(RuntimeLocalization.string("pairing.advanced.device")) {
                     LabeledContent(RuntimeLocalization.string("平台"), value: request.platform.displayName)
                     if !request.modelName.isEmpty {
                         LabeledContent(RuntimeLocalization.string("型号"), value: request.modelName)
                     }
                     LabeledContent(RuntimeLocalization.string("系统"), value: request.osVersion)
-                }
-
-                if request.purpose != .kemIdentityExchange,
-                   let code = request.verificationCode,
-                   !code.isEmpty {
-                    Section {
-                        Text(code)
-                            .font(.system(size: 34, weight: .bold, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("pairing.verificationCode")
-                        if let fingerprint = request.protocolIdentityFingerprint, !fingerprint.isEmpty {
-                            LabeledContent(RuntimeLocalization.string("协议身份指纹"), value: fingerprint)
-                        }
-                    } header: {
-                        Text(RuntimeLocalization.string("设备确认码"))
-                    } footer: {
-                        Text(RuntimeLocalization.string("pairing.verification.help"))
-                    }
-                }
-                
-                Section(RuntimeLocalization.string("识别信息")) {
                     LabeledContent(RuntimeLocalization.string("Peer ID"), value: request.peerId)
                     if !request.declaredDeviceId.isEmpty {
                         LabeledContent(RuntimeLocalization.string("声明的 Device ID"), value: request.declaredDeviceId)
                     }
+                    if let fingerprint = request.protocolIdentityFingerprint, !fingerprint.isEmpty {
+                        LabeledContent(RuntimeLocalization.string("pairing.identity.fingerprint"), value: fingerprint)
+                    }
                     if request.kemKeyCount > 0 {
-                        LabeledContent(RuntimeLocalization.string("KEM Keys"), value: "\(request.kemKeyCount)")
-                    }
-                }
-                
-                Section {
-                    if request.purpose.isInformationalComparison {
-                        Text(RuntimeLocalization.string("pairing.candidate.waiting"))
-                    } else {
-                        Button {
-                            onDecision(.alwaysAllow)
-                        } label: {
-                            Text(RuntimeLocalization.string("始终允许"))
-                        }
-                        .accessibilityIdentifier("pairing.alwaysAllow")
-                        
-                        Button {
-                            onDecision(.allowOnce)
-                        } label: {
-                            Text(RuntimeLocalization.string("允许本次"))
-                        }
-                        .accessibilityIdentifier("pairing.allowOnce")
-                        
-                        Button(role: .destructive) {
-                            onDecision(.reject)
-                        } label: {
-                            Text(RuntimeLocalization.string("拒绝"))
-                        }
-                        .accessibilityIdentifier("pairing.reject")
-                    }
-                } footer: {
-                    if request.purpose.isInformationalComparison {
-                        Text(RuntimeLocalization.string(
-                            request.purpose == .protocolIdentityBindingFinalAcknowledgement
-                                ? "pairing.confirm.waiting.info" : "pairing.candidate.info"
-                        ))
-                    } else {
-                        Text(request.purpose == .protocolIdentityBinding
-                             ? RuntimeLocalization.string("这是协议身份重新绑定申请。允许后系统会重新固定该设备身份，然后通过 SKR-1 刷新 KEM；不会启用 classic fallback。")
-                             : RuntimeLocalization.string("这是对端发起的配对/受信任申请。若选择“始终允许”，系统会记住该设备并允许后续的 PQC 引导流程。"))
+                        LabeledContent(RuntimeLocalization.string("KEM Keys"), value: String(request.kemKeyCount))
                     }
                 }
             }
             .accessibilityIdentifier("pairing.sheet")
             .navigationTitle(RuntimeLocalization.string(
-                request.purpose.isInformationalComparison ? "设备确认码" : "受信任申请"
+                request.purpose.isInformationalComparison ? "设备确认码" : "pairing.title"
             ))
 #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

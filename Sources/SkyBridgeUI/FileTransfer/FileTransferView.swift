@@ -1,7 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import SkyBridgeCore
-import CoreImage.CIFilterBuiltins
 import AVKit
 
 /// 文件传输界面 - 符合Apple官方设计的现代化文件传输体验
@@ -9,13 +8,20 @@ public struct FileTransferView: View {
 
  // MARK: - 状态管理
     @StateObject private var fileTransferManager = FileTransferManager.shared
-    @StateObject private var crossNetworkManager = CrossNetworkConnectionManager.shared
+    private typealias Recipient = FileTransferManager.Recipient
+    @StateObject private var batch: FileTransferBatch<Recipient>
+    @ObservedObject private var devices = UnifiedOnlineDeviceManager.shared
+    @ObservedObject private var presence = ConnectionPresenceService.shared
+    @State private var recipients: [Recipient] = []
+    @State private var choosingRecipient = false
+    @State private var connectingDevice: OnlineDevice?
+    @State private var pairingMessage: String?
+    @State private var pairingDetails: String?
+    @State private var showRetryConfirmation = false
+    private let connect: (@MainActor (OnlineDevice) async throws -> FileTransferManager.Recipient?)?
+    private let showInvitation: (() -> Void)?
     @State private var selectedTab = 0
-    @State private var selectedFiles: [URL] = []
-    @State private var allowMultipleFiles = true
-    @State private var showingQRCode = false
     @State private var dragOver = false
-    @State private var qrCodeString = ""
     @State private var previewingFile: PreviewedFile?
     @State private var transferErrorMessage: String?
 
@@ -27,7 +33,23 @@ public struct FileTransferView: View {
         !fileTransferManager.activeTransfers.isEmpty
     }
 
-    public init() {}
+    @MainActor
+    public init() {
+        _batch = StateObject(wrappedValue: FileTransferBatch())
+        connect = nil
+        showInvitation = nil
+    }
+
+    @MainActor
+    public init(
+        batch: FileTransferBatch<FileTransferManager.Recipient>,
+        connect: (@MainActor (OnlineDevice) async throws -> FileTransferManager.Recipient?)? = nil,
+        showInvitation: (() -> Void)? = nil
+    ) {
+        _batch = StateObject(wrappedValue: batch)
+        self.connect = connect
+        self.showInvitation = showInvitation
+    }
 
     public var body: some View {
         HStack(spacing: 0) {
@@ -38,7 +60,49 @@ public struct FileTransferView: View {
             mainContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
- // 顶部不再显示“二维码/齿轮”按钮，设置入口保留在“设置”标签
+        .onChange(of: batch.files.isEmpty) { _, isEmpty in
+            if !isEmpty && batch.recipient == nil {
+                choosingRecipient = true
+                devices.startDiscovery()
+            }
+        }
+        .task {
+            if !batch.files.isEmpty && batch.recipient == nil {
+                choosingRecipient = true
+                devices.startDiscovery()
+            }
+            // Capability admission can complete after the connection itself is published.
+            // Poll only while this view is on screen. A refreshed row never replaces a selection.
+            while !Task.isCancelled {
+                recipients = await fileTransferManager.authenticatedRecipients()
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+        .task(id: connectingDevice?.id) {
+            guard let device = connectingDevice, let connect else { return }
+            defer { if connectingDevice?.id == device.id { connectingDevice = nil } }
+            do {
+                let matched = try await connect(device)
+                let choices = await fileTransferManager.authenticatedRecipients()
+                try Task.checkCancellation()
+                recipients = choices
+                if let matched, choices.contains(where: { $0.id == matched.id }),
+                   selectRecipient(matched) {
+                    return
+                }
+                pairingMessage = batchText("fileTransfer.batch.chooseAuthenticated")
+            } catch {
+                guard !Task.isCancelled else { return }
+                pairingMessage = pairingGuidance(error)
+                pairingDetails = HandshakeErrorLocalizer.localizedMessage(for: error)
+            }
+        }
+        .confirmationDialog(batchText("fileTransfer.batch.possiblyDelivered"), isPresented: $showRetryConfirmation) {
+            Button(batchText("fileTransfer.batch.retryConfirmed")) { batch.authorizeRetryOfUnconfirmedFile() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(batchText("fileTransfer.batch.checkReceiptFirst"))
+        }
         .sheet(item: $previewingFile) { previewFile in
             MediaPreviewView(fileURL: previewFile.url)
         }
@@ -88,7 +152,7 @@ public struct FileTransferView: View {
         VStack(alignment: .leading, spacing: 16) {
             connectionStatusCard
             Divider().opacity(0.6).blendMode(.overlay)
-            quickActionsCard
+            quickActionsCard.disabled(batch.isSending)
             Divider().opacity(0.6).blendMode(.overlay)
             recentTransfersCard
             Spacer()
@@ -104,14 +168,18 @@ public struct FileTransferView: View {
             modernTabBar
 
  // 主要内容
-            TabView(selection: $selectedTab) {
+            #if os(macOS)
+            if selectedTab == 0 {
                 modernFileTransferTab
-                    .tag(0)
-
+            } else {
                 enhancedTransferHistoryTab
-                    .tag(1)
             }
-            .tabViewStyle(.automatic)
+            #else
+            TabView(selection: $selectedTab) {
+                modernFileTransferTab.tag(0)
+                enhancedTransferHistoryTab.tag(1)
+            }
+            #endif
         }
     }
 
@@ -122,7 +190,7 @@ public struct FileTransferView: View {
                 Image(systemName: "wifi.circle.fill")
                     .foregroundColor(.blue)
                     .font(.title2)
-                Text(LocalizationManager.shared.localizedString("fileTransfer.connectionStatus"))
+                Text(batchText("fileTransfer.batch.transferStatus"))
                     .font(.headline)
                     .fontWeight(.semibold)
             }
@@ -136,7 +204,7 @@ public struct FileTransferView: View {
 
                 Text(LocalizationManager.shared.localizedString(hasActiveTransfers ? "status.transferring" : "status.idle"))
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .animation(.easeInOut(duration: 0.3), value: hasActiveTransfers)
             }
 
@@ -145,7 +213,7 @@ public struct FileTransferView: View {
                     HStack {
                         Text(LocalizationManager.shared.localizedString("fileTransfer.totalProgress"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                         Spacer()
                         Text("\(Int(fileTransferManager.totalProgress * 100))%")
                             .font(.caption)
@@ -181,7 +249,7 @@ public struct FileTransferView: View {
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     .padding(.vertical, 8)
                 }
@@ -193,36 +261,25 @@ public struct FileTransferView: View {
                     HStack {
                         Image(systemName: "folder.badge.plus")
                             .foregroundColor(.orange)
-                        Text(LocalizationManager.shared.localizedString("action.selectFolder"))
+                        Text(batchText("fileTransfer.batch.folderContents"))
                             .fontWeight(.medium)
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     .padding(.vertical, 8)
                 }
                 .buttonStyle(.plain)
 
-                Divider()
-
-                Button(action: {
-                    generateQRCode()
-                    showingQRCode = true
-                }) {
-                    HStack {
-                        Image(systemName: "qrcode")
-                            .foregroundColor(.green)
-                        Text(LocalizationManager.shared.localizedString("connection.generateQR"))
-                            .fontWeight(.medium)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                if let showInvitation, !choosingRecipient {
+                    Divider()
+                    Button(action: showInvitation) {
+                        Label(batchText("fileTransfer.batch.invitation"), systemImage: "qrcode")
                     }
+                    .buttonStyle(.plain)
                     .padding(.vertical, 8)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -242,7 +299,7 @@ public struct FileTransferView: View {
                         .foregroundColor(.gray)
                     Text(LocalizationManager.shared.localizedString("fileTransfer.recent.empty"))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
@@ -275,12 +332,17 @@ public struct FileTransferView: View {
                 selectedTab = 1
             }
         }
+        #if os(macOS)
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
+        #else
         .padding(.horizontal)
         .background(.thinMaterial)
         .overlay(
             Rectangle()
                 .stroke(Color.white.opacity(0.1), lineWidth: 1)
         )
+        #endif
     }
 
  // MARK: - 现代化文件传输标签页
@@ -288,18 +350,202 @@ public struct FileTransferView: View {
         ScrollView {
             VStack(spacing: 24) {
  // 拖拽区域
-                modernDropZone
+                if batch.files.isEmpty { modernDropZone.disabled(batch.isSending) }
+                recipientSection
+                batchResult
 
  // 选中的文件
-                if !selectedFiles.isEmpty {
+                if !batch.files.isEmpty {
                     selectedFilesSection
                         .tahoeLiquidGlassCard()
                 }
 
  // 活跃传输
                 activeTransfersSection
+                if !batch.files.isEmpty { modernDropZone.disabled(batch.isSending) }
             }
             .padding()
+        }
+        .skyBridgeContentGlassViewport()
+    }
+
+    private func batchText(_ key: String, _ arguments: CVarArg...) -> String {
+        let text = LocalizationManager.shared.localizedString(key)
+        return arguments.isEmpty ? text : String(format: text, locale: Locale.current, arguments: arguments)
+    }
+
+    private func canChoose(_ candidate: Recipient) -> Bool {
+        batch.canSelect(candidate) { previous, next in
+            previous.isSameAuthenticatedPeer(as: next)
+        }
+    }
+
+    @discardableResult
+    private func selectRecipient(_ candidate: Recipient) -> Bool {
+        guard batch.select(candidate, samePeer: { $0.isSameAuthenticatedPeer(as: $1) }) else { return false }
+        choosingRecipient = false
+        pairingMessage = nil
+        pairingDetails = nil
+        return true
+    }
+
+    private var recipientSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(batchText("fileTransfer.batch.recipient")).font(.headline)
+                    if let target = batch.recipient {
+                        Text(target.deviceName)
+                        Text(recipients.contains { $0.id == target.id } ? batchText("fileTransfer.batch.ready") : batchText("fileTransfer.batch.disconnected"))
+                            .font(.caption).foregroundStyle(Color.skyBridgePanelSecondary)
+                    }
+                }
+                Spacer()
+                Button(choosingRecipient ? batchText("fileTransfer.batch.hideList") : (batch.recipient == nil ? batchText("fileTransfer.batch.chooseDevice") : batchText("fileTransfer.batch.changeConnection"))) {
+                    choosingRecipient.toggle()
+                    if choosingRecipient { devices.startDiscovery() }
+                }
+                .disabled(batch.isSending || connectingDevice != nil)
+                .skyBridgeSecondaryButton()
+                .accessibilityIdentifier("files.chooseRecipient")
+            }
+            if choosingRecipient {
+                recipientChoices
+            }
+            if let target = batch.recipient, !batch.files.isEmpty {
+                Button {
+                    batch.startSending(to: target, using: { [fileTransferManager] url, recipient, attempt in
+                        try await fileTransferManager.sendFile(at: url, to: recipient, attempt: attempt)
+                    }, describeError: transferGuidance)
+                } label: {
+                    if batch.pendingResumeOffset != nil && !batch.awaitingReceiptCheck {
+                        Label(batchText("fileTransfer.batch.resumeTo", target.deviceName), systemImage: "arrow.clockwise")
+                    } else {
+                        Label(batchText("fileTransfer.batch.sendTo", target.deviceName, batch.files.count), systemImage: "paperplane.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(connectingDevice != nil || batch.isSending || batch.awaitingReceiptCheck || !recipients.contains { $0.id == target.id })
+                .accessibilityIdentifier("files.sendToRecipient")
+            }
+        }
+        .padding()
+        .tahoeLiquidGlassCard()
+    }
+
+    @ViewBuilder private var recipientChoices: some View {
+        if recipients.isEmpty {
+            if presence.activeConnections.isEmpty {
+                Text(batchText("fileTransfer.batch.chooseNearby"))
+                    .font(.callout).foregroundStyle(Color.skyBridgePanelSecondary)
+            } else {
+                ForEach(presence.activeConnections) { peer in
+                    Label(batchText("fileTransfer.batch.noReceiveChannel", peer.displayName),
+                          systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .accessibilityIdentifier("files.connectedWithoutReceiveChannel")
+                }
+            }
+        } else {
+            Text(batchText("fileTransfer.batch.authenticated")).font(.subheadline)
+            ForEach(recipients) { peer in
+                Button {
+                    selectRecipient(peer)
+                } label: {
+                    HStack {
+                        Text(peer.deviceName)
+                        Spacer()
+                        Text(recipientDetail(peer)).foregroundStyle(Color.skyBridgePanelSecondary)
+                    }
+                }
+                .skyBridgeSecondaryButton()
+                .disabled(connectingDevice != nil || batch.isSending || !canChoose(peer))
+                .accessibilityIdentifier("files.recipient." + peer.id)
+            }
+        }
+        if connect != nil {
+            let nearby = devices.onlineDevices.filter {
+                !$0.isLocalDevice && $0.connectionStatus != .offline
+                    && $0.connectionStatus != .connected && devices.hasResolvedConnectableControlRoute(for: $0)
+            }
+            if !nearby.isEmpty {
+                Text(batchText("fileTransfer.batch.nearby")).font(.subheadline)
+                ForEach(nearby) { device in
+                    Button {
+                        guard connectingDevice == nil else { return }
+                        connectingDevice = device
+                        pairingMessage = nil
+                        pairingDetails = nil
+                    } label: {
+                        HStack {
+                            Text(device.name)
+                            Spacer()
+                            if connectingDevice?.id == device.id { ProgressView().controlSize(.small) }
+                            Text(connectingDevice?.id == device.id ? batchText("fileTransfer.batch.connecting") : batchText("fileTransfer.batch.connect"))
+                        }
+                    }
+                    .skyBridgeSecondaryButton()
+                    .disabled(connectingDevice != nil || batch.isSending)
+                }
+            }
+        }
+        if let pairingMessage { Text(pairingMessage).font(.callout) }
+        if let pairingDetails {
+            DisclosureGroup(batchText("fileTransfer.batch.advancedConnection")) {
+                Text(pairingDetails).font(.caption).textSelection(.enabled)
+            }
+        }
+        if let showInvitation {
+            Button(batchText("fileTransfer.batch.invitation"), action: showInvitation)
+                .skyBridgeSecondaryButton()
+                .accessibilityIdentifier("files.inviteDevice")
+                .disabled(batch.isSending || connectingDevice != nil)
+        }
+    }
+
+    private func recipientDetail(_ peer: Recipient) -> String {
+        let transport: String
+        switch peer.transport {
+        case .lan: transport = batchText("fileTransfer.batch.lan")
+        case .usb: transport = "USB"
+        case .webRTC: transport = batchText("fileTransfer.batch.remote")
+        }
+        if recipients.contains(where: { $0.id != peer.id && $0.deviceName == peer.deviceName && $0.transport == peer.transport }) {
+            return "\(transport) · \(peer.deviceID.suffix(8))"
+        }
+        return transport
+    }
+
+    @ViewBuilder private var batchResult: some View {
+        switch batch.state {
+        case .ready:
+            EmptyView()
+        case .sending(let file):
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(batchText("fileTransfer.batch.sending", file.lastPathComponent, batch.confirmedCount))
+            }
+        case .received:
+            if let target = batch.recipient {
+                Label(batchText("fileTransfer.batch.received", target.deviceName, batch.confirmedCount), systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("files.batchReceived")
+            }
+        case .interrupted(let file, let reason, let unknown):
+            VStack(alignment: .leading, spacing: 8) {
+                Label(unknown ? batchText("fileTransfer.batch.noReceipt", file.lastPathComponent) : batchText("fileTransfer.batch.stopped", file.lastPathComponent),
+                      systemImage: "exclamationmark.triangle")
+                Text(reason)
+                if !unknown, let offset = batch.pendingResumeOffset {
+                    Text(batchText("fileTransfer.batch.resumeProgress", Self.formatFileSize(offset)))
+                }
+                Text(batchText("fileTransfer.batch.retained", batch.confirmedCount))
+                if unknown {
+                    Button(batchText("fileTransfer.batch.checkedReceipt")) { showRetryConfirmation = true }
+                        .skyBridgeSecondaryButton()
+                }
+            }
+            .font(.callout)
+            .accessibilityIdentifier("files.batchInterrupted")
         }
     }
 
@@ -318,7 +564,7 @@ public struct FileTransferView: View {
 
                 Text(LocalizationManager.shared.localizedString("fileTransfer.drop.subtitle"))
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             HStack(spacing: 16) {
@@ -328,10 +574,10 @@ public struct FileTransferView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
 
-                Button(LocalizationManager.shared.localizedString("action.selectFolder")) {
+                Button(batchText("fileTransfer.batch.folderContents")) {
                     selectFolder()
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
                 .controlSize(.large)
             }
         }
@@ -352,30 +598,24 @@ public struct FileTransferView: View {
                     .font(.title3)
                     .fontWeight(.semibold)
 
-                Text("(\(selectedFiles.count))")
+                Text("(\(batch.files.count))")
                     .font(.title3)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 Spacer()
 
-                Button(LocalizationManager.shared.localizedString("action.sendAll")) {
-                    sendSelectedFiles()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedFiles.isEmpty)
-
-                Button(LocalizationManager.shared.localizedString("action.clear")) {
-                    selectedFiles.removeAll()
-                }
-                .buttonStyle(.bordered)
+                Button(batchText("fileTransfer.batch.clearPending")) { batch.clear() }
+                    .skyBridgeSecondaryButton()
+                    .accessibilityIdentifier("files.clearPending")
+                    .disabled(batch.isSending)
             }
 
             LazyVGrid(columns: [
                 GridItem(.adaptive(minimum: 300), spacing: 16)
             ], spacing: 16) {
-                ForEach(selectedFiles, id: \.self) { fileURL in
+                ForEach(batch.files, id: \.self) { fileURL in
                     ModernFileCard(fileURL: fileURL) {
-                        selectedFiles.removeAll { $0 == fileURL }
+                        batch.remove(fileURL)
                     } onPreview: {
 #if canImport(AppKit)
                         MacFilePreviewWindowPresenter.shared.show(fileURL: fileURL)
@@ -429,7 +669,8 @@ public struct FileTransferView: View {
                 Button(LocalizationManager.shared.localizedString("fileTransfer.history.clear")) {
                     fileTransferManager.clearHistory()
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
+                .accessibilityIdentifier("files.clearHistory")
                 .disabled(fileTransferManager.transferHistory.isEmpty)
             }
             .padding(.horizontal)
@@ -449,6 +690,7 @@ public struct FileTransferView: View {
                     }
                     .padding(.horizontal)
                 }
+                .skyBridgeContentGlassViewport()
             }
 
             Spacer()
@@ -504,31 +746,17 @@ public struct FileTransferView: View {
     }
 
  // MARK: - 辅助方法
-    private func generateQRCode() {
- // 生成包含传输信息的二维码
-        let transferInfo: [String: Any] = [
-            "type": "file_transfer",
-            "device_id": UUID().uuidString,
-            "timestamp": Date().timeIntervalSince1970
-        ]
-
-        if let jsonData = try? JSONSerialization.data(withJSONObject: transferInfo),
-           let jsonString = String(data: jsonData, encoding: .utf8) {
-            qrCodeString = jsonString
-        }
-    }
-
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
         for provider in providers {
             if provider.canLoadObject(ofClass: URL.self) {
                 _ = provider.loadObject(ofClass: URL.self) { url, error in
-                    if let url = url {
-                        DispatchQueue.main.async {
-                            if allowMultipleFiles {
-                                selectedFiles.append(url)
-                            } else {
-                                selectedFiles = [url]
-                            }
+                    DispatchQueue.main.async {
+                        if let url, url.hasDirectoryPath {
+                            transferErrorMessage = batchText("fileTransfer.batch.regularFilesOnly")
+                        } else if let url {
+                            batch.add([url])
+                        } else {
+                            transferErrorMessage = error?.localizedDescription ?? batchText("fileTransfer.batch.dropFailed")
                         }
                     }
                 }
@@ -537,14 +765,17 @@ public struct FileTransferView: View {
         return true
     }
 
-    private func selectFiles() {
+    private func selectFiles() { selectFiles(in: nil) }
+
+    private func selectFiles(in directory: URL?) {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = allowMultipleFiles
+        panel.directoryURL = directory
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
 
         if panel.runModal() == .OK {
-            selectedFiles.append(contentsOf: panel.urls)
+            batch.add(panel.urls)
         }
     }
 
@@ -555,79 +786,40 @@ public struct FileTransferView: View {
         panel.canChooseFiles = false
 
         if panel.runModal() == .OK, let url = panel.url {
-            selectedFiles.append(url)
+            selectFiles(in: url)
         }
     }
 
-    private func sendSelectedFiles() {
-        Task { @MainActor in
-            let filesToSend = selectedFiles
-            var failedFiles: [URL] = []
-            var failureMessages: [String] = []
-            var requiresExplicitTargetSelection = false
-            var localNetworkPermissionDenied = false
-            var routeAvailabilityError: FileTransferRouteAvailabilityError?
+    private func pairingGuidance(_ error: Error) -> String {
+        switch error as? P2PDiscoveryError {
+        case .targetAuthorityConflict:
+            return batchText("fileTransfer.batch.identityConflict")
+        case .peerPQCSuiteUnavailable:
+            return batchText("fileTransfer.batch.incompatible")
+        case .localNetworkPermissionDenied:
+            return batchText("fileTransfer.batch.localNetworkPermission")
+        case .deviceNotConnected, .noConnectableEndpoint, .noLiveControlRoute, .scanningFailed, .timeout:
+            return batchText("fileTransfer.batch.unreachable")
+        case .connectionCancelled:
+            return batchText("fileTransfer.batch.cancelled")
+        default:
+            return batchText("fileTransfer.batch.verificationFailed")
+        }
+    }
 
-            for fileURL in filesToSend {
-                do {
-                    // 1. Prefer Cross-Network (WebRTC DataChannel) when available.
-                    if case .connected = crossNetworkManager.connectionStatus,
-                       let conn = crossNetworkManager.currentConnection,
-                       case .webrtc = conn.transport {
-                        try await crossNetworkManager.sendFileToConnectedPeer(fileURL)
-                        selectedFiles.removeAll { $0 == fileURL }
-                        continue
-                    }
-                    
-                    // 2. Try Local P2P (Bonjour/IP) via FileTransferManager internal resolution
-                    // This handles active peer lookup and throws if no connection exists.
-                    try await fileTransferManager.sendFileToFirstActivePeer(at: fileURL)
-                    selectedFiles.removeAll { $0 == fileURL }
-                    continue
-                } catch {
-                    if let transferError = error as? FileTransferError,
-                       case .ambiguousTarget = transferError {
-                        requiresExplicitTargetSelection = true
-                    }
-                    if let networkError = error as? FileTransferNetworkError,
-                       case .localNetworkPermissionDenied = networkError {
-                        localNetworkPermissionDenied = true
-                    }
-                    if let routeError = error as? FileTransferRouteAvailabilityError {
-                        routeAvailabilityError = routeError
-                    }
-                    failedFiles.append(fileURL)
-                    failureMessages.append("\(fileURL.lastPathComponent): \(error.localizedDescription)")
-                    SkyBridgeLogger.ui.error("传输失败: \(error.localizedDescription, privacy: .private)")
-                }
-            }
-
-            let attemptedFiles = Set(filesToSend)
-            let newlyQueuedFiles = selectedFiles.filter { !attemptedFiles.contains($0) }
-            selectedFiles = failedFiles + newlyQueuedFiles
-            if !failureMessages.isEmpty {
-                let details = failureMessages.prefix(3).joined(separator: "\n")
-                let suffix = failureMessages.count > 3 ? "\n..." : ""
-                let guidance: String
-                if localNetworkPermissionDenied {
-                    guidance = "macOS 已阻止 SkyBridge Compass Pro 访问本地网络。请在“系统设置 → 隐私与安全性 → 本地网络”中开启权限后重试。"
-                } else if requiresExplicitTargetSelection {
-                    guidance = "检测到多个已认证设备。为避免误发，请从目标设备的详情页发起传输。"
-                } else if let routeAvailabilityError {
-                    switch routeAvailabilityError {
-                    case .noAuthenticatedPeer:
-                        guidance = "目标设备尚未建立已认证 P2P 会话；这不代表设备离线。请先连接该设备后重试。"
-                    case .noLiveTransferRoute:
-                        guidance = "目标设备已认证，但当前 Bonjour 浏览周期没有可拨文件传输路由。请保持 iOS 在前台并刷新设备后重试。"
-                    }
-                } else {
-                    guidance = "文件传输连接失败，但不能据此判定设备离线。请检查连接详情后重试。"
-                }
-                transferErrorMessage =
-                    "\(guidance)\n待发送文件已保留，请重新连接后重试。\n\n" +
-                    "\(details)\(suffix)"
+    private func transferGuidance(_ error: Error) -> String {
+        if let networkError = error as? FileTransferNetworkError,
+           case .localNetworkPermissionDenied = networkError {
+            return batchText("fileTransfer.batch.localNetworkPermission")
+        }
+        if let routeError = error as? FileTransferRouteAvailabilityError {
+            switch routeError {
+            case .noAuthenticatedPeer: return batchText("fileTransfer.batch.secureConnectionLost")
+            case .noLiveTransferRoute: return batchText("fileTransfer.batch.refreshOriginal")
             }
         }
+        if error is CancellationError { return batchText("fileTransfer.batch.interrupted") }
+        return error.localizedDescription
     }
 
     private func fileIcon(for url: URL) -> String {
@@ -683,17 +875,15 @@ private struct ModernTabButton: View {
             .foregroundColor(isSelected ? .blue : .secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
+            .background(isSelected ? Color.blue.opacity(0.1) : .clear)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(isSelected ? Color.blue : .clear)
+                    .frame(height: 3)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
         }
-        .background(
-            Rectangle()
-                .fill(isSelected ? Color.blue.opacity(0.1) : Color.clear)
-        )
-        .overlay(
-            Rectangle()
-                .frame(height: 3)
-                .foregroundColor(isSelected ? .blue : .clear),
-            alignment: .bottom
-        )
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .buttonStyle(PlainButtonStyle())
         .animation(.easeInOut(duration: 0.2), value: isSelected)
     }
@@ -733,7 +923,7 @@ private struct ModernFileCard: View {
                 if let fileSizeText {
                     Text(fileSizeText)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
             }
 
@@ -747,9 +937,9 @@ private struct ModernFileCard: View {
                             Image(systemName: "play.circle")
                             Text(LocalizationManager.shared.localizedString("action.preview"))
                         }
-                        .foregroundColor(.blue)
+                        .foregroundStyle(.primary)
                     }
-                    .buttonStyle(.bordered)
+                    .skyBridgeSecondaryButton()
                 }
 
                 Button(action: onRemove) {
@@ -826,7 +1016,7 @@ private struct ModernTransferRowView: View {
 
                     Text(formatFileSize(transfer.fileSize))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
                 Spacer()
@@ -840,7 +1030,7 @@ private struct ModernTransferRowView: View {
 
                     Text(transfer.status.displayName)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
  // 取消按钮
@@ -912,7 +1102,7 @@ private struct CompactTransferRowView: View {
                 if let completedAt = transfer.completedAt {
                     Text(formatDate(completedAt))
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
                 if transfer.receiptDeliveryStatus == .unknown {
@@ -978,16 +1168,16 @@ private struct EnhancedHistoryRowView: View {
                 HStack {
                     Text(formatFileSize(transfer.fileSize))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     if let completedAt = transfer.completedAt {
                         Text("•")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
 
                         Text(formatDate(completedAt))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
 
@@ -997,7 +1187,7 @@ private struct EnhancedHistoryRowView: View {
                    let url = transfer.localPath {
                     Text(url.path)
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -1038,7 +1228,7 @@ private struct EnhancedHistoryRowView: View {
  // 扫描时长
                         Text(formatScanDuration(scanResult.scanDuration))
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -1056,7 +1246,7 @@ private struct EnhancedHistoryRowView: View {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } label: {
                     Image(systemName: "folder")
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("在 Finder 中显示")
@@ -1065,15 +1255,19 @@ private struct EnhancedHistoryRowView: View {
 
  // 传输方向
             Image(systemName: transfer.direction == .outgoing ? "arrow.up" : "arrow.down")
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .font(.caption)
         }
         .padding()
+        #if os(macOS)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
+        #else
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.white.opacity(0.1), lineWidth: 1)
         )
+        #endif
         .sheet(isPresented: $showingScanDetails) {
             if let scanResult = transfer.scanResult {
                 ScanDetailSheet(result: scanResult)
@@ -1167,11 +1361,15 @@ private struct ModernSettingCard<Content: View>: View {
             content
         }
         .padding()
+        #if os(macOS)
+        .skyBridgeContentGlass(cornerRadius: 16, reading: true)
+        #else
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16)
                 .stroke(Color.white.opacity(0.1), lineWidth: 1)
         )
+        #endif
     }
 }
 
@@ -1189,7 +1387,7 @@ private struct ModernToggleRow: View {
 
                 Text(description)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
@@ -1217,7 +1415,7 @@ private struct EmptyStateView: View {
 
                 Text(subtitle)
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .multilineTextAlignment(.center)
             }
         }
@@ -1265,14 +1463,20 @@ extension TransferStatus {
 
 private extension View {
     func tahoeLiquidGlassCard(cornerRadius: CGFloat = 24) -> some View {
+        #if os(macOS)
+        padding(20)
+            .skyBridgeContentGlass(cornerRadius: cornerRadius, reading: true)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        #else
         skyBridgeLiquidGlassCard(cornerRadius: cornerRadius)
+        #endif
     }
 }
 
 #if DEBUG
 struct FileTransferView_Previews: PreviewProvider {
     static var previews: some View {
-        FileTransferView()
+        FileTransferView(batch: FileTransferBatch())
     }
 }
 #endif

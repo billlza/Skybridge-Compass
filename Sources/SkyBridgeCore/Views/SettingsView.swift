@@ -12,6 +12,18 @@ import CryptoKit
 /// 适配平铺显示模式，符合macOS设计规范
 @available(macOS 14.0, *)
 public struct SettingsView: View {
+    public struct AdditionalPage: Identifiable {
+        public let id: String
+        fileprivate let content: @MainActor () -> AnyView
+
+        public init<Content: View>(_ titleKey: String, @ViewBuilder content: @escaping @MainActor () -> Content) {
+            id = titleKey
+            self.content = { AnyView(content()) }
+        }
+    }
+
+    private let additionalPages: [SettingsTab: [AdditionalPage]]
+    @State private var selectedAdditionalPage: String?
     private let onShowAccountDevices: (() -> Void)?
     
  // MARK: - 状态管理
@@ -48,7 +60,7 @@ public struct SettingsView: View {
     private let applicationCacheService = ApplicationCacheService.shared
     
  // MARK: - 设置标签页
-    enum SettingsTab: String, CaseIterable {
+    public enum SettingsTab: String, CaseIterable {
         case general
         case network
         case devices
@@ -101,14 +113,17 @@ public struct SettingsView: View {
         }
     }
     
-    public init(onShowAccountDevices: (() -> Void)? = nil) {
+    public init(onShowAccountDevices: (() -> Void)? = nil,
+                additionalPages: [SettingsTab: [AdditionalPage]] = [:]) {
         self.onShowAccountDevices = onShowAccountDevices
+        self.additionalPages = additionalPages
     }
     
     public var body: some View {
         VStack(spacing: 0) {
  // 顶部标题栏
             settingsHeader
+                .skyBridgeContentGlass(cornerRadius: 14, reading: true)
             
             Divider()
             
@@ -117,27 +132,42 @@ public struct SettingsView: View {
  // 左侧设置分类列表
                 settingsSidebar
                     .frame(width: 200)
+                    .skyBridgeContentGlass(cornerRadius: 14, reading: true)
                 
                 Divider()
                 
  // 右侧详细设置内容（大块液态玻璃面板）
                 VStack {
-                    settingsDetail
+                    Group {
+                        if let page = currentAdditionalPage {
+                            VStack(alignment: .leading, spacing: 16) {
+                                HStack(spacing: 12) {
+                                    Button { selectedAdditionalPage = nil } label: {
+                                        Label(selectedTab.localizedName, systemImage: "chevron.backward")
+                                    }
+                                    .skyBridgeSecondaryButton()
+                                    .accessibilityIdentifier("settings.back-to-category")
+                                    Divider().fixedSize()
+                                    Text(localizationManager.localizedString(page.id)).font(.headline)
+                                }
+                                page.content()
+                                    .skyBridgeContentGlassViewport()
+                            }
+                            .padding(.horizontal, 30)
+                            .padding(.vertical, 20)
+                        } else {
+                            settingsDetail
+                        }
+                    }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .padding(16)
-                .background(
-                    .ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(.primary.opacity(0.1), lineWidth: 1)
-                )
+
                 .padding(.horizontal, 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .groupBoxStyle(SettingsPanelGroupStyle())
         .alert(localizationManager.localizedString("alert.permissions.title"), isPresented: $showingPermissionAlert) {
             Button(localizationManager.localizedString("action.openSystemPreferences")) {
                 permissionManager.openSystemPreferences()
@@ -249,12 +279,17 @@ public struct SettingsView: View {
         } message: {
             Text(localizationManager.localizedString("settings.fileTransfer.pathFailure.message"))
         }
+        .onChange(of: selectedTab) { _, _ in selectedAdditionalPage = nil }
         .task(id: selectedTab) {
             guard selectedTab == .general else { return }
             await refreshApplicationCacheSize()
         }
     }
     
+    private var currentAdditionalPage: AdditionalPage? {
+        additionalPages[selectedTab]?.first { $0.id == selectedAdditionalPage }
+    }
+
  // MARK: - 顶部标题栏
     private var settingsHeader: some View {
         HStack {
@@ -268,6 +303,19 @@ public struct SettingsView: View {
             
             Spacer()
             
+            if currentAdditionalPage == nil {
+                ForEach(additionalPages[selectedTab] ?? []) { page in
+                    Button {
+                        selectedAdditionalPage = page.id
+                    } label: {
+                        Label(localizationManager.localizedString(page.id), systemImage: "chevron.forward")
+                            .labelStyle(.titleOnly)
+                    }
+                    .skyBridgeSecondaryButton()
+                    .accessibilityIdentifier(page.id)
+                }
+            }
+
  // 快速操作按钮
             HStack(spacing: 8) {
                 Button(action: { showingExportDialog = true }) {
@@ -286,6 +334,7 @@ public struct SettingsView: View {
                 .help(localizationManager.localizedString("settings.general.resetSettings"))
             }
             .buttonStyle(.borderless)
+            .foregroundStyle(.primary)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
@@ -357,6 +406,7 @@ public struct SettingsView: View {
                             Label(localizationManager.localizedString("accountDevices.myDevices"),
                                   systemImage: "person.crop.rectangle.stack")
                         }
+                        .skyBridgeSecondaryButton()
                         .accessibilityIdentifier("settings.my-devices")
                     }
                 }
@@ -385,7 +435,7 @@ public struct SettingsView: View {
                         
                         Text(localizationManager.localizedString("settings.general.language.description"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
 
@@ -447,7 +497,7 @@ public struct SettingsView: View {
                             Button(localizationManager.localizedString("settings.general.clearCache")) {
                                 clearApplicationCache()
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                             .disabled(isCacheOperationInProgress)
 
                             if isCacheOperationInProgress {
@@ -458,7 +508,7 @@ public struct SettingsView: View {
                             Spacer()
 
                             Text(String(format: localizationManager.localizedString("settings.general.cacheSize"), cacheSizeDisplay))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
 
                         if let cacheOperationMessage {
@@ -471,12 +521,12 @@ public struct SettingsView: View {
                             Button(localizationManager.localizedString("settings.general.exportSettings")) {
                                 showingExportDialog = true
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                             
                             Button(localizationManager.localizedString("settings.general.importSettings")) {
                                 showingImportDialog = true
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                             
                             Spacer()
                         }
@@ -495,6 +545,7 @@ public struct SettingsView: View {
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
     
  // MARK: - 网络设置
@@ -513,7 +564,7 @@ public struct SettingsView: View {
                                     await wifiManager.refreshNetworks()
                                 }
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                         }
                         
                         Toggle(localizationManager.localizedString("settings.network.wifi.autoConnectKnown"), isOn: $settingsManager.autoConnectKnownNetworks)
@@ -558,7 +609,7 @@ public struct SettingsView: View {
                                         HStack {
                                             Text(serviceType)
                                                 .font(.caption)
-                                                .foregroundColor(.secondary)
+                                                .foregroundColor(.skyBridgePanelSecondary)
                                             Spacer()
                                             Button(action: {
                                                 settingsManager.removeCustomServiceType(serviceType)
@@ -587,7 +638,7 @@ public struct SettingsView: View {
                                 Button(localizationManager.localizedString("action.add")) {
                                     addCustomServiceType()
                                 }
-                                .buttonStyle(.bordered)
+                                .skyBridgeSecondaryButton()
                                 .disabled(newCustomServiceType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
@@ -624,6 +675,7 @@ public struct SettingsView: View {
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
     
  // MARK: - 设备设置
@@ -653,12 +705,12 @@ public struct SettingsView: View {
                                     bluetoothManager.startScanning()
                                 }
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                             
                             Spacer()
                             
                             Text(String(format: localizationManager.localizedString("settings.devices.bluetooth.discoveredCount"), bluetoothManager.discoveredDevices.count))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         
                         Toggle(localizationManager.localizedString("settings.devices.bluetooth.autoConnectPaired"), isOn: $settingsManager.autoConnectPairedDevices)
@@ -690,12 +742,12 @@ public struct SettingsView: View {
                                     airplayManager.startScanning()
                                 }
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                             
                             Spacer()
                             
                             Text(String(format: localizationManager.localizedString("settings.devices.airplay.discoveredCount"), airplayManager.discoveredDevices.count))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         
                         Toggle(localizationManager.localizedString("settings.devices.airplay.autoDiscoverAppleTV"), isOn: $settingsManager.autoDiscoverAppleTV)
@@ -714,12 +766,13 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.devices.filters.minSignalStrength"))
                             Slider(value: $settingsManager.minimumSignalStrength, in: -100...(-30))
                             Text("\(Int(settingsManager.minimumSignalStrength)) \(localizationManager.localizedString("unit.dbm"))")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                     }
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
     
  // MARK: - 权限设置
@@ -737,7 +790,7 @@ public struct SettingsView: View {
                             Button(localizationManager.localizedString("action.refreshStatus")) {
                                 permissionManager.checkAllPermissions()
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                         }
                         
                         if !permissionManager.allRequiredPermissionsGranted {
@@ -781,13 +834,13 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.permissions.help.locationAccess"))
                             Text(localizationManager.localizedString("settings.permissions.help.systemConfigAccess"))
                         }
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                         
                         HStack {
                             Button(localizationManager.localizedString("action.openSystemPreferences")) {
                                 permissionManager.openSystemPreferences()
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                             
                             Spacer()
                         }
@@ -795,6 +848,7 @@ public struct SettingsView: View {
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
     
  // MARK: - 高级设置
@@ -831,7 +885,7 @@ public struct SettingsView: View {
                                 Spacer()
                                 Text(String(format: localizationManager.localizedString("settings.advanced.currentMode"), performanceModeManager.currentMode.displayName))
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.skyBridgePanelSecondary)
                             }
                             
  // MetalFX 性能模式选择器
@@ -844,7 +898,7 @@ public struct SettingsView: View {
                                                 .font(.system(size: 12, weight: .medium))
                                             Text(mode.description)
                                                 .font(.system(size: 10))
-                                                .foregroundColor(.secondary)
+                                                .foregroundColor(.skyBridgePanelSecondary)
                                         }
                                     }
                                     .tag(mode)
@@ -859,7 +913,7 @@ public struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(localizationManager.localizedString("settings.advanced.performance.details.title"))
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.skyBridgePanelSecondary)
                                 
  // 根据模式显示不同的配置信息
                                 if performanceModeManager.currentMode == .adaptive {
@@ -871,7 +925,7 @@ public struct SettingsView: View {
                                             Text(localizationManager.localizedString("settings.advanced.performance.targetFPS.range"))
                                         }
                                         .font(.system(size: 10))
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                         
                                         Spacer()
                                         
@@ -881,7 +935,7 @@ public struct SettingsView: View {
                                             Text(localizationManager.localizedString("settings.advanced.performance.postProcessing.smart"))
                                         }
                                         .font(.system(size: 10))
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -892,7 +946,7 @@ public struct SettingsView: View {
                                     HStack {
                                         Text(localizationManager.localizedString("settings.advanced.performance.currentStatus"))
                                             .font(.caption)
-                                            .foregroundColor(.secondary)
+                                            .foregroundColor(.skyBridgePanelSecondary)
                                         Spacer()
                                         Text(localizationManager.localizedString("status.adaptiveTuning"))
                                             .font(.caption)
@@ -908,7 +962,7 @@ public struct SettingsView: View {
                                             Text(String(format: localizationManager.localizedString("settings.advanced.performance.targetFPS.format"), performanceModeManager.currentConfiguration.targetFrameRate))
                                         }
                                         .font(.system(size: 10))
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                         
                                         Spacer()
                                         
@@ -918,7 +972,7 @@ public struct SettingsView: View {
                                             Text("后处理: \(performanceModeManager.currentConfiguration.postProcessingLevel > 0 ? "启用" : "禁用")")
                                         }
                                         .font(.system(size: 10))
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -948,7 +1002,7 @@ public struct SettingsView: View {
                                 Spacer()
                                 Text(settingsManager.enableRealTimeWeather ? localizationManager.localizedString("status.enabled") : localizationManager.localizedString("status.disabled"))
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.skyBridgePanelSecondary)
                             }
                         }
                         
@@ -972,7 +1026,7 @@ public struct SettingsView: View {
                                 if !hud.isAvailable {
                                     Text(localizationManager.localizedString("status.unavailable"))
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 } else if hud.isEnabled {
                                     Text(localizationManager.localizedString("status.enabled"))
                                         .font(.caption)
@@ -980,7 +1034,7 @@ public struct SettingsView: View {
                                 } else {
                                     Text(localizationManager.localizedString("status.disabled"))
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 }
                             }
 
@@ -1033,7 +1087,7 @@ public struct SettingsView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(localizationManager.localizedString("settings.hud.metrics.title"))
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
 
                                     HStack {
                                         Toggle(localizationManager.localizedString("metric.frameRate"), isOn: Binding(
@@ -1107,7 +1161,7 @@ public struct SettingsView: View {
                         }
                         Text("策略强制启用")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                         Picker(
                             "协议身份签名",
                             selection: $requestedProtocolSigningAlgorithm
@@ -1174,19 +1228,19 @@ public struct SettingsView: View {
                             Spacer()
                             Text("由系统自动协商 (macOS 26+)")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         .help("传输层 TLS 1.3 的混合后量子密钥交换组（X25519MLKEM768）由系统在双方支持时自动协商，App 无公开接口可强制开关。SkyBridge 的设备握手另行协商后量子算法，与此传输层 TLS 设置独立。")
                         PQCModeSettingsView(settingsManager: settingsManager)
                         Text("现有 peer 继续使用已 pin 的 ML-DSA-65；只有完成 87 公钥认证与持久化后才使用 ML-DSA-87，不会因失败自动降级。")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                         HStack {
                             Text(localizationManager.localizedString("settings.advanced.pqc.signatureAlgorithm"))
                             Spacer()
                             Text("\(settingsManager.activeProtocolSigningAlgorithm.rawValue) · 协议身份绑定")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         HStack {
                             Text("PQC 密钥执行")
@@ -1197,12 +1251,12 @@ public struct SettingsView: View {
                                     : "主协议 ML-DSA · 软件 Keychain"
                             )
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         .help("此状态来自已恢复并完成签名自检的本机协议身份 authority；不代表远端硬件证明。")
                         Text("没有双方共同支持且允许的后量子算法时，连接会明确停止。不会自动改为经典算法。")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     .onAppear {
                         requestedProtocolSigningAlgorithm = settingsManager.activeProtocolSigningAlgorithm
@@ -1219,13 +1273,13 @@ public struct SettingsView: View {
                             Spacer()
                             Text(String(format: "%.2f", settingsManager.signalStrengthAlpha))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         Slider(value: $settingsManager.signalStrengthAlpha, in: 0.10...0.95, step: 0.05)
                             .help(localizationManager.localizedString("settings.advanced.smoothing.alpha.help"))
                         Text(localizationManager.localizedString("settings.advanced.smoothing.alpha.desc"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
                 
@@ -1247,12 +1301,13 @@ public struct SettingsView: View {
                         }
                         
                         Text(localizationManager.localizedString("settings.advanced.reset.warning"))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                             .font(.caption)
                     }
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
     
  // MARK: - 辅助视图
@@ -1262,22 +1317,7 @@ public struct SettingsView: View {
         _ title: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.secondary)
-                .textCase(.uppercase)
-                .padding(.horizontal, 4)
-            
-            content()
-                .padding(16)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(.primary.opacity(0.1), lineWidth: 1)
-                )
-        }
-        .padding(.horizontal, 20)
+        SettingsGlassSection(title, content: content)
     }
     
  /// 权限行
@@ -1293,7 +1333,7 @@ public struct SettingsView: View {
                 
                 Text(permission.description)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
             
             Spacer()
@@ -1310,7 +1350,7 @@ public struct SettingsView: View {
                             await permissionManager.requestPermission(for: permission.type)
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .skyBridgeSecondaryButton()
                     .controlSize(.mini)
                 }
             }
@@ -1327,7 +1367,7 @@ public struct SettingsView: View {
                     .font(.subheadline)
                 Text(localizationManager.localizedString("settings.security.certificateValidation.alwaysOn.detail"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
             Spacer()
         }
@@ -1343,7 +1383,7 @@ public struct SettingsView: View {
                     .font(.subheadline)
                 Text(localizationManager.localizedString("settings.fileTransfer.security.encryption.alwaysOn.detail"))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
             Spacer()
         }
@@ -1409,7 +1449,7 @@ public struct SettingsView: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                         }
                         
                         HStack {
@@ -1443,10 +1483,10 @@ public struct SettingsView: View {
                                 Spacer()
                                 if settingsManager.transferSpeedLimitMBps <= 0 {
                                     Text(localizationManager.localizedString("settings.fileTransfer.rateLimit.unlimited"))
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 } else {
                                     Text("\(settingsManager.transferSpeedLimitMBps, specifier: "%.0f") MB/s")
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 }
                             }
 
@@ -1489,7 +1529,7 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.fileTransfer.security.algorithm"))
                             Spacer()
                             Text(settingsManager.encryptionAlgorithm.displayName)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                     }
                 }
@@ -1503,6 +1543,7 @@ public struct SettingsView: View {
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
     
  // MARK: - 视频传输配置部分
@@ -1548,7 +1589,7 @@ public struct SettingsView: View {
                         
                         Text(videoSettingsManager.configurationStatus)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                             .transition(.opacity.combined(with: .slide))
                             .animation(.easeInOut(duration: 0.3), value: videoSettingsManager.configurationStatus)
                     }
@@ -1568,7 +1609,7 @@ public struct SettingsView: View {
                             
                             Text(localizationManager.localizedString("settings.videoTransfer.estimatedRate"))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         
                         HStack(spacing: 4) {
@@ -1614,7 +1655,7 @@ public struct SettingsView: View {
                         Spacer()
                         Text(localizationManager.localizedString("settings.videoTransfer.resolution.desc"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 2), spacing: 8) {
@@ -1636,7 +1677,7 @@ public struct SettingsView: View {
                         Spacer()
                         Text(localizationManager.localizedString("settings.videoTransfer.frameRate.desc"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     
                     HStack(spacing: 12) {
@@ -1659,7 +1700,7 @@ public struct SettingsView: View {
                         Spacer()
                         Text(localizationManager.localizedString("settings.videoTransfer.presets.desc"))
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                     
                     HStack(spacing: 8) {
@@ -1798,19 +1839,8 @@ public struct SettingsView: View {
                 Text(preset.rawValue)
                     .font(.system(size: 11, weight: .medium))
             }
-            .foregroundColor(.blue)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.blue.opacity(0.1))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(Color.blue.opacity(0.3), lineWidth: 1)
-                    )
-            )
         }
-        .buttonStyle(.plain)
+        .skyBridgeSecondaryButton()
         .help(preset.description)
     }
 
@@ -1841,7 +1871,7 @@ public struct SettingsView: View {
                                 step: 1
                             )
                             Text("\(Int(remoteDesktopSettingsManager.settings.displaySettings.compressionLevel))")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 20)
                         }
                         Toggle(localizationManager.localizedString("settings.remote.display.fullScreenMode"), isOn: $remoteDesktopSettingsManager.settings.displaySettings.fullScreenMode)
@@ -1863,7 +1893,7 @@ public struct SettingsView: View {
                                 step: 0.1
                             )
                             Text("\(remoteDesktopSettingsManager.settings.interactionSettings.mouseSensitivity, specifier: "%.1f")")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 30)
                         }
                         
@@ -1906,7 +1936,7 @@ public struct SettingsView: View {
                             )
                             .disabled(!remoteNetworkCompressionEnabled.wrappedValue)
                             Text("\(remoteDesktopSettingsManager.settings.networkSettings.boundedCompressionLevel)")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 20)
                         }
                         .help("网络数据压缩级别（1 = 最低，9 = 最大压缩）。关闭压缩时写入 0。")
@@ -1943,7 +1973,7 @@ public struct SettingsView: View {
                     Button(localizationManager.localizedString("action.resetToDefaults")) {
                         resetRemoteDesktopSettingsToDefaults()
                     }
-                    .buttonStyle(.bordered)
+                    .skyBridgeSecondaryButton()
                     
                     Spacer()
                     
@@ -1955,6 +1985,7 @@ public struct SettingsView: View {
                 .padding(.top, 20)
             }
         }
+        .skyBridgeContentGlassViewport()
         .onAppear {
             hydrateVideoQualityFromRemoteDesktopSettings()
         }
@@ -2000,7 +2031,7 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.systemMonitor.config.maxHistoryPoints"))
                             Slider(value: $settingsManager.maxHistoryPoints, in: 50...2000, step: 50)
                             Text("\(Int(settingsManager.maxHistoryPoints))")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 50)
                         }
                     }
@@ -2034,7 +2065,7 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.systemMonitor.alerts.cpuThreshold"))
                             Slider(value: $settingsManager.cpuThreshold, in: 50...95, step: 5)
                             Text("\(Int(settingsManager.cpuThreshold))%")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 40)
                         }
                         
@@ -2042,7 +2073,7 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.systemMonitor.alerts.memoryThreshold"))
                             Slider(value: $settingsManager.memoryThreshold, in: 50...95, step: 5)
                             Text("\(Int(settingsManager.memoryThreshold))%")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 40)
                         }
 
@@ -2053,7 +2084,7 @@ public struct SettingsView: View {
                             Slider(value: $settingsManager.temperatureThreshold, in: 60...95, step: 5)
                                 .disabled(!settingsManager.enableTemperatureMonitoring)
                             Text("\(Int(settingsManager.temperatureThreshold))°C")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 50)
                         }
 
@@ -2064,7 +2095,7 @@ public struct SettingsView: View {
                             Slider(value: $settingsManager.fanSpeedThreshold, in: 2000...8000, step: 200)
                                 .disabled(!settingsManager.enableFanSpeedMonitoring)
                             Text("\(Int(settingsManager.fanSpeedThreshold)) RPM")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 80)
                         }
 
@@ -2072,7 +2103,7 @@ public struct SettingsView: View {
                             Text(localizationManager.localizedString("settings.systemMonitor.alerts.diskThreshold"))
                             Slider(value: $settingsManager.diskThreshold, in: 70...95, step: 5)
                             Text("\(Int(settingsManager.diskThreshold))%")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .frame(width: 40)
                         }
 
@@ -2101,24 +2132,25 @@ public struct SettingsView: View {
                             Button(localizationManager.localizedString("action.exportMonitorData")) {
                                 NotificationCenter.default.post(name: .systemMonitorExport, object: nil)
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
 
                             Button(localizationManager.localizedString("action.clearMonitorHistory")) {
                                 NotificationCenter.default.post(name: .systemMonitorClearHistory, object: nil)
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
 
                             Spacer()
 
                             Button(localizationManager.localizedString("action.resetMonitorData")) {
                                 settingsManager.resetSystemMonitorSettingsToDefaults()
                             }
-                            .buttonStyle(.bordered)
+                            .skyBridgeSecondaryButton()
                         }
                     }
                 }
             }
         }
+        .skyBridgeContentGlassViewport()
     }
 
  // MARK: - 私有方法
@@ -2419,6 +2451,17 @@ public struct SettingsView: View {
         
  // 清空输入框
         newCustomServiceType = ""
+    }
+}
+private struct SettingsPanelGroupStyle: GroupBoxStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            configuration.label.font(.headline)
+            configuration.content
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .skyBridgeContentGlass(cornerRadius: 12, reading: true)
     }
 }
 #endif

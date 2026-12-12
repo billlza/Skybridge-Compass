@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import SkyBridgeCore
 import SwiftUI
 import Combine
 import os.log
@@ -334,7 +335,7 @@ public final class MenuBarController: NSObject, ObservableObject {
     
     @objc private func openPreferences() {
         closePopover()
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        OperatorNavigationCoordinator.shared.showSettingsInMainWindow()
     }
     
     @objc private func quitApp() {

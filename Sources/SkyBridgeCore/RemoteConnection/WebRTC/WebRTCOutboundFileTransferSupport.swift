@@ -143,6 +143,11 @@ struct WebRTCOutboundFileTransferWaiterKey: Hashable, Sendable {
 
 @available(macOS 14.0, iOS 17.0, *)
 enum WebRTCOutboundFileTransferSupport {
+    /// Android validates the canonical UUID text before allocating any receive state.
+    static func wireTransferID(for uuid: UUID) -> String {
+        uuid.uuidString.lowercased()
+    }
+
     static let dataChannelChunkSize = 16 * 1024
 
     static func dataChannelChunkSize(forFileSize fileSize: Int64) -> Int? {
@@ -194,19 +199,38 @@ enum WebRTCOutboundFileTransferSupport {
         return Int(total)
     }
 
+    struct VerifiedCompletion: Sendable {
+        let transferID: String
+        let receivedBytes: Int64
+        let sha256: Data
+
+        fileprivate init(transferID: String, receivedBytes: Int64, sha256: Data) {
+            self.transferID = transferID
+            self.receivedBytes = receivedBytes
+            self.sha256 = sha256
+        }
+    }
+
+    @discardableResult
     static func validateCompletionAck(
         _ ack: CrossNetworkFileTransferMessage,
         expectedFileSize: Int64,
         expectedFileSha256: Data
-    ) throws {
-        guard ack.receivedBytes == expectedFileSize else {
+    ) throws -> VerifiedCompletion {
+        guard ack.op == .completeAck else {
+            throw WebRTCFileTransferWaitError.failed("缺少接收端的最终落盘回执")
+        }
+        guard expectedFileSize >= 0, ack.receivedBytes == expectedFileSize else {
             throw WebRTCFileTransferWaitError.failed(
                 "接收端落盘字节数不一致: \(ack.receivedBytes ?? -1)/\(expectedFileSize)"
             )
         }
-        guard ack.fileSha256 == expectedFileSha256 else {
+        guard expectedFileSha256.count == SHA256.byteCount, ack.fileSha256 == expectedFileSha256 else {
             throw WebRTCFileTransferWaitError.failed("接收端落盘哈希不一致或缺少哈希回执")
         }
+        return VerifiedCompletion(
+            transferID: ack.transferId, receivedBytes: expectedFileSize, sha256: expectedFileSha256
+        )
     }
 
     static func validateChunkAck(
@@ -233,7 +257,7 @@ enum WebRTCOutboundFileTransferSupport {
         }
         switch waitError {
         case .cancelled:
-            return waitError
+            return FileTransferError.deliveryConfirmationUnknown
         case .remoteRejected:
             return waitError
         case .timeout, .transportClosed:

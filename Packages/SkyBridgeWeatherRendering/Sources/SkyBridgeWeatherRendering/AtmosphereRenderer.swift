@@ -19,13 +19,13 @@ struct AtmosphereUniforms {
 }
 
 enum AtmosphereKind: CaseIterable, Sendable {
-    case clouds, haze, rain
+    case clouds, haze, rain, fogBackdrop
 
     var resource: String {
-        switch self { case .clouds: "CloudVolume"; case .haze: "HazeVolume"; case .rain: "RainVolume" }
+        switch self { case .clouds: "CloudVolume"; case .haze: "HazeVolume"; case .rain: "RainVolume"; case .fogBackdrop: "GlobalHazeShaders" }
     }
     var entryPrefix: String {
-        switch self { case .clouds: "cloud"; case .haze: "haze"; case .rain: "rain" }
+        switch self { case .clouds: "cloud"; case .haze: "haze"; case .rain: "rain"; case .fogBackdrop: "globalHaze" }
     }
 }
 
@@ -61,14 +61,20 @@ final class AtmosphereRenderer {
         }
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let library = try device.makeLibrary(source: source, options: nil)
-        guard let vertex = library.makeFunction(name: kind.entryPrefix + "Vertex"),
-              let fragment = library.makeFunction(name: kind.entryPrefix + "Fragment") else {
+        guard let vertex = library.makeFunction(name: kind.entryPrefix + (kind == .fogBackdrop ? "VertexShader" : "Vertex")),
+              let fragment = library.makeFunction(name: kind.entryPrefix + (kind == .fogBackdrop ? "FragmentShader" : "Fragment")) else {
             throw AtmosphereRenderError.unavailable("\(kind.resource) shader entry points are missing")
         }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = vertex
         descriptor.fragmentFunction = fragment
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        if kind == .fogBackdrop {
+            let color = descriptor.colorAttachments[0]!
+            color.isBlendingEnabled = true
+            color.sourceRGBBlendFactor = .sourceAlpha
+            color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        }
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
         if kind == .rain {
             guard let glassVertex = library.makeFunction(name: "rainGlassVertex"),
@@ -123,13 +129,19 @@ final class AtmosphereRenderer {
 
     func encode(commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, uniforms: AtmosphereUniforms,
                 appearance: HazeAppearance = HazeAppearance(), rain: RainAppearance = RainAppearance(),
-                compositeGlass: Bool = true) throws {
+                compositeGlass: Bool = true, fog: FogBackdropAppearance = .init()) throws {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             throw AtmosphereRenderError.unavailable("render command encoder allocation failed")
         }
         defer { encoder.endEncoding() }
         var uniforms = uniforms
         encoder.setRenderPipelineState(pipeline)
+        if kind == .fogBackdrop {
+            var parameters = FogBackdropUniforms(resolution: uniforms.resolution, appearance: fog, time: uniforms.time)
+            encoder.setFragmentBytes(&parameters, length: MemoryLayout<FogBackdropUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            return
+        }
         if let density { encoder.setFragmentTexture(density, index: 0) }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<AtmosphereUniforms>.stride, index: 0)
         if kind == .haze {

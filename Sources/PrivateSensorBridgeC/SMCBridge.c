@@ -125,6 +125,10 @@ static kern_return_t sb_smc_read_raw(const char *key, SMCKeyData_t *output, char
         return status;
     }
 
+    if (output->result != 0 || output->keyInfo.dataSize == 0 || output->keyInfo.dataSize > sizeof(output->bytes)) {
+        return output->result == 0x84 ? kIOReturnNotFound : kIOReturnError;
+    }
+
     SMCKeyData_t value_in;
     SMCKeyData_t value_out;
     memset(&value_in, 0, sizeof(SMCKeyData_t));
@@ -140,6 +144,8 @@ static kern_return_t sb_smc_read_raw(const char *key, SMCKeyData_t *output, char
     if (status != kIOReturnSuccess) {
         return status;
     }
+
+    if (value_out.result != 0) return (value_out.result == 0x84) ? kIOReturnNotFound : kIOReturnError;
 
     *output = value_out;
     output->keyInfo = key_info;

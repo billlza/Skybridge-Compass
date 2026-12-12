@@ -421,7 +421,30 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
         initialState: P2PHandshakeOperationRegistry<HandshakeDriver>()
     )
     @available(macOS 14.0, iOS 17.0, *)
-    private let sessionKeysLock = OSAllocatedUnfairLock<SessionKeys?>(initialState: nil)
+    private struct InstalledSessionKeys: Sendable {
+        let keys: SessionKeys
+        let epoch = UUID()
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    private struct SessionKeyStore: Sendable {
+        private let lock = OSAllocatedUnfairLock<InstalledSessionKeys?>(initialState: nil)
+
+        func withLock<T: Sendable>(_ body: @Sendable (SessionKeys?) throws -> T) rethrows -> T {
+            try lock.withLock { try body($0?.keys) }
+        }
+
+        func replace(with keys: SessionKeys?) {
+            // Every installation, including restoration after a failed rekey, is a
+            // new owner. Observers cannot miss an A→B→A transition between reads.
+            lock.withLock { $0 = keys.map { InstalledSessionKeys(keys: $0) } }
+        }
+
+        var current: InstalledSessionKeys? { lock.withLock { $0 } }
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    private let sessionKeysLock = SessionKeyStore()
     @available(macOS 14.0, iOS 17.0, *)
     private let remoteDesktopFrameHandlerLock = OSAllocatedUnfairLock<(@Sendable (Data, UInt64) -> Void)?>(initialState: nil)
     private let handshakePeerLock: OSAllocatedUnfairLock<PeerIdentifier>
@@ -601,11 +624,19 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
     private func beginHandshakeOperation(
         kind: P2PHandshakeOperationKind
     ) async throws -> P2PHandshakeOperationToken {
-        let outcome = handshakeOperationLock.withLock { registry in
-            let outcome = registry.begin(kind: kind)
-            if case .started = outcome { invalidateAudioTransportLocked() }
-            return outcome
+        let reserve: @Sendable () -> P2PHandshakeOperationBeginOutcome = { [self] in
+            handshakeOperationLock.withLock { registry in
+                let outcome = registry.begin(kind: kind)
+                if case .started = outcome {
+                    switch kind {
+                    case .authentication: invalidateAudioTransportLocked()
+                    case .outboundRekey, .inboundRekey: audioCarrier.retireForRekey()
+                    }
+                }
+                return outcome
+            }
         }
+        let outcome = kind == .authentication ? reserve() : try await atRekeyWriteBoundary(reserve)
         switch outcome {
         case .started(let token):
             return token
@@ -616,6 +647,17 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
         case .sequenceExhausted:
             throw P2PConnectionError.handshakeOperationSequenceExhausted
         }
+    }
+
+    private func atRekeyWriteBoundary<Value: Sendable>(
+        _ transition: @Sendable () throws -> Value
+    ) async throws -> Value {
+        #if os(macOS)
+        if case .usb(let frames) = frameCarrier {
+            return try await frames.withWriteBoundary(transition)
+        }
+        #endif
+        return try transition()
     }
 
     @available(macOS 14.0, iOS 17.0, *)
@@ -775,7 +817,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             guard audioCarrier.publishFinished(keys: receipt.keys, peerBinding: receipt.peerBinding,
                 localBinding: receipt.localIdentityBinding,
                 restoring: sameAudioEpoch ? audioCarrier.streamHistory() : nil) else { return false }
-            sessionKeysLock.withLock { $0 = receipt.keys }
+            sessionKeysLock.replace(with: receipt.keys)
             authenticatedHandshakePeerBindingLock.withLock { $0 = receipt.peerBinding }
             authenticatedLocalIdentityBindingLock.withLock { $0 = receipt.localIdentityBinding }
             authenticatedRemoteAuthorityLock.withLock { $0 = receipt.peerBinding.authority }
@@ -917,7 +959,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             if let previousSession {
                 guard audioCarrier.publishFinished(keys: previousSession.keys, peerBinding: previousSession.peerBinding,
                     localBinding: previousSession.localIdentityBinding, restoring: previousSession.retiredAudioStreams) else { return false }
-                sessionKeysLock.withLock { $0 = previousSession.keys }
+                sessionKeysLock.replace(with: previousSession.keys)
                 authenticatedHandshakePeerBindingLock.withLock {
                     $0 = previousSession.peerBinding
                 }
@@ -930,7 +972,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
                     $0 = previousSession.arbiterLease
                 }
             } else {
-                sessionKeysLock.withLock { $0 = nil }
+                sessionKeysLock.replace(with: nil)
                 authenticatedHandshakePeerBindingLock.withLock { $0 = nil }
                 authenticatedLocalIdentityBindingLock.withLock { $0 = nil }
                 authenticatedRemoteAuthorityLock.withLock { $0 = nil }
@@ -975,7 +1017,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             guard registry.owns(token) else { return nil }
             sessionHandoffGate.invalidate(operation: token)
             invalidateAudioTransportLocked(resetStreamHistory: true)
-            sessionKeysLock.withLock { $0 = nil }
+            sessionKeysLock.replace(with: nil)
             authenticatedRemoteAuthorityLock.withLock { $0 = nil }
             authenticatedHandshakePeerBindingLock.withLock { $0 = nil }
             authenticatedLocalIdentityBindingLock.withLock { $0 = nil }
@@ -1161,6 +1203,12 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
         let payload = remoteIdentityPayload ?? latestRemotePairingIdentityPayloadLock.withLock { $0 }
         let aliases = classicTransferPeerLookupAliases(remoteIdentityPayload: payload)
         let endpoint = classicTransferEndpointHostOrIP()
+        let fingerprint = handshakeOperationLock.withLock { registry -> String? in
+            guard !registry.isDisconnected, payload != nil, let current = sessionKeysLock.withLock({ $0 }),
+                  current.sessionId == keys.sessionId, current.transcriptHash == keys.transcriptHash,
+                  current.sendKey == keys.sendKey, current.receiveKey == keys.receiveKey else { return nil }
+            return authenticatedRemoteAuthorityLock.withLock { $0?.protocolPublicKeyFingerprint }
+        }
         let snapshot = ClassicTransferSessionSnapshot(
             sessionId: classicTransferSessionIdentifier(for: keys),
             matchDeviceId: classicTransferMatchDeviceId(remoteIdentityPayload: payload),
@@ -1169,7 +1217,8 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             endpointHostOrIP: endpoint,
             capabilities: classicTransferCapabilities(remoteIdentityPayload: payload),
             sessionKeys: keys,
-            capabilityEvidence: acceptedClassicCapabilitiesLock.withLock { $0 }
+            capabilityEvidence: acceptedClassicCapabilitiesLock.withLock { $0 },
+            authenticatedFingerprint: fingerprint
         )
 
         let activeSessionLease: ClassicTransferSessionRegistry.SessionLease
@@ -1330,15 +1379,17 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             case .disconnected: throw P2PConnectionError.disconnected
             case .sequenceExhausted: throw P2PConnectionError.handshakeOperationSequenceExhausted
             }
-            invalidateAudioTransportLocked()
+            audioCarrier.retireForRekey()
             rekeyInProgressLock.withLock { $0 = true }
             return operation
         }
     }
 
     @available(macOS 14.0, iOS 17.0, *)
-    private func recoverClassicTransferSession(keys: SessionKeys) throws {
-        let operation = try prepareClassicTransferSessionRecovery(keys: keys)
+    private func recoverClassicTransferSession(keys: SessionKeys) async throws {
+        let operation = try await atRekeyWriteBoundary { [self] in
+            try prepareClassicTransferSessionRecovery(keys: keys)
+        }
         classicTransferRecoveryTaskLock.withLock {
             $0 = ClassicTransferRecoveryTaskOwner(operation: operation, task: nil)
         }
@@ -1419,7 +1470,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
     ) async throws -> (restored: ProtocolIdentityBinding?, cleared: ProtocolIdentityBinding?) {
         let operation = try await beginHandshakeOperation(kind: .outboundRekey)
         handshakeOperationLock.withLock { _ in
-            sessionKeysLock.withLock { $0 = keys }
+            sessionKeysLock.replace(with: keys)
             authenticatedHandshakePeerBindingLock.withLock { $0 = peerBinding }
             authenticatedLocalIdentityBindingLock.withLock { $0 = previous }
         }
@@ -1589,7 +1640,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
                 invalidateAudioTransportLocked(resetStreamHistory: true)
                 classicTransferLifetime.invalidate()
                 sessionHandoffGate.invalidateAll()
-                sessionKeysLock.withLock { $0 = nil }
+                sessionKeysLock.replace(with: nil)
                 authenticatedRemoteAuthorityLock.withLock { $0 = nil }
                 authenticatedHandshakePeerBindingLock.withLock { $0 = nil }
                 authenticatedLocalIdentityBindingLock.withLock { $0 = nil }
@@ -2158,6 +2209,9 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
                         }
                         return sessionKeys
                     } catch {
+                        if let handshake = error as? HandshakeError {
+                            SkyBridgeLogger.p2p.notice("P2P outbound handshake stopped stage=protocol reason=\(handshake.failureStageCode, privacy: .public)")
+                        }
                         if let connectivityAttemptOwner {
                             let reason: ProductConnectivityAttemptFailureReason =
                                 Task.isCancelled ? .cancelled : .handshakeFailed
@@ -3335,11 +3389,26 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
     }
 
     @available(macOS 14.0, iOS 17.0, *)
-    func classicTransferKeyMaterial(transferId: String) throws -> ClassicTransferKeyMaterial {
-        guard let keys = sessionKeysLock.withLock({ $0 }) else {
-            throw P2PConnectionError.noSessionKeys
+    func classicTransferKeyMaterial(transferId: String, requiringEpoch: UUID? = nil) throws -> ClassicTransferKeyMaterial {
+        guard let installed = sessionKeysLock.current else { throw P2PConnectionError.noSessionKeys }
+        if let requiringEpoch, installed.epoch != requiringEpoch { throw FileTransferError.secureSessionRequired }
+        return ClassicTransferKeyMaterial(sessionKeys: installed.keys, transferId: transferId,
+                                          capabilityEvidence: acceptedClassicCapabilitiesLock.withLock { $0 })
+    }
+
+    @available(macOS 14.0, iOS 17.0, *)
+    func classicFileRecipientIdentity() -> (epoch: UUID, reference: String, fingerprint: String)? {
+        handshakeOperationLock.withLock { registry in
+            guard !registry.isDisconnected, !registry.hasActiveOperation,
+                  let installed = sessionKeysLock.current,
+                  let reference = P2PEvidenceReference.sessionIncarnation(
+                    sessionID: installed.keys.sessionId, transcriptHash: installed.keys.transcriptHash),
+                  acceptedClassicCapabilitiesLock.withLock({ $0 })?.approvalSupport(
+                    sessionID: installed.keys.sessionId, transcriptHash: installed.keys.transcriptHash) != nil,
+                  let fingerprint = authenticatedRemoteAuthorityLock.withLock({ $0?.protocolPublicKeyFingerprint })
+            else { return nil }
+            return (installed.epoch, reference, fingerprint)
         }
-        return ClassicTransferKeyMaterial(sessionKeys: keys, transferId: transferId, capabilityEvidence: acceptedClassicCapabilitiesLock.withLock { $0 })
     }
 
     @available(macOS 14.0, iOS 17.0, *)
@@ -4286,7 +4355,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
                         return false
                     }
                 }
-                sessionKeysLock.withLock { $0 = nil }
+                sessionKeysLock.replace(with: nil)
                 establishedArbiterLeaseLock.withLock { $0 = nil }
                 soaPairKeyLock.withLock { $0 = nil }
                 rekeyInProgressLock.withLock { $0 = true }
@@ -4677,7 +4746,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             do {
                 try await refreshClassicTransferSessionFromHeartbeat(payload, keys: keys)
             } catch P2PConnectionError.classicTransferSessionLeaseUnavailable {
-                try recoverClassicTransferSession(keys: keys)
+                try await recoverClassicTransferSession(keys: keys)
             }
         case .authenticatedRouteBinding:
             break
@@ -5053,7 +5122,7 @@ extension P2PConnection {
                                   local: ProtocolIdentityBinding, peer: ProtocolIdentityBinding,
                                   commitPairing: Bool = true, peerCapabilities: Set<String> = []) throws -> UInt64 {
         try handshakeOperationLock.withLock { registry in
-            sessionKeysLock.withLock { $0 = keys }
+            sessionKeysLock.replace(with: keys)
             authenticatedHandshakePeerBindingLock.withLock { $0 = peerBinding }
             authenticatedLocalIdentityBindingLock.withLock { $0 = local }
             guard audioCarrier.publishFinished(keys: keys, peerBinding: peerBinding, localBinding: local) else {

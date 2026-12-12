@@ -33,7 +33,7 @@ function codesign_target() {
   # “签名失败”），必须手动复现才能定位。现在把真实报错原样打到 stderr。
   local codesign_output
   if [[ "${IS_ADHOC_SIGNING}" -eq 0 ]]; then
-    if ! codesign_output="$(codesign --force --sign "${SIGN_IDENTITY}" --options runtime --timestamp "${target}" 2>&1)"; then
+    if ! codesign_output="$(codesign --force --sign "${CODESIGN_IDENTITY}" --options runtime --timestamp "${target}" 2>&1)"; then
       echo "codesign 失败 target=${target}: ${codesign_output}" >&2
       return 1
     fi
@@ -108,7 +108,7 @@ function resign_embedded_code() {
   if [[ -d "${PLUGINS_DIR}" ]]; then
     while IFS= read -r -d '' appex; do
       if [[ "${IS_ADHOC_SIGNING}" -eq 0 && "$(basename "${appex}")" == "${WIDGET_EXT_NAME}.appex" ]]; then
-        if ! codesign --force --sign "${SIGN_IDENTITY}" --options runtime --timestamp \
+        if ! codesign --force --sign "${CODESIGN_IDENTITY}" --options runtime --timestamp \
           --entitlements "${WIDGET_ENTITLEMENTS}" \
           "${appex}" >/dev/null 2>&1; then
           if is_release_distribution_context; then
@@ -378,6 +378,21 @@ if profile_team != team_id:
 PY
 }
 
+function macos_profile_matches_signing_context() {
+  local profile="$1" bundle_identifier="$2" team_id="$3" entitlements_path="$4"
+  provisionprofile_matches_app_identity "${profile}" "${bundle_identifier}" "${team_id}" || return 1
+  if [[ -n "${entitlements_path}" ]]; then
+    skybridge_profile_supports_requested_restricted_entitlements "${profile}" "${entitlements_path}" || return 1
+  fi
+  if [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
+    if [[ "${CODESIGN_IDENTITY}" == "${SIGN_IDENTITY}" ]]; then
+      skybridge_resolve_profile_bound_codesign_identity_hash "${profile}" "${SIGN_IDENTITY}" >/dev/null || return 1
+    else
+      skybridge_validate_developer_id_distribution_profile_certificate "${profile}" "${CODESIGN_IDENTITY}" || return 1
+    fi
+  fi
+}
+
 function resolve_macos_provisionprofile() {
   local bundle_identifier="$1"
   local entitlements_path="${2:-}"
@@ -395,24 +410,20 @@ function resolve_macos_provisionprofile() {
       echo "错误：指定的 macOS provisioning profile 不存在：${MACOS_PROVISION_PROFILE_PATH}" >&2
       return 1
     }
-    if provisionprofile_matches_app_identity "${MACOS_PROVISION_PROFILE_PATH}" "${bundle_identifier}" "${team_id}" \
-      && { [[ -z "${entitlements_path}" ]] || skybridge_profile_supports_requested_restricted_entitlements "${MACOS_PROVISION_PROFILE_PATH}" "${entitlements_path}"; }; then
+    if macos_profile_matches_signing_context "${MACOS_PROVISION_PROFILE_PATH}" "${bundle_identifier}" "${team_id}" "${entitlements_path}"; then
       echo "${MACOS_PROVISION_PROFILE_PATH}"
       return 0
     fi
-    echo "错误：指定的 macOS provisioning profile 不匹配 bundle/team 或不覆盖请求的 entitlements：${MACOS_PROVISION_PROFILE_PATH}" >&2
+    echo "错误：指定的 macOS provisioning profile 不匹配应用标识、签名证书或请求的 entitlements：${MACOS_PROVISION_PROFILE_PATH}" >&2
     return 1
   fi
 
   for profile_dir in "${profile_dirs[@]}"; do
     [[ -d "${profile_dir}" ]] || continue
     while IFS= read -r -d '' candidate; do
-      if provisionprofile_matches_app_identity "${candidate}" "${bundle_identifier}" "${team_id}"
-      then
-        if [[ -z "${entitlements_path}" ]] || skybridge_profile_supports_requested_restricted_entitlements "${candidate}" "${entitlements_path}"; then
-          echo "${candidate}"
-          return 0
-        fi
+      if macos_profile_matches_signing_context "${candidate}" "${bundle_identifier}" "${team_id}" "${entitlements_path}" 2>/dev/null; then
+        echo "${candidate}"
+        return 0
       fi
     done < <(find "${profile_dir}" -type f \( -name "*.provisionprofile" -o -name "*.mobileprovision" \) -print0)
   done
@@ -429,6 +440,9 @@ function embed_macos_provisionprofile_if_available() {
   SKYBRIDGE_RESOLVED_MACOS_PROVISIONPROFILE=""
 
   if resolved_profile="$(resolve_macos_provisionprofile "${bundle_identifier}" "${entitlements_path}")"; then
+    if [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
+      CODESIGN_IDENTITY="$(skybridge_resolve_profile_bound_codesign_identity_hash "${resolved_profile}" "${SIGN_IDENTITY}")" || exit 1
+    fi
     SKYBRIDGE_RESOLVED_MACOS_PROVISIONPROFILE="${resolved_profile}"
     cp "${resolved_profile}" "${destination}"
     log "已嵌入 macOS provisioning profile: ${resolved_profile}"
@@ -772,24 +786,20 @@ function resolve_widget_provisionprofile() {
       echo "错误：指定的 Widget provisioning profile 不存在：${WIDGET_PROVISION_PROFILE_PATH}" >&2
       return 1
     }
-    if provisionprofile_matches_app_identity "${WIDGET_PROVISION_PROFILE_PATH}" "${bundle_identifier}" "${team_id}" \
-      && skybridge_profile_supports_requested_restricted_entitlements "${WIDGET_PROVISION_PROFILE_PATH}" "${entitlements_path}"; then
+    if macos_profile_matches_signing_context "${WIDGET_PROVISION_PROFILE_PATH}" "${bundle_identifier}" "${team_id}" "${entitlements_path}"; then
       echo "${WIDGET_PROVISION_PROFILE_PATH}"
       return 0
     fi
-    echo "错误：指定的 Widget provisioning profile 不匹配 bundle/team 或不覆盖请求的 entitlements：${WIDGET_PROVISION_PROFILE_PATH}" >&2
+    echo "错误：指定的 Widget provisioning profile 不匹配应用标识、签名证书或请求的 entitlements：${WIDGET_PROVISION_PROFILE_PATH}" >&2
     return 1
   fi
 
   for profile_dir in "${profile_dirs[@]}"; do
     [[ -d "${profile_dir}" ]] || continue
     while IFS= read -r -d '' candidate; do
-      if provisionprofile_matches_app_identity "${candidate}" "${bundle_identifier}" "${team_id}"
-      then
-        if skybridge_profile_supports_requested_restricted_entitlements "${candidate}" "${entitlements_path}"; then
-          echo "${candidate}"
-          return 0
-        fi
+      if macos_profile_matches_signing_context "${candidate}" "${bundle_identifier}" "${team_id}" "${entitlements_path}" 2>/dev/null; then
+        echo "${candidate}"
+        return 0
       fi
     done < <(find "${profile_dir}" -type f \( -name "*.provisionprofile" -o -name "*.mobileprovision" \) -print0)
   done
@@ -1072,6 +1082,7 @@ FW_DIR="${CONTENTS_DIR}/Frameworks"
 LEGACY_FW_LINK="${CONTENTS_DIR}/lib"
 PLUGINS_DIR="${CONTENTS_DIR}/PlugIns"
 SIGN_IDENTITY="${IDENTITY:-$(select_identity)}"
+CODESIGN_IDENTITY="${SIGN_IDENTITY}"
 APP_PACKAGING_ENTITLEMENTS="$(skybridge_resolve_app_packaging_entitlements \
   "${ROOT_DIR}" "${PACKAGE_CONTEXT}" "${SIGN_IDENTITY}")" || exit 1
 WIDGET_EXT_NAME="SkyBridgeCompassWidgetsExtension"
@@ -1158,6 +1169,8 @@ skybridge_assert_package_build_policy "${PACKAGE_CONTEXT}" "${BUILD_SOURCE}"
 skybridge_configure_apple_pqc_sdk_for_package_context "${PACKAGE_CONTEXT}" "Release package"
 log "Apple PQC SDK gate: mode=${SKYBRIDGE_PQC_PROBE_MODE:-unknown}, sdk=${SKYBRIDGE_PQC_SDK_NAME:-macosx}, version=${SKYBRIDGE_PQC_SDK_VER:-unknown}, target=${SKYBRIDGE_PQC_SWIFT_TARGET:-unknown}, enabled=${SKYBRIDGE_ENABLE_APPLE_PQC_SDK:-0}"
 
+skybridge_configure_swiftpm_macos_linker "${ROOT_DIR}" || exit 1
+
 if [[ "${SKIP_BUILD}" != "1" ]]; then
   log "执行 Release 构建，确保打包包含最新代码（arch=${BUILD_ARCH}）"
   log "Xcode DerivedData 路径: ${XCODE_DERIVED_DATA_PATH}"
@@ -1167,6 +1180,7 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
     log "使用 SwiftPM Release 构建主可执行文件（product=SkyBridgeCompassApp, arch=${BUILD_ARCH}）"
     SWIFTPM_BUILD_ARGS=(
       -c release
+      "${SKYBRIDGE_SWIFTPM_MACOS_LINK_FLAGS[@]}"
       --arch "${BUILD_ARCH}"
     )
     if [[ -n "${CONFIGURED_BUILD_JOBS}" ]]; then
@@ -1236,6 +1250,8 @@ if [[ ! -x "${BUILD_DIR}/${EXECUTABLE}" ]]; then
 fi
 
 log "本次打包使用构建目录: ${BUILD_DIR}"
+# SwiftUI selects the native sidebar appearance using the executable's linked SDK.
+python3 "${ROOT_DIR}/Scripts/verify_macos_linked_sdk.py" "${BUILD_DIR}/${EXECUTABLE}" "$(xcrun --sdk macosx --show-sdk-version)"
 
 bound_session_verifier=(
   python3
@@ -1315,14 +1331,14 @@ while IFS= read -r linked_framework; do
 done <<< "${linked_frameworks}"
 
 if otool -L "${APP_BIN}" 2>/dev/null | grep -q "@rpath/WebRTC.framework/WebRTC"; then
-  skybridge_assert_webrtc_m150_framework "${FW_DIR}/WebRTC.framework" || {
-    echo "错误：打包前 WebRTC.framework 不是审核通过的 M150 macOS 原始二进制。" >&2
+  skybridge_assert_locked_webrtc_framework "${FW_DIR}/WebRTC.framework" || {
+    echo "错误：打包前 WebRTC.framework 不是审核通过的 M158 macOS 原始二进制。" >&2
     exit 1
   }
-  log "校验通过：WebRTC.framework 为 exact M150 审核字节（重签名前）"
+  log "校验通过：WebRTC.framework 为 exact M158 审核字节（重签名前）"
 fi
 
-# 嵌入 FreeRDP 3.30.0 最小动态闭包，让 RDP 远程桌面自包含、无需用户安装 Homebrew freerdp。
+# 嵌入 FreeRDP 3.33.1 最小动态闭包，让 RDP 远程桌面自包含、无需用户安装 Homebrew freerdp。
 # 来源：Scripts/build_freerdp_dylibs.sh 预构建、并已重定位到 @loader_path 的 dylib 集合；
 # bridge（Sources/FreeRDPBridge/CBFreeRDPClient.m）运行时优先从 Contents/Frameworks 加载 libfreerdp3.dylib。
 # 随后由 resign_embedded_code 统一以 Developer ID 重签名（它会签名 Frameworks 下所有 *.dylib）。
@@ -1493,6 +1509,7 @@ plutil -replace CFBundleExecutable -string "${EXECUTABLE}" "${INFO_PLIST_DST}"
 plutil -replace CFBundlePackageType -string "APPL" "${INFO_PLIST_DST}"
 plutil -replace LSMinimumSystemVersion -string "14.0" "${INFO_PLIST_DST}"
 stamp_macos_platform_metadata "${INFO_PLIST_DST}"
+python3 "${ROOT_DIR}/Scripts/verify_macos_bonjour_services.py" "${INFO_PLIST_DST}" "${APP_BIN}" || exit 1
 if is_release_distribution_context; then
   skybridge_assert_release_app_stable_platform_metadata "${INFO_PLIST_DST}" "release_dmg packaged app"
 fi
@@ -1628,6 +1645,7 @@ build_power_metrics_helper() {
   cd "${ROOT_DIR}"
   local swiftpm_build_args=(
     -c release
+    "${SKYBRIDGE_SWIFTPM_MACOS_LINK_FLAGS[@]}"
     --arch "${BUILD_ARCH}"
   )
   if [[ -n "${CONFIGURED_BUILD_JOBS}" ]]; then
@@ -1718,7 +1736,7 @@ if [[ -x "${HELPER_BIN_PATH}" ]]; then
   # Helper bundle 在 LaunchDaemons 目录，需显式签名，否则主 App 深度签名可能不会覆盖到它
   if [[ "${IS_ADHOC_SIGNING}" -eq 0 ]]; then
     local helper_codesign_output
-    if ! helper_codesign_output="$(codesign --force --sign "${SIGN_IDENTITY}" --options runtime --timestamp "${HELPER_DST_DIR}" 2>&1)"; then
+    if ! helper_codesign_output="$(codesign --force --sign "${CODESIGN_IDENTITY}" --options runtime --timestamp "${HELPER_DST_DIR}" 2>&1)"; then
       # 保留真实 codesign 报错（时间戳超时/证书/钥匙串等），不要吞成一句无信息的“签名失败”
       echo "codesign 失败 target=${HELPER_DST_DIR}: ${helper_codesign_output}" >&2
       if is_release_distribution_context; then
@@ -1753,7 +1771,7 @@ stamp_packaging_source_inputs "${INFO_PLIST_DST}"
 if [[ "${IS_ADHOC_SIGNING}" -eq 0 ]]; then
   log "使用证书签名：${SIGN_IDENTITY}"
   resign_embedded_code
-  if ! app_codesign_output="$(codesign --force --sign "${SIGN_IDENTITY}" --options runtime --timestamp \
+  if ! app_codesign_output="$(codesign --force --sign "${CODESIGN_IDENTITY}" --options runtime --timestamp \
     --entitlements "${ACTIVE_APP_PACKAGING_ENTITLEMENTS}" \
     "${APP_DIR}" 2>&1)"; then
     echo "错误：App 证书签名失败，禁止回退 ad-hoc：${app_codesign_output}" >&2

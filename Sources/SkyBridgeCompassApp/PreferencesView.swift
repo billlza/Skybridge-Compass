@@ -12,88 +12,51 @@ import ImageIO
 // 确保可以访问天气管理器
 import Combine
 
-/// macOS 偏好设置窗口 - 遵循 Apple 设计规范
-struct PreferencesView: View {
+/// Secondary controls stay inside the corresponding dashboard category. The destination
+/// closures are evaluated only when opened, including permission and SSH status probes.
+@MainActor
+enum DashboardPreferences {
+    static let pages: [SettingsView.SettingsTab: [SettingsView.AdditionalPage]] = [
+        .general: [.init("settings.detail.background") { GeneralPreferencesView() }],
+        .network: [.init("settings.detail.connections") { NetworkPreferencesView() }],
+        .devices: [.init("settings.detail.devices") { DevicePreferencesView() }],
+        .fileTransfer: [.init("settings.detail.transfers") { ModernTransferSettingsView(isEmbedded: true) }],
+        .permissions: [.init("settings.detail.permissions") { PermissionPreferencesView() }],
+        .advanced: [
+            .init("settings.detail.advanced") { AdvancedPreferencesView() },
+            .init("settings.detail.about") { AboutPreferencesView() }
+        ]
+    ]
+}
 
- // MARK: - 状态管理
-    @EnvironmentObject private var settingsManager: SettingsManager
-    @EnvironmentObject private var weatherManager: WeatherIntegrationManager
+private struct PreferencesForm<Content: View>: View {
+    @ViewBuilder var content: Content
 
-    @State private var selectedTab: PreferencesTab = .general
-
- // MARK: - 偏好设置标签页枚举
-    enum PreferencesTab: String, CaseIterable {
-        case general = "通用"
-        case network = "网络"
-        case devices = "设备"
-        case permissions = "权限"
-        case advanced = "高级"
-        case about = "关于"
-
-        var iconName: String {
-            switch self {
-            case .general:
-                return "gearshape"
-            case .network:
-                return "network"
-            case .devices:
-                return "externaldrive.connected.to.line.below"
-            case .permissions:
-                return "lock.shield"
-            case .advanced:
-                return "slider.horizontal.3"
-            case .about:
-                return "info.circle"
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                content
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
         }
+    }
+}
+
+private struct PreferencesSection<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
- // 通用设置
-            GeneralPreferencesView()
-                .tabItem {
-                    Label(PreferencesTab.general.rawValue, systemImage: PreferencesTab.general.iconName)
-                }
-                .tag(PreferencesTab.general)
-
- // 网络设置
-            NetworkPreferencesView()
-                .tabItem {
-                    Label(PreferencesTab.network.rawValue, systemImage: PreferencesTab.network.iconName)
-                }
-                .tag(PreferencesTab.network)
-
- // 设备设置
-            DevicePreferencesView()
-                .tabItem {
-                    Label(PreferencesTab.devices.rawValue, systemImage: PreferencesTab.devices.iconName)
-                }
-                .tag(PreferencesTab.devices)
-
- // 权限设置
-            PermissionPreferencesView()
-                .tabItem {
-                    Label(PreferencesTab.permissions.rawValue, systemImage: PreferencesTab.permissions.iconName)
-                }
-                .tag(PreferencesTab.permissions)
-
- // 高级设置
-            AdvancedPreferencesView()
-                .tabItem {
-                    Label(PreferencesTab.advanced.rawValue, systemImage: PreferencesTab.advanced.iconName)
-                }
-                .tag(PreferencesTab.advanced)
-
- // 关于
-            AboutPreferencesView()
-                .tabItem {
-                    Label(PreferencesTab.about.rawValue, systemImage: PreferencesTab.about.iconName)
-                }
-                .tag(PreferencesTab.about)
+        SettingsGlassSection(title) {
+            VStack(alignment: .leading, spacing: 12) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 750, minHeight: 700)  // 增加最小高度以显示所有内容
- // EnvironmentObjects 已从 App 级别注入，子视图自动继承
     }
 }
 
@@ -101,7 +64,6 @@ struct PreferencesView: View {
 struct GeneralPreferencesView: View {
     @EnvironmentObject private var settingsManager: SettingsManager
     @EnvironmentObject private var themeConfiguration: ThemeConfiguration
-    @EnvironmentObject private var localizationManager: LocalizationManager
 
     // 缓存的背景缩略图：只在路径变化时在后台解码一次，避免在 body 每次重绘时同步解码整张全分辨率图片。
     @State private var backgroundThumbnail: NSImage?
@@ -132,57 +94,12 @@ struct GeneralPreferencesView: View {
     }
 
     var body: some View {
-        Form {
-            Section(header: Text("settings.general.language.sectionTitle", bundle: .module)) {
-                Picker(
-                    selection: Binding(
-                        get: { localizationManager.currentLanguage },
-                        set: { newValue in
-                            localizationManager.setLanguage(newValue)
-                        }
-                    ),
-                    label: Text("settings.general.language.label", bundle: .module)
-                ) {
-                    ForEach(AppLanguage.allCases) { language in
-                        if language == .system {
-                            Text("settings.language.system", bundle: .module).tag(language)
-                        } else {
-                            Text(language.displayName).tag(language)
-                        }
-                    }
-                }
-                .pickerStyle(.menu)
-                Text("settings.general.language.description", bundle: .module)
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            }
-
-            Section("应用行为") {
-                Toggle("启动时自动扫描设备", isOn: $settingsManager.autoScanOnStartup)
-                    .help("应用启动时自动开始扫描可用设备")
-
-                Toggle("显示系统通知", isOn: $settingsManager.showSystemNotifications)
-                    .help("设备连接状态变化时显示系统通知")
-
+        PreferencesForm {
+            PreferencesSection("应用行为") {
                 Toggle("启用后台扫描", isOn: $settingsManager.enableBackgroundScanning)
                     .help("在后台继续扫描设备")
             }
-
-            Section("界面设置") {
-                Toggle("使用深色模式", isOn: $settingsManager.useDarkMode)
-                    .help("启用深色界面主题")
-
-                Toggle("紧凑模式", isOn: $settingsManager.compactMode)
-                    .help("使用更紧凑的界面布局")
-
-                Toggle("显示设备详情", isOn: $settingsManager.showDeviceDetails)
-                    .help("在设备列表中显示详细信息")
-
-                Toggle("显示连接统计", isOn: $settingsManager.showConnectionStats)
-                    .help("显示连接速度和质量统计")
-            }
-
-            Section("个性化背景") {
+            PreferencesSection("个性化背景") {
                 HStack {
                     if let image = backgroundThumbnail {
                         Image(nsImage: image)
@@ -207,7 +124,7 @@ struct GeneralPreferencesView: View {
                                     Text("无背景")
                                         .font(.caption2)
                                 }
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
@@ -251,6 +168,7 @@ struct GeneralPreferencesView: View {
                                 }
                             }
                         }
+                        .skyBridgeSecondaryButton()
                         .help("从本地选择一张图片作为背景")
 
                         if themeConfiguration.customBackgroundImagePath != nil {
@@ -276,65 +194,11 @@ struct GeneralPreferencesView: View {
                 if themeConfiguration.customBackgroundImagePath != nil {
                     Text("提示: 选择图片后将自动切换到“自定义背景”主题。")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
             }
 
-            Section("数据管理") {
-                HStack {
-                    Button("导出设置") {
-                        Task {
-                            do {
- // exportSettings() 返回 URL，是异步方法
-                                let exportedURL = try await settingsManager.exportSettings()
-
- // 显示保存面板让用户选择保存位置
-                                let panel = NSSavePanel()
-                                panel.allowedContentTypes = [.json]
-                                panel.nameFieldStringValue = "SkyBridge设置.json"
-
-                                if panel.runModal() == .OK, let url = panel.url {
- // 将导出的临时文件复制到用户选择的位置
-                                    try FileManager.default.copyItem(at: exportedURL, to: url)
-                                }
-                                } catch {
-                                    SkyBridgeLogger.ui.error("导出设置失败: \(error.localizedDescription, privacy: .private)")
-                                }
-                        }
-                    }
-                    .help("将当前设置导出到文件")
-
-                    Button("导入设置") {
-                        let panel = NSOpenPanel()
-                        panel.allowedContentTypes = [.json]
-                        panel.allowsMultipleSelection = false
-
-                        if panel.runModal() == .OK, let url = panel.urls.first {
-                            Task {
-                                do {
-                                    try await settingsManager.importSettings(from: url)
-                                } catch {
-                                    SkyBridgeLogger.ui.error("导入设置失败: \(error.localizedDescription, privacy: .private)")
-                                }
-                            }
-                        }
-                    }
-                    .help("从文件导入设置")
-
-                    Spacer()
-
-                    Button("重置为默认") {
-                        Task {
-                            await settingsManager.resetToDefaults()
-                        }
-                    }
-                    .foregroundColor(.red)
-                    .help("将所有设置重置为默认值")
-                }
-            }
         }
-        .formStyle(.grouped)
-        .padding()
     }
 }
 
@@ -345,14 +209,16 @@ struct NetworkPreferencesView: View {
     @State private var showingTransferSettings = false
 
     var body: some View {
-        Form {
-            Section("带宽限速") {
+        PreferencesForm {
+            PreferencesSection("带宽限速") {
                 Button("打开带宽限速设置…") { showingBandwidthSettings = true }
+                    .skyBridgeSecondaryButton()
                     .help("配置全局/按设备的传输带宽上限与时段规则，对文件传输实时生效")
             }
             .sheet(isPresented: $showingBandwidthSettings) {
                 VStack(spacing: 0) {
                     BandwidthSettingsView()
+                        .scrollContentBackground(.hidden)
                     Divider()
                     HStack {
                         Spacer()
@@ -362,17 +228,20 @@ struct NetworkPreferencesView: View {
                     .padding()
                 }
                 .frame(minWidth: 520, minHeight: 480)
+                .presentationBackground(.ultraThinMaterial)
             }
 
-            Section("文件传输") {
+            PreferencesSection("文件传输") {
                 Button("打开文件传输设置…") { showingTransferSettings = true }
+                    .skyBridgeSecondaryButton()
                     .help("并发数、端到端加密等核心项绑定到权威设置，跨重启持久化并在启动时应用")
             }
             .sheet(isPresented: $showingTransferSettings) {
                 ModernTransferSettingsView()
+                    .presentationBackground(.ultraThinMaterial)
             }
 
-            Section("WiFi 设置") {
+            PreferencesSection("WiFi 设置") {
                 Toggle("自动连接已知网络", isOn: $settingsManager.autoConnectKnownNetworks)
                     .help("自动连接之前连接过的WiFi网络")
 
@@ -389,7 +258,7 @@ struct NetworkPreferencesView: View {
                     .help("WiFi网络扫描的超时时间")
             }
 
-            Section("网络发现") {
+            PreferencesSection("网络发现") {
                 Toggle("启用Bonjour发现", isOn: $settingsManager.enableBonjourDiscovery)
                     .help("使用Bonjour协议发现网络设备")
 
@@ -406,7 +275,7 @@ struct NetworkPreferencesView: View {
                     .help("网络发现的超时时间")
             }
 
-            Section("顶部网络信息") {
+            PreferencesSection("顶部网络信息") {
                 Toggle("显示 IP 城市与代理状态", isOn: $settingsManager.showTopBarIPLocation)
                     .help("在顶部栏显示公网 IP 出口城市，并标注系统代理是否开启")
 
@@ -417,7 +286,7 @@ struct NetworkPreferencesView: View {
                     .help("在顶部栏显示 HTTPS 网络延迟探测结果")
             }
 
-            Section("连接设置") {
+            PreferencesSection("连接设置") {
                 Stepper("连接超时: \(settingsManager.connectionTimeout)秒",
                        value: $settingsManager.connectionTimeout,
                        in: 5...60,
@@ -437,7 +306,7 @@ struct NetworkPreferencesView: View {
                             .font(.subheadline)
                         Text("已认证连接和文件传输不允许关闭加密。")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
 
@@ -449,13 +318,13 @@ struct NetworkPreferencesView: View {
                             .font(.subheadline)
                         Text("当前版本固定启用严格证书校验，不可关闭。")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
                 .help("验证服务器SSL证书")
             }
 
-            Section("自定义服务") {
+            PreferencesSection("自定义服务") {
                 VStack(alignment: .leading) {
                     Text("自定义服务类型:")
                         .font(.headline)
@@ -485,11 +354,10 @@ struct NetworkPreferencesView: View {
                     Button("添加服务类型") {
                         settingsManager.customServiceTypes.append("")
                     }
+                    .skyBridgeSecondaryButton()
                 }
             }
         }
-        .formStyle(.grouped)
-        .padding()
     }
 }
 
@@ -499,14 +367,16 @@ struct DevicePreferencesView: View {
     @State private var showingClipboardSettings = false
 
     var body: some View {
-        Form {
-            Section("随航剪贴板") {
+        PreferencesForm {
+            PreferencesSection("随航剪贴板") {
                 Button("打开随航剪贴板设置…") { showingClipboardSettings = true }
+                    .skyBridgeSecondaryButton()
                     .help("跨设备同步剪贴板（在与配对设备建立 P2P 连接时生效），可配置同步图片/文件路径与历史")
             }
             .sheet(isPresented: $showingClipboardSettings) {
                 VStack(spacing: 0) {
                     ClipboardSyncSettingsView()
+                        .scrollContentBackground(.hidden)
                     Divider()
                     HStack {
                         Spacer()
@@ -516,9 +386,10 @@ struct DevicePreferencesView: View {
                     .padding()
                 }
                 .frame(minWidth: 520, minHeight: 480)
+                .presentationBackground(.ultraThinMaterial)
             }
 
-            Section("设备显示") {
+            PreferencesSection("设备显示") {
                 Toggle("显示设备RSSI", isOn: $settingsManager.showDeviceRSSI)
                     .help("显示设备信号强度指示器")
 
@@ -535,7 +406,7 @@ struct DevicePreferencesView: View {
                     .help("根据信号强度对设备进行排序")
             }
 
-            Section("提醒设置") {
+            PreferencesSection("提醒设置") {
                 Toggle("仅提醒已验签设备", isOn: $settingsManager.onlyNotifyVerifiedDevices)
                     .help("启用后，仅针对验签通过的设备触发“可连接设备”提醒。")
                 Toggle("启用实时天气", isOn: $settingsManager.enableRealTimeWeather)
@@ -544,9 +415,9 @@ struct DevicePreferencesView: View {
                     .help("启用后，将适当下调AQI阈值以更严格地提示健康防护。")
             }
 
-            Section("健康提醒阈值") {
+            PreferencesSection("健康提醒阈值") {
                 Group {
-                    Text("AQI阈值（城市）").font(.subheadline).foregroundColor(.secondary)
+                    Text("AQI阈值（城市）").font(.subheadline).foregroundColor(.skyBridgePanelSecondary)
                     HStack {
                         Text("提示(AQI)")
                         Spacer()
@@ -581,7 +452,7 @@ struct DevicePreferencesView: View {
                     }
                 }
                 Group {
-                    Text("AQI阈值（郊区）").font(.subheadline).foregroundColor(.secondary)
+                    Text("AQI阈值（郊区）").font(.subheadline).foregroundColor(.skyBridgePanelSecondary)
                     HStack {
                         Text("提示(AQI)")
                         Spacer()
@@ -617,7 +488,7 @@ struct DevicePreferencesView: View {
                 }
 
                 Group {
-                    Text("UV 阈值").font(.subheadline).foregroundColor(.secondary)
+                    Text("UV 阈值").font(.subheadline).foregroundColor(.skyBridgePanelSecondary)
                     HStack {
                         Text("中等(UV)")
                         Spacer()
@@ -637,7 +508,7 @@ struct DevicePreferencesView: View {
                 }
             }
 
-            Section("设备排序权重") {
+            PreferencesSection("设备排序权重") {
                 HStack {
                     Text("验签通过权重")
                     Spacer()
@@ -669,7 +540,7 @@ struct DevicePreferencesView: View {
                 .help("信号强度分值 = 强度(0~1) × 系数；用于细化排序")
             }
 
-            Section("AirPlay 设置") {
+            PreferencesSection("AirPlay 设置") {
                 Toggle("自动发现Apple TV", isOn: $settingsManager.autoDiscoverAppleTV)
                     .help("自动发现网络中的Apple TV设备")
 
@@ -680,7 +551,7 @@ struct DevicePreferencesView: View {
                     .help("显示非Apple的AirPlay兼容设备")
             }
 
-            Section("设备管理") {
+            PreferencesSection("设备管理") {
                 Toggle("自动连接配对设备", isOn: $settingsManager.autoConnectPairedDevices)
                     .help("自动连接之前配对过的设备")
 
@@ -691,8 +562,6 @@ struct DevicePreferencesView: View {
                     .help("过滤掉信号强度低于此值的设备")
             }
         }
-        .formStyle(.grouped)
-        .padding()
     }
 }
 
@@ -709,7 +578,7 @@ struct PermissionPreferencesView: View {
                 .fontWeight(.semibold)
 
             Text("SkyBridge Compass 需要以下权限来正常工作:")
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
 
  // 简化的权限列表
             VStack(spacing: 12) {
@@ -743,7 +612,7 @@ struct PermissionPreferencesView: View {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
 
                 Spacer()
             }
@@ -865,7 +734,7 @@ struct PermissionSimpleRow: View {
                     .font(.headline)
                 Text(description)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
@@ -1056,9 +925,8 @@ struct AdvancedPreferencesView: View {
     @State private var isKnownHostsOperationInProgress = false
 
     var body: some View {
-        ScrollView {
-            Form {
-                Section("性能设置") {
+        PreferencesForm {
+                PreferencesSection("性能设置") {
                     Picker("动效性能模式", selection: $settingsManager.performanceMode) {
                         ForEach(SettingsManager.PerformanceMode.allCases, id: \.self) { mode in
                             Text(mode.rawValue).tag(mode)
@@ -1069,10 +937,10 @@ struct AdvancedPreferencesView: View {
 
                     Text("目标帧率: \(Int(settingsManager.performanceMode.targetFPS)) FPS")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
-                Section("调试选项") {
+                PreferencesSection("调试选项") {
                 Toggle("启用详细日志", isOn: $settingsManager.enableVerboseLogging)
                     .help("启用详细的调试日志记录")
 
@@ -1102,11 +970,11 @@ struct AdvancedPreferencesView: View {
                 .help("设置日志记录的详细程度")
             }
 
-            Section("连接加密") {
+            PreferencesSection("连接加密") {
                 PQCModeSettingsView(settingsManager: settingsManager)
             }
 
-            Section("性能优化") {
+            PreferencesSection("性能优化") {
  // 实时FPS显示开关（性能监控相关，放置于性能优化分组，位置更直观）
                 Toggle("显示实时FPS", isOn: $settingsManager.showRealtimeFPS)
                     .help("在顶部导航显示Metal渲染FPS；无数据时显示占位字符 — FPS")
@@ -1122,7 +990,7 @@ struct AdvancedPreferencesView: View {
                     .help("同时允许的最大连接数")
             }
 
-            Section("天气效果") {
+            PreferencesSection("天气效果") {
                 Toggle("实时天气API", isOn: $settingsManager.enableRealTimeWeather)
                     .help("启用实时天气API和动态天气粒子效果（雨、雪、雾霾等）")
 
@@ -1161,13 +1029,13 @@ struct AdvancedPreferencesView: View {
                             Text("主题:")
                             Spacer()
                             Text(weatherManager.currentTheme.condition.rawValue)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                         }
                         .font(.caption)
                     } else {
                         Text("天气效果已关闭")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
 
                     if let error = weatherManager.error {
@@ -1182,7 +1050,7 @@ struct AdvancedPreferencesView: View {
                                 await weatherManager.refresh()
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .skyBridgeSecondaryButton()
                         .disabled(!settingsManager.enableRealTimeWeather)
 
                         if settingsManager.enableRealTimeWeather && !weatherManager.isInitialized {
@@ -1198,7 +1066,7 @@ struct AdvancedPreferencesView: View {
                 .padding(.vertical, 4)
             }
 
-            Section("SSH 主机密钥") {
+            PreferencesSection("SSH 主机密钥") {
                 Toggle("首次信任主机密钥（TOFU）", isOn: $trustOnFirstUse)
                     .help("首次连接未知主机时自动记录主机密钥指纹；关闭后将拒绝未知主机")
 
@@ -1206,9 +1074,11 @@ struct AdvancedPreferencesView: View {
                     Button("导入 known-hosts") {
                         showingKnownHostsImporter = true
                     }
+                    .skyBridgeSecondaryButton()
                     Button("刷新列表") {
                         reloadKnownHosts()
                     }
+                    .skyBridgeSecondaryButton()
                     Button("清空已信任主机") {
                         showingKnownHostsClearConfirmation = true
                     }
@@ -1226,13 +1096,13 @@ struct AdvancedPreferencesView: View {
                 if let message = knownHostsMessage {
                     Text(message)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
                 if knownHosts.isEmpty {
                     Text("暂无已信任的主机密钥")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(knownHosts) { entry in
@@ -1242,7 +1112,7 @@ struct AdvancedPreferencesView: View {
                                         .font(.subheadline)
                                     Text("\(entry.keyType)  \(entry.fingerprint)")
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.skyBridgePanelSecondary)
                                 }
                                 Spacer()
                                 Button("删除") {
@@ -1251,7 +1121,7 @@ struct AdvancedPreferencesView: View {
                                         return "已删除 \(entry.host):\(entry.port)"
                                     }
                                 }
-                                .buttonStyle(.bordered)
+                                .skyBridgeSecondaryButton()
                                 .disabled(isKnownHostsOperationInProgress)
                             }
                         }
@@ -1260,7 +1130,7 @@ struct AdvancedPreferencesView: View {
                 }
             }
 
-            Section("实验性功能") {
+            PreferencesSection("实验性功能") {
                 Toggle("启用IPv6支持", isOn: $settingsManager.enableIPv6Support)
                     .help("启用IPv6网络协议支持")
 
@@ -1271,25 +1141,26 @@ struct AdvancedPreferencesView: View {
                     .help("启用点对点直接连接功能")
             }
 
-            Section("缓存和存储") {
+            PreferencesSection("缓存和存储") {
                 HStack {
                     Text("当前缓存大小:")
                     Spacer()
                     Text(settingsManager.getCacheSize())
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
                 Button("清除缓存") {
                     settingsManager.clearCache()
                 }
+                .skyBridgeSecondaryButton()
                 .help("清除所有缓存数据")
             }
 
-            Section("网络设置重置") {
+            PreferencesSection("网络设置重置") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("重置网络设置将清除所有WiFi、网络发现和连接配置。")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     Button("重置网络设置") {
                         settingsManager.resetNetworkSettings()
@@ -1300,7 +1171,7 @@ struct AdvancedPreferencesView: View {
             }
 
  // MARK: - 关于
-            Section("关于 SkyBridge Compass Pro") {
+            PreferencesSection("关于 SkyBridge Compass Pro") {
                 VStack(alignment: .leading, spacing: 16) {
  // 应用信息卡片
                     AboutInfoCard(
@@ -1352,7 +1223,7 @@ struct AdvancedPreferencesView: View {
                             Image(systemName: "envelope")
                                 .foregroundColor(.blue)
                             Text("2403871950@qq.com")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.skyBridgePanelSecondary)
                                 .font(.caption)
                         }
 
@@ -1376,17 +1247,15 @@ struct AdvancedPreferencesView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("© 2024-2026 SkyBridge Team. All rights reserved.")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
 
                         Text("专为 Apple Silicon 优化 • 采用 Swift 6.3 构建")
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                     }
                 }
                 .padding(.vertical, 8)
             }
-            }
-            .formStyle(.grouped)
         }
         .onAppear {
             reloadKnownHosts()
@@ -1543,7 +1412,7 @@ struct AboutInfoCard: View {
                     HStack {
                         Text(item.0 + ":")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.skyBridgePanelSecondary)
                             .frame(width: 80, alignment: .leading)
                         Text(item.1)
                             .font(.caption)
@@ -1555,8 +1424,7 @@ struct AboutInfoCard: View {
             .padding(.leading, 24)
         }
         .padding(12)
-        .background(Color(NSColor.controlBackgroundColor).opacity(0.5))
-        .cornerRadius(8)
+        .skyBridgeContentGlass(cornerRadius: 8, reading: true)
     }
 }
 
@@ -1614,7 +1482,7 @@ struct AboutPreferencesView: View {
             }
             .frame(width: 150)
             .padding(8)
-            .background(Color(NSColor.controlBackgroundColor).opacity(0.5))
+            .skyBridgeContentGlass(cornerRadius: 12, reading: true)
 
             Divider()
 
@@ -1664,15 +1532,14 @@ struct AboutPreferencesView: View {
 
                 Text("版本 \(SkyBridgeAppVersionInfo.displayVersion())")
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 Text("专为 Apple Silicon 优化")
                     .font(.caption)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)
-                    .background(Color.blue.opacity(0.1))
-                    .foregroundColor(.blue)
-                    .cornerRadius(12)
+                    .foregroundStyle(.primary)
+                    .skyBridgeContentGlass(cornerRadius: 12, reading: true)
             }
 
             Divider()
@@ -1685,7 +1552,7 @@ struct AboutPreferencesView: View {
 
                 Text("SkyBridge Compass Pro 是专为 Apple Silicon (M1-M5) 设计的下一代远程桌面解决方案，采用 2025 年最新 Apple 技术，提供硬件级画质和近距离低延迟体验。")
                     .font(.body)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1710,11 +1577,11 @@ struct AboutPreferencesView: View {
             VStack(spacing: 8) {
                 Text("© 2024-2026 SkyBridge Team")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 Text("保留所有权利 All Rights Reserved")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
  // 操作按钮
@@ -1724,14 +1591,14 @@ struct AboutPreferencesView: View {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
 
                 Button("用户手册") {
                     if let url = URL(string: "https://skybridge-compass.vercel.app/docs") {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .buttonStyle(.bordered)
+                .skyBridgeSecondaryButton()
 
                 Button("技术支持") {
                     if let url = URL(string: "https://skybridge-compass.vercel.app/support") {
@@ -1843,15 +1710,15 @@ struct AboutPreferencesView: View {
 
                     Text("• 本应用专为 Apple Silicon Mac 设计，充分利用 M 系列芯片性能")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     Text("• ProRes 编码功能需要 M3 Pro/Max/Ultra 或更新芯片")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     Text("• 推荐使用 macOS 15.0 或更新以获得最佳体验")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
                 .padding()
             }
@@ -1891,7 +1758,7 @@ struct AboutPreferencesView: View {
                 .fontWeight(.bold)
 
             Text("SkyBridge Compass Pro 采用最新的 Apple 技术构建")
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
 
  // 核心框架
             GroupBox {
@@ -1973,7 +1840,7 @@ struct AboutPreferencesView: View {
                 .fontWeight(.bold)
 
             Text("本应用使用以下开源组件")
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
 
             LicenseCard(
                 name: "FreeRDP",
@@ -2031,7 +1898,7 @@ struct AboutPreferencesView: View {
                 SOFTWARE.
                 """)
                 .font(.system(.caption, design: .monospaced))
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .padding()
                 .background(Color(NSColor.textBackgroundColor))
                 .cornerRadius(8)
@@ -2048,7 +1915,7 @@ struct AboutPreferencesView: View {
                 .fontWeight(.bold)
 
             Text("感谢以下开发者和贡献者")
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
 
  // 核心团队
             GroupBox {
@@ -2092,7 +1959,7 @@ struct AboutPreferencesView: View {
                     Text("• 开源社区的贡献者们")
                 }
                 .font(.body)
-                .foregroundColor(.secondary)
+                .foregroundColor(.skyBridgePanelSecondary)
                 .padding()
             }
 
@@ -2187,7 +2054,7 @@ struct RequirementRow: View {
 
                 Text(requirement)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
@@ -2381,7 +2248,7 @@ struct VersionCard: View {
 
                     Text(date)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
                 }
 
                 Divider()
@@ -2417,7 +2284,7 @@ struct TechRow: View {
 
                 Text(description)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()
@@ -2451,12 +2318,12 @@ struct LicenseCard: View {
 
                 Text(description)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
 
                 HStack {
                     Text("许可证: \(license)")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.skyBridgePanelSecondary)
 
                     if let url = url {
                         Spacer()
@@ -2494,7 +2361,7 @@ struct ContributorRow: View {
 
                 Text(role)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.skyBridgePanelSecondary)
             }
 
             Spacer()

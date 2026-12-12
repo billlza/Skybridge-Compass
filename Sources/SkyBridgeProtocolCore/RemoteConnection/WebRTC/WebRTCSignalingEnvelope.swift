@@ -61,6 +61,9 @@ public struct WebRTCSignalingEnvelope: Codable, Sendable, Equatable {
         public var protocolPublicKeyFingerprint: String?
         public var protocolPublicKeyBytes: Data?
         public var kemPublicKeys: [BootstrapKEMPublicKey]?
+        public var joinReceiptVersion: UInt8?
+        public var joinReceiptNonce: Data?
+        public var joinReceiptSignature: Data?
         public var platform: String?
         public var osVersion: String?
         
@@ -74,7 +77,10 @@ public struct WebRTCSignalingEnvelope: Codable, Sendable, Equatable {
             protocolPublicKeyBytes: Data? = nil,
             kemPublicKeys: [BootstrapKEMPublicKey]? = nil,
             platform: String? = nil,
-            osVersion: String? = nil
+            osVersion: String? = nil,
+            joinReceiptVersion: UInt8? = nil,
+            joinReceiptNonce: Data? = nil,
+            joinReceiptSignature: Data? = nil
         ) {
             self.sdp = sdp
             self.candidate = candidate
@@ -86,6 +92,9 @@ public struct WebRTCSignalingEnvelope: Codable, Sendable, Equatable {
             self.kemPublicKeys = kemPublicKeys
             self.platform = platform
             self.osVersion = osVersion
+            self.joinReceiptVersion = joinReceiptVersion
+            self.joinReceiptNonce = joinReceiptNonce
+            self.joinReceiptSignature = joinReceiptSignature
         }
     }
 }

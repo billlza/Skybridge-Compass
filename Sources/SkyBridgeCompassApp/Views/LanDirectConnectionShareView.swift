@@ -27,10 +27,10 @@ struct LanDirectConnectionShareView: View {
         VStack(alignment: .leading, spacing: 16) {
             Label("连接到这台 Mac", systemImage: "qrcode").font(.title2)
             Text("使用手机 SkyBridge 的“扫码连接”。随后在两端核对设备身份。")
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).foregroundStyle(Color.skyBridgePanelSecondary)
             if loading { ProgressView("正在读取本机连接信息…") }
             Text("手机与 Mac 需要能通过局域网互相访问。切换网络后请刷新二维码。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Color.skyBridgePanelSecondary)
             if let current = presentation, current.info.host == selectedHost, options.contains(current.info), !loading {
                 HStack {
                     Spacer()
@@ -51,7 +51,7 @@ struct LanDirectConnectionShareView: View {
                         }
                     }.disabled(loading || copying)
                     Text("连接不成功时，可选择手机能访问的另一个局域网地址。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Color.skyBridgePanelSecondary)
                     if let current = presentation, current.info.host == selectedHost, !loading {
                         Text(current.text).font(.caption.monospaced()).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true).accessibilityLabel("本机直连信息")
@@ -59,11 +59,19 @@ struct LanDirectConnectionShareView: View {
                 }
             }
             if let status {
-                Text(status).foregroundStyle(failed ? Color.red : Color.secondary).textSelection(.enabled)
+                HStack(spacing: 6) {
+                    if failed {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    Text(status).foregroundStyle(.primary).textSelection(.enabled)
+                }
             }
             HStack {
-                Button("刷新") { startReload() }.disabled(loading || copying)
+                Button("刷新") { startReload() }
+                    .skyBridgeSecondaryButton()
+                    .disabled(loading || copying)
                 Button("复制连接信息") { copyCurrent() }
+                    .skyBridgeSecondaryButton()
                     .disabled(loading || copying || presentation?.info.host != selectedHost || presentation == nil)
                 Spacer()
                 if !embedded { Button("完成") { dismiss() }.buttonStyle(.borderedProminent) }

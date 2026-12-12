@@ -1,4 +1,5 @@
 import CryptoKit
+import enum SkyBridgeProtocolCore.FileTransferApprovalTiming
 import Foundation
 import OSLog
 import enum SkyBridgeProtocolCore.CrossNetworkFileTransferWireEncoder
@@ -190,6 +191,9 @@ extension CrossNetworkConnectionManager {
                     ) else {
                         return
                     }
+                    Self.fileTransferLogger.notice(
+                        "webrtc_file event=receipt_timeout expected=\(expectedOperation.rawValue, privacy: .public)"
+                    )
                     pending.continuation.resume(throwing: WebRTCFileTransferWaitError.timeout)
                 }
 
@@ -337,6 +341,15 @@ extension CrossNetworkConnectionManager {
             throw CancellationError()
         }
 
+        try await sendFile(url, owner: operationOwner, remoteId: webrtcRemoteIdBySessionId[sessionID] ?? "webrtc-peer", remoteName: conn.deviceName)
+    }
+
+    func sendFile(_ url: URL, owner operationOwner: WebRTCFileTransferOperationOwner, remoteId: String, remoteName: String,
+                  attempt: FileTransferManager.OutboundFileAttempt? = nil) async throws {
+        guard RemoteDesktopSettingsManager.shared.settings.interactionSettings.enableFileTransfer else {
+            throw WebRTCFileTransferWaitError.failed("远程桌面文件传输已在设置中关闭")
+        }
+        let session = operationOwner.session
         try requireCurrentWebRTCFileTransferOperationOwner(operationOwner)
         let senderDeviceId = try await SelfIdentityProvider.shared
             .protocolIdentityDeviceId(allowCreate: false)
@@ -347,9 +360,7 @@ extension CrossNetworkConnectionManager {
             )
         }
 
-        let transferId = UUID().uuidString
-        let remoteId = webrtcRemoteIdBySessionId[sessionID] ?? "webrtc-peer"
-        let remoteName = conn.deviceName
+        let transferId = WebRTCOutboundFileTransferSupport.wireTransferID(for: UUID())
 
         var fileReader: WebRTCOutboundFileReader?
         var didBeginTransfer = false
@@ -402,6 +413,7 @@ extension CrossNetworkConnectionManager {
                 fileSize: fileSize,
                 toDeviceId: remoteId,
                 toDeviceName: remoteName,
+                onTransferCreated: attempt?.onTransferCreated,
                 cancellationHandler: { [weak self, cancellationFlag] in
                     cancellationFlag.cancel()
                     self?.cancelFileTransferWaiters(
@@ -459,7 +471,7 @@ extension CrossNetworkConnectionManager {
                 message: meta,
                 expectedOperation: .metadataAck,
                 cancellationFlag: cancellationFlag,
-                timeoutSeconds: 15
+                timeoutSeconds: FileTransferApprovalTiming.webRTCMetadataAckSeconds
             )
             try requireCurrentWebRTCFileTransferOperationOwner(operationOwner)
             try cancellationFlag.check()
@@ -561,16 +573,21 @@ extension CrossNetworkConnectionManager {
             } catch {
                 throw WebRTCOutboundFileTransferSupport.normalizedCompletionWaitError(error)
             }
-            try WebRTCOutboundFileTransferSupport.validateCompletionAck(
+            let receipt = try WebRTCOutboundFileTransferSupport.validateCompletionAck(
                 completionAck,
                 expectedFileSize: fileSize,
                 expectedFileSha256: fileSha
             )
+            Self.fileTransferLogger.notice(
+                "webrtc_file event=complete_ack_verified bytes=\(fileSize, privacy: .public)"
+            )
 
-            try requireCurrentWebRTCFileTransferOperationOwner(operationOwner)
-            FileTransferManager.shared.completeExternalOutboundTransfer(token: token)
+            // The authenticated ACK is already bound to this owner and was verified
+            // against the selected file. A concurrent cancellation cannot undo it.
+            try FileTransferManager.shared.completeExternalOutboundTransfer(token: token, verifiedReceipt: receipt)
         } catch {
             let operationError = error
+            if didAttemptCompletion { attempt?.recordUnverifiedCommitResponse(operationError) }
             var reportedError = operationError
             if let fileReader {
                 do {
@@ -586,6 +603,17 @@ extension CrossNetworkConnectionManager {
                     owner: operationOwner,
                     transferId: transferId
                 )
+                if didAttemptCompletion {
+                    let terminalError = WebRTCOutboundFileTransferSupport.normalizedCompletionWaitError(operationError)
+                    if let presentationToken {
+                        FileTransferManager.shared.failExternalOutboundTransfer(
+                            token: presentationToken,
+                            errorMessage: terminalError.localizedDescription,
+                            receiptDeliveryStatus: attempt?.requiresReceiptCheck == true ? .unknown : Self.receiptDeliveryStatus(for: terminalError)
+                        )
+                    }
+                    throw terminalError
+                }
                 terminalizeStalePresentationIfNeeded()
                 throw CancellationError()
             }
@@ -616,7 +644,6 @@ extension CrossNetworkConnectionManager {
                     )
                 }
             }
-            try requireCurrentWebRTCFileTransferOperationOwner(operationOwner)
             if didBeginTransfer, let presentationToken {
                 if !didAttemptCompletion,
                    operationError is CancellationError || cancellationFlag.isCancelled {
@@ -628,7 +655,7 @@ extension CrossNetworkConnectionManager {
                     FileTransferManager.shared.failExternalOutboundTransfer(
                         token: presentationToken,
                         errorMessage: reportedError.localizedDescription,
-                        receiptDeliveryStatus: Self.receiptDeliveryStatus(for: operationError)
+                        receiptDeliveryStatus: attempt?.requiresReceiptCheck == true ? .unknown : Self.receiptDeliveryStatus(for: operationError)
                     )
                 }
             }

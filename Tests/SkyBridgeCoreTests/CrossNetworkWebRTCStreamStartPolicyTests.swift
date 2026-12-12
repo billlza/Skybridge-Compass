@@ -4,6 +4,47 @@ import SkyBridgeRealtimeMedia
 
 final class CrossNetworkWebRTCStreamStartPolicyTests: XCTestCase {
     @MainActor
+    func testFileOnlyHeartbeatsNeverRequestRemoteControlAndViewerStopWithdrawsOnlyItsNotice() throws {
+        let inputConfiguration = RemoteDesktopStreamConfiguration(
+            supportedVideoFormats: [], targetFrameRate: 1, keyFrameInterval: 1, lowLatencyMode: true,
+            enableHardwareAcceleration: false, enableAppleSiliconOptimization: false,
+            clipboardSyncEnabled: false, screenDataChannelEnabled: false
+        )
+        let stop = RemoteDesktopStreamConfiguration(
+            supportedVideoFormats: [], targetFrameRate: 0, keyFrameInterval: 0, lowLatencyMode: false,
+            enableHardwareAcceleration: false, enableAppleSiliconOptimization: false,
+            clipboardSyncEnabled: false, refreshStrategy: "stop", screenFrameTransport: "stopped",
+            screenDataChannelEnabled: false, audioRedirectionEnabled: false
+        )
+        var pending = false
+        var requests = 0
+        var withdrawals = 0
+        func observe(_ configuration: RemoteDesktopStreamConfiguration?) {
+            CrossNetworkConnectionManager.updateWebRTCRemoteControlApproval(
+                for: configuration, isPending: pending,
+                request: { requests += 1; pending = true }, withdraw: { withdrawals += 1; pending = false }
+            )
+        }
+        for _ in 0..<32 { observe(nil) }
+        observe(stop)
+        XCTAssertEqual(requests, 0)
+        XCTAssertEqual(withdrawals, 0)
+        observe(inputConfiguration)
+        observe(inputConfiguration)
+        XCTAssertEqual(requests, 1)
+        observe(stop)
+        XCTAssertEqual(withdrawals, 1)
+        observe(inputConfiguration)
+        XCTAssertEqual(requests, 2)
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/SkyBridgeCore/RemoteConnection/CrossNetworkConnectionManager.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "func startScreenStreamingIfNeeded(keys:"))
+        let stage = try XCTUnwrap(source.range(of: "func stageRemoteControlRequest(", range: start.upperBound..<source.endIndex))
+        XCTAssertFalse(source[start.upperBound..<stage.lowerBound].contains("ensureWebRTCRemoteControlSecurityApproved("))
+        XCTAssertTrue(source[stage.upperBound...].contains("Self.updateWebRTCRemoteControlApproval("))
+    }
+    @MainActor
     func testScreenStreamingWaitsForViewerStreamConfiguration() {
         XCTAssertFalse(
             CrossNetworkConnectionManager.shouldStartWebRTCScreenStreaming(

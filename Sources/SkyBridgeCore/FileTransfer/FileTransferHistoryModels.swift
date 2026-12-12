@@ -54,13 +54,14 @@ actor BoundedCodableHistoryRepository<Entry: Codable & Sendable> {
     return snapshot(entries)
   }
 
-  func append(_ entry: Entry) async throws -> BoundedHistorySnapshot<Entry> {
+  func append(_ entry: Entry, replacing matches: @escaping @Sendable (Entry) -> Bool = { _ in false }) async throws -> BoundedHistorySnapshot<Entry> {
     let store = self.store
     let maximumEntryCount = self.maximumEntryCount
     let entries = try await CodablePersistenceStoreIOCoordinator.shared.perform(
       identity: store.persistenceIdentity
     ) {
       var persisted = try store.loadOrThrow() ?? []
+      persisted.removeAll(where: matches)
       persisted.append(entry)
       let bounded = Array(persisted.suffix(maximumEntryCount))
       try store.save(bounded)
@@ -106,6 +107,8 @@ struct PersistedFileTransferHistoryEntry: Codable, Sendable {
   let fileHash: String?
   let localPath: URL?
   let receiptDeliveryStatus: FileTransferReceiptDeliveryStatus?
+  let receiverReceiptVerified: Bool?
+  let actualTransport: String?
   let compression: String?
   let scanResult: FileScanResult?
   let deviceIPAddress: String?
@@ -134,6 +137,8 @@ struct PersistedFileTransferHistoryEntry: Codable, Sendable {
     self.fileHash = transfer.fileHash
     self.localPath = transfer.localPath
     self.receiptDeliveryStatus = transfer.receiptDeliveryStatus
+    self.receiverReceiptVerified = transfer.receiverReceiptVerified
+    self.actualTransport = transfer.actualTransport
     self.compression = transfer.compression
     self.scanResult = transfer.scanResult
     self.deviceIPAddress = transfer.deviceIPAddress
@@ -165,6 +170,8 @@ struct PersistedFileTransferHistoryEntry: Codable, Sendable {
     transfer.fileHash = fileHash
     transfer.localPath = localPath
     transfer.receiptDeliveryStatus = receiptDeliveryStatus
+    transfer.receiverReceiptVerified = receiverReceiptVerified == true
+    transfer.actualTransport = actualTransport
     transfer.compression = compression
     transfer.scanResult = scanResult
     transfer.deviceIPAddress = deviceIPAddress

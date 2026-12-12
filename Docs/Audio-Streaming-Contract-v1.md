@@ -235,8 +235,8 @@ permission's source identity, not a mutable preference on an active stream.
 PCM data, bounded credits, offsets, end digest, authenticated content/playback
 receipts, membership renewal and cancellation retain the existing capture-session
 checks. Receiver advertisement requires the corresponding installed native consumer.
-Apple implements this extension; Android/Windows do not advertise it merely because
-the older capture mode is supported.
+macOS implements the system-output receiver. Android can send to an authenticated
+receiver that advertises `audio_system_pcm_receive_v1` over LAN MAIN or epoch v2 USB.
 
 The initial Mac system consumer reuses the native byte-preserving ring and bounded
 HAL timeline drain. It accepts current interleaved Float32 mono/stereo at the offered

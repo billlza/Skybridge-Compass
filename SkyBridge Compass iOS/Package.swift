@@ -52,14 +52,16 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "SkyBridgeRoot", path: ".."),
+        .package(name: "SkyBridgeWeatherRendering", path: "../Packages/SkyBridgeWeatherRendering"),
         .package(name: "SkyBridgeCameraKit", path: "../Packages/SkyBridgeCameraKit"),
-        .package(url: "https://github.com/stasel/WebRTC", exact: "150.0.0")
+        .package(url: "https://github.com/stasel/WebRTC", exact: "158.0.0")
     ],
     targets: [
         // MARK: - iOS 主应用目标
         .target(
             name: "SkyBridgeCompassiOS",
             dependencies: [
+                .product(name: "SkyBridgeWeatherRendering", package: "SkyBridgeWeatherRendering"),
                 .product(name: "WebRTC", package: "WebRTC"),
                 .product(name: "SkyBridgeQPeriaptRuntime", package: "SkyBridgeRoot"),
                 .product(name: "OQSRAII", package: "SkyBridgeRoot"),

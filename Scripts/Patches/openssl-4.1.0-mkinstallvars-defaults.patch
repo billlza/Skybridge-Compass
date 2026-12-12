@@ -1,0 +1,33 @@
+diff --git a/providers/common/der/oids_to_c.pm b/providers/common/der/oids_to_c.pm
+index d8d0640..0eb8962 100644
+--- a/providers/common/der/oids_to_c.pm
++++ b/providers/common/der/oids_to_c.pm
+@@ -80,7 +80,6 @@ sub _process {
+         # print STDERR "-----BEGIN DEBUG-----\n";
+         # print STDERR $text;
+         # print STDERR "-----END DEBUG-----\n";
+-        use re 'debug';
+         while ($text =~ m/${OID_def_re}/sg) {
+             my $comment = $&;
+             my $name = $1;
+diff --git a/util/mkinstallvars.pl b/util/mkinstallvars.pl
+index 0992490..7f4291d 100644
+--- a/util/mkinstallvars.pl
++++ b/util/mkinstallvars.pl
+@@ -47,6 +47,16 @@ foreach (@ARGV) {
+     push @{$values{$k}}, $v;
+ }
+ 
++# The build-tree invocation intentionally omits installation-only variables.
++# Treat those omissions as explicit empty values before diagnostics and path
++# normalization. This avoids generating undefined entries in installdata.pm,
++# which otherwise produce repeated Perl warnings during a normal macOS build.
++foreach my $k (keys %all) {
++    next if exists $values{$k};
++    $keys{$k} = 1;
++    $values{$k} = [ '' ];
++}
++
+ # special case for LIBDIR vs libdir.
+ # For installations, They both get their value from ./Configure's --libdir or
+ # corresponding config target attribute, but LIBDIR only gets a value if the

@@ -68,7 +68,6 @@ public struct DashboardBackgroundView: View {
                     dynamicWeatherEffectView(for: weatherManager.currentTheme.condition)
                         .environment(\.weatherFrameRateMonitor, settingsManager.showRealtimeFPS ? frameRateMonitor : nil)
                         .ignoresSafeArea(.all)
-                        .id(weatherManager.currentTheme.condition) // 🔥 强制视图重建以切换效果
                 }
             }
         }
@@ -99,6 +98,7 @@ public struct DashboardBackgroundView: View {
     @ViewBuilder
     private func dynamicWeatherEffectView(for condition: WeatherCondition) -> some View {
         // ✅ 统一入口：所有天气覆盖层都通过 SkyBridgeCore.WeatherEffectView 渲染
-        WeatherEffectView(theme: weatherManager.currentTheme, glassRegions: glassRegions, rainScene: rainScene)
+        WeatherEffectView(theme: weatherManager.currentTheme, glassRegions: glassRegions, rainScene: rainScene,
+                          clearManager: hazeClearManager)
     }
 }

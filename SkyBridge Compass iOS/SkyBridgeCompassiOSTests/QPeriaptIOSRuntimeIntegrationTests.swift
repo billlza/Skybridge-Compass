@@ -41,6 +41,9 @@ final class QPeriaptIOSRuntimeIntegrationTests: XCTestCase {
             do {
                 let messageA = try await initiator.buildMessageA()
                 let decodedA = try HandshakeMessageA.decode(from: messageA.encoded)
+                XCTAssertEqual(decodedA.policy.minimumTier, .qperiaptPQC)
+                XCTAssertTrue(decodedA.policy.requirePQC)
+                XCTAssertFalse(decodedA.policy.allowClassicFallback)
                 XCTAssertNotEqual(decodedA.identityPublicKey, initiatorKey.publicKey.rawRepresentation)
                 try await responder.processMessageA(decodedA)
                 let response = try await responder.buildMessageB()
@@ -208,21 +211,33 @@ final class QPeriaptIOSRuntimeIntegrationTests: XCTestCase {
             suiteWireId: CryptoSuite.qperiaptABI2PolicyBound.wireId,
             publicKey: Data(repeating: 0x42, count: 1_216)
         )
-        for (platform, version) in [("windows", "10.0.19041"), ("Ubuntu", "24.04")] {
+        // Keep both sides of the shared peer-platform contract's cutoffs.
+        for (platform, version) in [
+            ("windows", "10.0.22621"), ("windows", "10.0.26100"),
+            ("Ubuntu", "22.04"), ("Ubuntu", "24.03"), ("Ubuntu", "24.04")
+        ] {
             XCTAssertEqual(
                 KEMPublicKeyInfo.normalizedValidKeys([key], platform: platform, osVersion: version),
-                [key]
+                [key],
+                "\(platform) \(version)"
             )
             XCTAssertTrue(
-                QPeriaptIOSPlatformPolicy.isPeerHandshakePlatformVersionEligible("\(platform) \(version)")
+                QPeriaptIOSPlatformPolicy.isPeerHandshakePlatformVersionEligible("\(platform) \(version)"),
+                "\(platform) \(version)"
             )
         }
         for (platform, version) in [
             ("windows", "Windows 11"), ("windows", "10.0.19040"),
-            ("Ubuntu", "24.03"), ("Ubuntu", "Windows 10.0.26100")
+            ("windows", "10.0.19041"), ("windows", "10.0.22620"),
+            ("Ubuntu", "22.03"), ("Ubuntu", "Windows 10.0.26100")
         ] {
             XCTAssertTrue(
-                KEMPublicKeyInfo.normalizedValidKeys([key], platform: platform, osVersion: version).isEmpty
+                KEMPublicKeyInfo.normalizedValidKeys([key], platform: platform, osVersion: version).isEmpty,
+                "\(platform) \(version)"
+            )
+            XCTAssertFalse(
+                QPeriaptIOSPlatformPolicy.isPeerHandshakePlatformVersionEligible("\(platform) \(version)"),
+                "\(platform) \(version)"
             )
         }
         let truncated = KEMPublicKeyInfo(suiteWireId: key.suiteWireId, publicKey: key.publicKey.dropLast())

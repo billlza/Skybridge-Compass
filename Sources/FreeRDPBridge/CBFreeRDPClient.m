@@ -31,7 +31,7 @@
 #undef S_FALSE
 #endif
 
-// 真实 FreeRDP/WinPR 3.30.0 头（与 Sources/Vendor/FreeRDPDylibs 的 dylib 同版本）。
+// 真实 FreeRDP/WinPR 3.33.1 头（与 Sources/Vendor/FreeRDPDylibs 的 dylib 同版本）。
 // 结构体布局、设置枚举值、像素格式、输入标志均由编译器解析，取代旧的占位 opaque 类型 +
 // 硬编码指针 slot + 伪造设置常量（曾把 DesktopWidth/Port/Username/Password 写入错误槽位）。
 // dylib 仍按需 dlopen；这些头只提供类型与函数签名，不引入链接期硬依赖。
@@ -107,7 +107,7 @@ static NSLock *CBClientRegistryLock(void) {
 static BOOL CBEndPaintCallback(rdpContext *context);
 
 static os_log_t CBFreeRDPLogger;
-static NSString * const CBFreeRDPRequiredVersionString = @"3.30.0";
+static NSString * const CBFreeRDPRequiredVersionString = @"3.33.1";
 static NSString * const CBFreeRDPErrorDomain = @"com.skybridge.compass.freerdp";
 static void *CBFreeRDPWorkerQueueSpecificKey = &CBFreeRDPWorkerQueueSpecificKey;
 
@@ -894,7 +894,7 @@ static DWORD CBRejectChangedCertificate(
                     headerVersion,
                     CBFreeRDPRequiredVersionString
                 ],
-                NSLocalizedRecoverySuggestionErrorKey: @"请安装包含同步 FreeRDP 3.30.0 二进制、头文件和来源证明的完整 SkyBridge 版本。"
+                NSLocalizedRecoverySuggestionErrorKey: @"请安装包含同步 FreeRDP 3.33.1 二进制、头文件和来源证明的完整 SkyBridge 版本。"
             }];
         }
         return NO;
@@ -922,7 +922,7 @@ static DWORD CBRejectChangedCertificate(
                                          code:-100
                                      userInfo:@{
                 NSLocalizedDescriptionKey: @"RDP 远程桌面功能暂不可用",
-                NSLocalizedRecoverySuggestionErrorKey: @"请安装包含受验证 FreeRDP 3.30.0 core 运行库的完整 SkyBridge 版本。",
+                NSLocalizedRecoverySuggestionErrorKey: @"请安装包含受验证 FreeRDP 3.33.1 core 运行库的完整 SkyBridge 版本。",
                 NSLocalizedFailureReasonErrorKey: @"应用包内缺少必需的 FreeRDP 运行库",
                 @"AlternativeFeatures": @[@"VNC", @"SSH", @"UltraStream"]
             }];
@@ -1046,7 +1046,7 @@ static DWORD CBRejectChangedCertificate(
             NSDictionary *userInfo = @{
                 NSLocalizedDescriptionKey: @"FreeRDP 版本不满足安全要求",
                 NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:@"检测到版本 %@，要求经过验证的 %@。", versionStr ?: @"unknown", CBFreeRDPRequiredVersionString],
-                NSLocalizedRecoverySuggestionErrorKey: @"请安装包含受验证 FreeRDP 3.30.0 运行库的完整 SkyBridge 版本。"
+                NSLocalizedRecoverySuggestionErrorKey: @"请安装包含受验证 FreeRDP 3.33.1 运行库的完整 SkyBridge 版本。"
             };
             *error = [NSError errorWithDomain:CBFreeRDPErrorDomain
                                          code:-102

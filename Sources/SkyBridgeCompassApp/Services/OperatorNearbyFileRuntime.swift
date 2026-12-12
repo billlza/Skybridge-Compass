@@ -5,7 +5,7 @@ import SkyBridgeProtocolCore
 /// Adapts existing app services; it owns no credentials, peer store or transport.
 @MainActor
 enum OperatorNearbyFileRuntime {
-    static let methods = ["crossnet.nearby", "crossnet.connect_nearby", "crossnet.file.send",
+    static let methods = ["crossnet.nearby", "crossnet.connect_nearby", "crossnet.file.send", "crossnet.file.recipients",
                           "crossnet.usb.devices", "crossnet.usb.inspect", "crossnet.usb.peers", "crossnet.usb.connect", "crossnet.usb.connect_device", "crossnet.trust.preview", "crossnet.trust.recover"]
 
     static func nearby(scanSeconds: Int) async throws -> OperatorNearbyResult {
@@ -38,7 +38,7 @@ enum OperatorNearbyFileRuntime {
         guard !NativeHandshakeConfiguration.isBusy else {
             throw CrossnetControlFailure.sessionMutationRejected("peer_has_active_work")
         }
-        try await service.connectToDevice(device)
+        try await service.reconnectToDevice(device)
         guard let connection = service.authenticatedConnection(to: device) else {
             throw CrossnetControlFailure.sessionRuntimeApplyFailed
         }
@@ -115,18 +115,36 @@ enum OperatorNearbyFileRuntime {
                                     pqc: connection.negotiatedPQC)
     }
 
-    static func send(_ request: OperatorFileSendRequest) throws -> AsyncStream<OperatorFileTransferEvent> {
-        let device = try resolve(request.deviceRef)
-        guard let connection = P2PDiscoveryService.shared.authenticatedConnection(to: device) else {
-            throw CrossnetControlFailure.sessionMutationRejected("nearby_peer_not_authenticated")
+    static func fileRecipients() async throws -> OperatorFileRecipientsResult {
+        try await OperatorFileRecipientsResult(FileTransferManager.shared.authenticatedRecipients())
+    }
+
+    static func send(_ request: OperatorFileSendRequest) async throws -> AsyncStream<OperatorFileTransferEvent> {
+        let manager = FileTransferManager.shared
+        let submit: @MainActor (URL, OperatorFileTransferObservation) async throws -> Void
+        if OperatorFileRecipient.isSessionReference(request.deviceRef) {
+            let current = await manager.authenticatedRecipients()
+            let selected = try OperatorFileRecipient.resolve(request.deviceRef, among: current)
+            submit = { source, observation in
+                let attempt = FileTransferManager.OutboundFileAttempt { observation.created($0) }
+                try await manager.sendFile(at: source, to: selected, attempt: attempt)
+            }
+        } else {
+            let device = try resolve(request.deviceRef)
+            guard let connection = P2PDiscoveryService.shared.authenticatedConnection(to: device) else {
+                throw CrossnetControlFailure.sessionMutationRejected("nearby_peer_not_authenticated")
+            }
+            let peerID = connection.classicTransferResolvedPeerDeviceId()
+            submit = { source, observation in
+                try await manager.sendFileToActivePeer(at: source, matchingPeerIds: [peerID],
+                                                       onTransferCreated: { observation.created($0) })
+            }
         }
         let url = URL(fileURLWithPath: request.path)
         let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
             throw CrossnetControlFailure.malformedRequest("file send requires a regular source file")
         }
-        // A Bonjour control route is not the peer ID used by authenticated file routes.
-        let peerID = connection.classicTransferResolvedPeerDeviceId()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let observation = OperatorFileTransferObservation(request: request, continuation: continuation)
             let task = Task { @MainActor in
@@ -164,10 +182,7 @@ enum OperatorNearbyFileRuntime {
                 await withTaskCancellationHandler {
                     do {
                         try Task.checkCancellation()
-                        try await FileTransferManager.shared.sendFileToActivePeer(
-                            at: url, matchingPeerIds: [peerID],
-                            onTransferCreated: { observation.created($0) }
-                        )
+                        try await submit(url, observation)
                         try observation.complete()
                     } catch {
                         let code: String

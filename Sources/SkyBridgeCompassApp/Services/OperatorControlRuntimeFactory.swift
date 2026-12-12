@@ -90,6 +90,7 @@ public extension CrossnetControlRuntime {
             nearby: { seconds in
                 try await OperatorNearbyFileRuntime.nearby(scanSeconds: seconds)
             },
+            fileRecipients: { try await OperatorNearbyFileRuntime.fileRecipients() },
             connectNearby: { ref in
                 try await OperatorNearbyFileRuntime.connect(deviceRef: ref)
             },
@@ -400,6 +401,7 @@ enum OperatorControlRuntimeFactory {
     /// The read-back is the DashboardView's own `confirmPresented` call from its
     /// selection change, so a request no mounted view applied times out and
     /// fails closed instead of echoing the request.
+    @MainActor
     static func navigate(
         to destination: CrossnetControlNavigationDestination,
         coordinator: OperatorNavigationCoordinator
@@ -409,11 +411,17 @@ enum OperatorControlRuntimeFactory {
         guard NavigationItem(operatorWire: destination.rawValue) != nil else {
             throw CrossnetControlFailure.navigationDestinationInvalid
         }
-        await MainActor.run {
-            coordinator.requestNavigation(to: destination.rawValue)
+        let requestID: UUID
+        if !StartupCoordinator.shared.isLaunchSettled && coordinator.presentedDestination == nil {
+            let owner = try navigationAccount()
+            requestID = try await coordinator.requestAfterInitialPresentation(to: destination.rawValue) {
+                guard try navigationAccount() == owner else { throw CrossnetControlFailure.authRequired }
+            }
+        } else {
+            requestID = coordinator.requestNavigation(to: destination.rawValue)
         }
-        let confirmed = await coordinator.awaitPresentation(of: destination.rawValue)
-        let presented = await MainActor.run { coordinator.presentedDestination }
+        let confirmed = await coordinator.awaitPresentation(of: destination.rawValue, requestID: requestID)
+        let presented = coordinator.presentedDestination
         guard confirmed, let presented else {
             throw CrossnetControlFailure.navigationApplyFailed
         }
@@ -454,6 +462,26 @@ enum OperatorControlRuntimeFactory {
         }
     }
 
+    private typealias AuthoritySnapshot = (accessToken: String?, sessionTenantID: String?, sessionUserIdentifier: String?)
+
+    private static func operatorTenant(_ snapshot: AuthoritySnapshot) throws -> String {
+        try CrossNetworkConnectionManager.resolveTenantIdentifier(
+            accessToken: snapshot.accessToken,
+            explicitTenantID: ProcessInfo.processInfo.environment["SKYBRIDGE_TENANT_ID"],
+            sessionTenantID: snapshot.sessionTenantID,
+            sessionUserIdentifier: snapshot.sessionUserIdentifier
+        )
+    }
+
+    @MainActor
+    private static func navigationAccount() throws -> (String, String) {
+        let snapshot = CrossNetworkConnectionManager.currentSignalServerAuthoritySnapshot()
+        guard let user = snapshot.sessionUserIdentifier, !user.isEmpty,
+              snapshot.accessToken?.isEmpty == false else { throw CrossnetControlFailure.authRequired }
+        guard let tenant = try? operatorTenant(snapshot), !tenant.isEmpty else { throw CrossnetControlFailure.tenantRequired }
+        return (user, tenant)
+    }
+
     @MainActor
     static func authState() -> CrossnetControlAuthState {
         // Uses the SAME authority snapshot the GUI's authenticated request
@@ -464,12 +492,7 @@ enum OperatorControlRuntimeFactory {
         let authLoaded = trimmedToken?.isEmpty == false
         let tenantBound: Bool
         do {
-            let resolvedTenant = try CrossNetworkConnectionManager.resolveTenantIdentifier(
-                accessToken: snapshot.accessToken,
-                explicitTenantID: ProcessInfo.processInfo.environment["SKYBRIDGE_TENANT_ID"],
-                sessionTenantID: snapshot.sessionTenantID,
-                sessionUserIdentifier: snapshot.sessionUserIdentifier
-            )
+            let resolvedTenant = try operatorTenant(snapshot)
             tenantBound = !resolvedTenant.isEmpty
         } catch {
             // This is a read-only status projection. Invalid identity binding is represented as

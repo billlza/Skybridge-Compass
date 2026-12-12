@@ -1,8 +1,22 @@
 import XCTest
+import SkyBridgeProtocolCore
 @testable import SkyBridgeCore
 
 @available(macOS 14.0, iOS 17.0, *)
 final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
+    func testOptionalJoinReceiptFieldsPreserveOldWireBytesAndDecodeIdentically() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let old = WebRTCSignalingEnvelope.Payload(sdp: "previous")
+        XCTAssertEqual(try encoder.encode(old), Data(#"{"sdp":"previous"}"#.utf8))
+        let wire = Data(#"{"joinReceiptNonce":"AQID","joinReceiptSignature":"BAUG","joinReceiptVersion":1}"#.utf8)
+        let decoded = try JSONDecoder().decode(WebRTCSignalingEnvelope.Payload.self, from: wire)
+        XCTAssertEqual(decoded.joinReceiptVersion, 1)
+        XCTAssertEqual(decoded.joinReceiptNonce, Data([1,2,3]))
+        XCTAssertEqual(decoded.joinReceiptSignature, Data([4,5,6]))
+        XCTAssertEqual(try encoder.encode(decoded), wire)
+    }
+
     func testCompletedHandshakeSetupFailureDoesNotEnterRollback() {
         let disposition = CrossNetworkConnectionManager.webRTCSetupFailureDisposition(
             exactSessionIsCurrent: true,
@@ -693,6 +707,13 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
         )
     }
 
+    func testStrictWebRTCResponderRejectsClassicIdentityEvenForAnAvailablePQCSuite() {
+        let classicIdentity = InboundProtocolIdentitySelection(algorithm: .ed25519, protection: .softwareKeychain)
+        XCTAssertNil(CrossNetworkConnectionManager.selectWebRTCInboundResponder(
+            peerSupportedSuites: [.mlkem768MLDSA65], policy: .strictPQC, protocolIdentity: classicIdentity
+        ))
+    }
+
     func testStrictInboundInitialRejectsClassicAuthorityBootstrap() {
         XCTAssertFalse(
             WebRTCPQCHandshakePolicy.shouldAllowClassicAuthorityBootstrapForInboundInitialWebRTCHandshake(
@@ -1212,17 +1233,23 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
         XCTAssertTrue(ingest.contains("sourceClient: WebSocketSignalingClient"))
         XCTAssertTrue(ingest.contains("admissionWitness: WebRTCSessionStartGate.AdmissionWitness"))
         XCTAssertTrue(ingest.contains("ownerSession: WebRTCSession?"))
-        XCTAssertTrue(ingest.contains("upsertAuthorityBoundPairingKEM("))
-        XCTAssertTrue(ingest.contains("rollbackAuthorityBoundPairingKEMMutation(receipt)"))
-        XCTAssertTrue(ingest.contains("currentPathExpectedRemoteAuthorityBySessionId[sessionID] == authorityBeforeMutation"))
-        XCTAssertFalse(ingest.contains("PeerKEMBootstrapStore.shared.upsert("))
-        let receiptMutation = try XCTUnwrap(
-            ingest.range(of: "upsertAuthorityBoundPairingKEM(")
-        )
-        let authorityCommit = try XCTUnwrap(
-            ingest.range(of: "currentPathExpectedRemoteAuthorityBySessionId[sessionID] = authorityToCommit")
-        )
-        XCTAssertLessThan(receiptMutation.lowerBound, authorityCommit.lowerBound)
+        XCTAssertFalse(ingest.contains("PeerKEMBootstrapStore.shared"))
+        let verified = try XCTUnwrap(ingest.range(of: "currentPathExpectedRemoteAuthorityBySessionId[sessionID] == authorityBeforeMutation"))
+        let roomKeys = try XCTUnwrap(ingest.range(of: "roomKEMBySessionID[sessionID] = CurrentPathRoomKEM"))
+        let authority = try XCTUnwrap(ingest.range(of: "currentPathExpectedRemoteAuthorityBySessionId[sessionID] = authorityToCommit"))
+        XCTAssertLessThan(verified.lowerBound, roomKeys.lowerBound)
+        XCTAssertLessThan(verified.lowerBound, authority.lowerBound)
+    }
+
+    func testLocalPairingUsesTheSameSessionAdvertisementAsSignaling() throws {
+        let source = try readSource("Sources/SkyBridgeCore/RemoteConnection/CrossNetworkConnectionManager.swift")
+        let signal = try sourceSlice(from: "private func sendWebRTCJoinSignal(", to: "private func isCurrentWebRTCJoinBootstrapOwner(", in: source)
+        let pairing = try sourceSlice(from: "func makeLocalPairingIdentityExchangePayload(", to: "return CrossNetworkWebRTCLocalAppMessageFactory.pairingIdentityExchangePayload(", in: source)
+        XCTAssertTrue(signal.contains("webRTCJoinBootstrapPayload(for: session)"))
+        XCTAssertTrue(pairing.contains("let localJoin = try await self.webRTCJoinBootstrapPayload(for: session)"))
+        XCTAssertTrue(pairing.contains("pairingKEMPublicKeys(fromLocalJoin: localJoin)"))
+        XCTAssertFalse(pairing.contains("CryptoProviderFactory.make("))
+        XCTAssertFalse(pairing.contains("pairingIdentityKEMPublicKeys(using:"))
     }
 
     func testQRCodeBootstrapUsesLongerStartupWindowsThanRuntimeHeartbeat() {
@@ -2308,8 +2335,8 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
         XCTAssertTrue(source.contains("return await waitForDecision(requestId: pendingRequest.id)"))
         XCTAssertTrue(source.contains("waitersByRequestId[requestId, default: [:]][waiterId] = DecisionWaiter("))
         XCTAssertTrue(source.contains("case .alwaysAllow, .reject:"))
-        XCTAssertTrue(source.contains("updatedPolicy[deviceId] = decision.rawValue"))
-        XCTAssertTrue(source.contains("guard await savePolicySnapshot(updatedPolicy) else { return .reject }"))
+        XCTAssertTrue(source.contains("policy[policyKey] = decision.rawValue"))
+        XCTAssertTrue(source.contains("guard await savePolicySnapshot(updatedPolicy) else { return false }"))
         XCTAssertTrue(source.contains("policyByDeviceId = updatedPolicy"))
     }
 
@@ -2516,7 +2543,7 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
         let crossNetworkConnectionViewSource = try readSource("Sources/SkyBridgeCompassApp/Views/CrossNetworkConnectionView.swift")
         let dashboardStoredProperties = try sourceSlice(
             from: "final class DashboardViewModel: ObservableObject",
-            to: "// MARK: - 初始化",
+            to: "func bootstrapConnectionPresentationBindings()",
             in: dashboardSource
         )
         let brandIconLoaderSource = try sourceSlice(
@@ -2541,7 +2568,7 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
         )
         let rootServicesContainerSource = try sourceSlice(
             from: "private struct RootAppServicesContainer: View",
-            to: "private struct PreferencesSceneContent: View",
+            to: "private struct RootContainerView: View",
             in: appSource
         )
         let rootContainerViewSource = try sourceSlice(
@@ -2872,7 +2899,8 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
         XCTAssertTrue(loopBody.contains("decodedFrameLen=\\(lastDecodedFrameLength"))
         XCTAssertTrue(loopBody.contains("driverState=\\(lastHandshakeDriverState"))
         XCTAssertTrue(loopBody.contains("lastEvent=\\(lastControlLoopEvent"))
-        XCTAssertTrue(loopBody.contains("lastRekey=\\(self.lastRekeyEvent ?? \"-\""))
+        XCTAssertTrue(loopBody.contains("rekey_observed=\\(rekeyObserved"))
+        XCTAssertFalse((loopBody.components(separatedBy: "let rekeyObserved =").last ?? "").contains("lastRekey=\\(self.lastRekeyEvent ?? \"-\""))
     }
 
     func testWebRTCPairingBootstrapReplyTaskIsOwnedCancelledAndErrorObservable() throws {
@@ -2880,7 +2908,7 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
             "Sources/SkyBridgeCore/RemoteConnection/CrossNetworkConnectionManager.swift"
         )
         let pairingCase = try sourceSlice(
-            from: "guard decision != PairingTrustApprovalService.Decision.reject else",
+            from: "let admission = handshakeState.pairingApproval.start(for: payload, comparison: comparison)",
             to: "case .heartbeat(let payload):",
             in: source
         )
@@ -2890,19 +2918,18 @@ final class CrossNetworkWebRTCHandshakeBootstrapTests: XCTestCase {
             in: source
         )
 
-        XCTAssertTrue(source.contains("var pairingBootstrapTask: Task<Void, Never>?"))
-        XCTAssertTrue(source.contains("var pairingBootstrapTaskToken: UUID?"))
-        XCTAssertTrue(source.contains("func isCurrentPairingBootstrapTaskOwner(_ taskToken: UUID) -> Bool"))
-        XCTAssertTrue(source.contains("pairingBootstrapTask?.cancel()\n        }"))
-        XCTAssertTrue(pairingCase.contains("pairingBootstrapTaskToken = nil"))
-        XCTAssertTrue(pairingCase.contains("let pairingTaskToken = UUID()"))
-        XCTAssertTrue(pairingCase.contains("guard isCurrentPairingBootstrapTaskOwner(pairingTaskToken)"))
-        XCTAssertTrue(pairingCase.contains("pairingBootstrapTask?.cancel()"))
-        XCTAssertTrue(
-            pairingCase.contains(
-                "pairingBootstrapTask = Task { @MainActor [weak self] in"
-            )
-        )
+        let decision = try XCTUnwrap(pairingCase.range(of: "await PairingTrustApprovalService.shared.decide("))
+        let ownerCheck = try XCTUnwrap(pairingCase.range(of: "guard transportIsCurrent()", range: decision.upperBound..<pairingCase.endIndex))
+        let rejection = try XCTUnwrap(pairingCase.range(of: "guard decision != .reject else", range: ownerCheck.upperBound..<pairingCase.endIndex))
+        let reservation = try XCTUnwrap(pairingCase.range(of: ".reserve(deviceIds:", range: rejection.upperBound..<pairingCase.endIndex))
+        XCTAssertTrue(pairingCase[reservation.upperBound...].contains(".commitAuthorityAndKEM("))
+        XCTAssertTrue(pairingCase.contains("handshakeState.pairingApproval.owns(pairingTaskToken)"))
+        XCTAssertTrue(pairingCase.contains("handshakeState.authenticatedRemoteAuthority == pairingAuthorityLease"))
+        XCTAssertTrue(pairingCase.contains("self.isCurrentWebRTCControlLoopSecureOwner("))
+        XCTAssertTrue(source.contains("handshakeState.pairingApproval.invalidate()"))
+        XCTAssertTrue(source.contains("if awaitingPairing, !WebRTCPairingApprovalGate.admitsWhilePending(msg) { continue }"))
+        XCTAssertTrue(source.contains("recordValidatedHeartbeat()\n                                            if awaitingPairing { continue }"))
+        XCTAssertTrue(source.contains("!controlRecord.handshakeState.pairingApproval.blocksBusiness"))
         XCTAssertTrue(pairingCase.contains("catch is CancellationError"))
         XCTAssertTrue(pairingCase.contains("appendWebRTCSessionDiagnostic("))
         XCTAssertTrue(pairingCase.contains("sendLocalPairingIdentityExchange("))

@@ -17,6 +17,23 @@ enum OnlineDeviceConnectionCoordinator {
         )
     }
 
+    /// Carry a discovery selection into Files only when the resulting authenticated
+    /// peer proves both identity fields from the selected row. Never infer it from
+    /// a display name, endpoint, or the fact that a single new session appeared.
+    @MainActor
+    static func connectForFileTransfer(to device: OnlineDevice) async throws -> FileTransferManager.Recipient? {
+        let selectedID = device.uniqueIdentifier
+        let expectedFingerprint = device.protocolFingerprint
+        try await connect(to: device)
+        try Task.checkCancellation()
+        guard let expectedFingerprint else { return nil }
+        let recipients = await FileTransferManager.shared.authenticatedRecipients()
+        let matches = recipients.filter {
+            $0.transport != .webRTC && $0.matchesAuthenticatedPeer(deviceID: selectedID, fingerprint: expectedFingerprint)
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     static func connect(
         to device: OnlineDevice,
         unifiedDeviceManager: UnifiedOnlineDeviceManager,

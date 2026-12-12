@@ -36,6 +36,7 @@ public struct DashboardView: View {
     @State private var enableAnimatedBackground = false
     @State private var enableWeatherEffects = false
     @State private var rainScene = WeatherRainScene()
+    @StateObject private var weatherInput = WeatherInteractionOwner(automaticallyStarts: false)
     @State private var showingQRScanner = false
     @State private var showingSettings = false
     @State private var showingDeviceDetail: DiscoveredDevice?
@@ -203,9 +204,6 @@ public struct DashboardView: View {
             if showingQRScanner {
                 showingQRScanner = false
             }
-            if selectedTab != .remote {
-                selectedTab = .remote
-            }
         }
         .onChange(of: crossNetworkManager.state) { _, newValue in
             // 扫码连接的失败弹窗由 handleScannedConnectLink 在 sheet 收起后单点呈现，这里不再插手，避免双重 present。
@@ -248,18 +246,20 @@ public struct QuantumGlassBackground: View {
     private let isHomeVisible: Bool
     private let glassRegions: [WeatherGlassRegion]
     private let rainScene: WeatherRainScene?
+    private let weatherInput: WeatherInteractionOwner?
 
     public init(
         enableAnimations: Bool = true,
         enableWeatherEffects: Bool = true,
         isHomeVisible: Bool = true,
-        glassRegions: [WeatherGlassRegion] = [], rainScene: WeatherRainScene? = nil
+        glassRegions: [WeatherGlassRegion] = [], rainScene: WeatherRainScene? = nil, weatherInput: WeatherInteractionOwner? = nil
     ) {
         self.enableAnimations = enableAnimations
         self.enableWeatherEffects = enableWeatherEffects
         self.isHomeVisible = isHomeVisible
         self.glassRegions = glassRegions
         self.rainScene = rainScene
+        self.weatherInput = weatherInput
     }
 
     public var body: some View {
@@ -333,9 +333,10 @@ public struct QuantumGlassBackground: View {
                 .ignoresSafeArea()
 
             // 4. Weather effects (independent lifecycle, must NOT be re-created per frame)
-            DashboardWeatherEffectsBackgroundLayer(
-                isActive: shouldRunWeatherEffects, glassRegions: glassRegions, rainScene: rainScene
-            )
+            if let weatherInput {
+                DashboardWeatherEffectsBackgroundLayer(isActive: shouldRunWeatherEffects, glassRegions: glassRegions,
+                                                       rainScene: rainScene, interaction: weatherInput.manager)
+            }
         }
         .id(animationPolicyGeneration)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name.NSProcessInfoPowerStateDidChange)) { _ in
@@ -508,12 +509,25 @@ private struct QuantumStarLayer: View {
                         enableAnimations: enableAnimatedBackground,
                         enableWeatherEffects: enableWeatherEffects,
                         isHomeVisible: selectedTab == .home,
-                        glassRegions: anchors.map { $0.resolve(in: geometry) }, rainScene: rainScene
+                        glassRegions: anchors.map { $0.resolve(in: geometry) }, rainScene: rainScene, weatherInput: weatherInput
                     )
                 }
                 .ignoresSafeArea()
             }
             .overlay { WeatherRainGlassOverlay(scene: rainScene).ignoresSafeArea() }
+            .coordinateSpace(name: "DashboardWeather")
+            .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("DashboardWeather"))
+                .onChanged { value in
+                    if weatherInput.manager.isStarted { weatherInput.manager.handleMouseMove(value.location) }
+                }
+                .onEnded { _ in weatherInput.manager.endPointerInteraction() })
+            .onContinuousHover(coordinateSpace: .named("DashboardWeather")) { phase in
+                guard weatherInput.manager.isStarted else { return }
+                switch phase {
+                case .active(let point): weatherInput.manager.handleMouseMove(point)
+                case .ended: weatherInput.manager.endPointerInteraction()
+                }
+            }
             .navigationTitle(dashboardTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -618,12 +632,6 @@ private struct QuantumStarLayer: View {
                         .foregroundStyle(LiquidGlass.supportingText)
                 }
 
-                if let primaryConnectionDetailText {
-                    Text(primaryConnectionDetailText)
-                        .font(.caption2)
-                        .foregroundStyle(LiquidGlass.supportingText)
-                        .lineLimit(1)
-                }
             }
             
             Spacer()
@@ -637,7 +645,7 @@ private struct QuantumStarLayer: View {
                     .foregroundStyle(securityBadgeColor.gradient)
                     .symbolRenderingMode(.multicolor)
                     .shadow(color: securityBadgeColor.opacity(0.4), radius: 5, x: 0, y: 0)
-                Text(securityBadge.label)
+                Text(securityBadge.userLabel)
                     .font(.caption2)
                     .fontWeight(.bold)
                     .foregroundColor(securityBadgeColor)
@@ -660,11 +668,8 @@ private struct QuantumStarLayer: View {
     }
 
     private var primaryConnectionStatusText: String {
-        viewModel.topConnectionPresentation.statusText
-    }
-
-    private var primaryConnectionDetailText: String? {
-        viewModel.topConnectionPresentation.detailText
+        let presentation = viewModel.topConnectionPresentation
+        return presentation.phase == .connected ? RuntimeLocalization.string("已连接") : presentation.statusText
     }
 
     internal enum SecurityBadgeTone: String, Equatable {
@@ -678,6 +683,13 @@ private struct QuantumStarLayer: View {
         let label: String
         let systemImage: String
         let tone: SecurityBadgeTone
+
+        var userLabel: String {
+            switch tone {
+            case .verifiedPQC, .classic: RuntimeLocalization.string("已加密")
+            case .pending, .offline: RuntimeLocalization.string(label)
+            }
+        }
     }
 
     internal static func securityBadgePresentation(
@@ -1068,7 +1080,7 @@ private struct QuantumStarLayer: View {
     // MARK: - Remote Tab
     
     private var remoteTab: some View {
-        RemoteDesktopView()
+        RemoteDesktopView(isSelectedTab: selectedTab == .remote)
     }
     
     // MARK: - Settings Tab
@@ -1348,7 +1360,6 @@ private struct QRCodeHubSheet: View {
     @State private var scannerSessionID = UUID()
     @State private var interactionState = QRCodeHubInteractionState()
     @State private var codeInput: String = ""
-    @State private var generatedCode: String = ""
     @State private var isGeneratingCode = false
     @State private var isPresentedInHierarchy = false
     @FocusState private var isCodeInputFocused: Bool
@@ -1536,7 +1547,7 @@ private struct QRCodeHubSheet: View {
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 24)
 
-                                Text(generatedCode.isEmpty ? (crossNetworkManager.localConnectionCode ?? RuntimeLocalization.string("未生成")) : generatedCode)
+                                Text(crossNetworkManager.localConnectionCode ?? RuntimeLocalization.string("未生成"))
                                     .font(.system(size: 34, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.cyan)
@@ -1553,9 +1564,7 @@ private struct QRCodeHubSheet: View {
                                 Task {
                                     isGeneratingCode = true
                                     defer { isGeneratingCode = false }
-                                    if let code = await crossNetworkManager.generateConnectionCode() {
-                                        generatedCode = code
-                                    }
+                                    await crossNetworkManager.generateConnectionCode()
                                 }
                             } label: {
                                 HStack(spacing: 8) {
@@ -1580,11 +1589,6 @@ private struct QRCodeHubSheet: View {
                         }
                         .scrollBounceBehavior(.basedOnSize)
                         .accessibilityIdentifier("dashboard.qr.code.root")
-                        .onAppear {
-                            if generatedCode.isEmpty, let existing = crossNetworkManager.localConnectionCode {
-                                generatedCode = existing
-                            }
-                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -199,6 +199,9 @@
 "❌ 扫描失败: \\(error.localizedDescription)" = "❌ 扫描失败: \\(error.localizedDescription)";
 "⏹️ 停止扫描" = "⏹️ 停止扫描";
 "已连接" = "已连接";
+"已加密" = "已加密";
+"待确认" = "待确认";
+"会话详情" = "会话详情";
 "已断开" = "已断开";
 "连接中" = "连接中";
 "受限" = "受限";
@@ -394,7 +397,7 @@
 "pairing.verification.help" = "请核对两台设备上的六位配对码。只有完全一致时才允许配对。";
 
 "pairing.candidate.waiting" = "等待另一台设备确认";
-"pairing.candidate.info" = "此处仅展示核对码，尚未授予信任。在另一台设备允许配对后，本设备会再请求你批准。";
+"pairing.candidate.info" = "请先在另一台设备上核对并确认这个号码。如果本机随后询问，请在这里确认同一个号码。";
 
 "fileTransfer.error.approvalDenied" = "接收设备未批准本次文件传输。";
 "fileTransfer.error.receiverUnavailable" = "接收设备暂时无法处理文件接收请求。请检查接收设备的连接和文件接收状态。";
@@ -535,3 +538,15 @@
 "audio.pcm.system.approval" = "仅允许这一次 PCM 系统播放。传输不增加有损编码，输出允许系统混音；不承诺从音乐原文件到扬声器逐样本一致。";
 "audio.pcm.system.playing" = "正在原样接收 PCM，并由系统播放。系统混音、音量和设备处理仍可能改变最终样本。关闭此窗口会停止播放。";
 "audio.pcm.system.format_mismatch" = "当前输出格式与收到的 PCM 不匹配。请在“音频 MIDI 设置”中选择匹配的采样率和声道，或更换输出设备后重新开始。";
+
+"pairing.number.unavailable" = "未能显示本次配对号码，请重新发起配对。";
+"pairing.number.matchOnce" = "号码一致，仅限本次";
+"pairing.number.matchRemember" = "号码一致并记住这台设备";
+"pairing.number.mismatch" = "号码不一致";
+"pairing.remember.device" = "记住这台设备";
+"pairing.remember.help" = "默认仅允许本次请求。记住后，本机可自动批准来自同一设备身份的同类请求。";
+"pairing.allow.legacy" = "允许配对";
+"pairing.confirm.match" = "号码一致，确认";
+"pairing.advanced.device" = "高级设备详情";
+"pairing.identity.fingerprint" = "身份指纹";
+"pairing.title" = "设备配对";

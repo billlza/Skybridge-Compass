@@ -76,7 +76,7 @@ public final class USBCConnectionManager: ObservableObject {
         var resumed = false
     }
 
-    private struct USBEnumerationSnapshot: Sendable {
+    struct USBEnumerationSnapshot: Sendable {
         let devices: [USBDeviceInfo]
         let processedCount: Int
     }
@@ -657,15 +657,19 @@ public final class USBCConnectionManager: ObservableObject {
         return try result.get()
     }
 
-    nonisolated private static func enumerateUSBDevicesByClassName(
-        _ className: String, includeInterfaceCapabilities: Bool = true
+    nonisolated static func enumerateUSBDevicesByClassName(
+        _ className: String, includeInterfaceCapabilities: Bool = true,
+        match: (CFDictionary, UnsafeMutablePointer<io_iterator_t>) -> kern_return_t = {
+            IOServiceGetMatchingServices(kIOMainPortDefault, $0, $1)
+        }
     ) throws -> USBEnumerationSnapshot {
         var iterator: io_iterator_t = 0
         guard let matching = IOServiceMatching(className) else { throw USBDeviceInventoryError.unavailable }
-        let result = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator)
+        let result = match(matching, &iterator)
         guard iterator != IO_OBJECT_NULL else {
-            if result != KERN_SUCCESS { throw USBDeviceInventoryError.native(operation: "matching-services", code: result) }
-            throw USBDeviceInventoryError.unavailable
+            guard result == KERN_SUCCESS else { throw USBDeviceInventoryError.native(operation: "matching-services", code: result) }
+            // IOKit returns a null iterator for a successful query with no matches.
+            return USBEnumerationSnapshot(devices: [], processedCount: 0)
         }
         return try withRegistryReference(iterator) {
             guard result == KERN_SUCCESS else { throw USBDeviceInventoryError.native(operation: "matching-services", code: result) }

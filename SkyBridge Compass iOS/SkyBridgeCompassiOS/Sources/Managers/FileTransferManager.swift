@@ -6,6 +6,7 @@
 // 与 macOS SkyBridge 完全兼容的传输协议
 //
 
+import enum SkyBridgeProtocolCore.FileTransferApprovalTiming
 import Foundation
 import Network
 import CryptoKit
@@ -291,7 +292,7 @@ public class FileTransferManager: ObservableObject {
             let transfer = FileTransfer(id: content.transferID, fileName: content.fileName,
                 fileSize: content.length, fileType: .audio, isIncoming: false, remotePeer: peerID)
             try await sendMetadata(metadata, securityContext: security,
-                requireAuthorization: requireSubmission, over: connection)
+                authorization: .init(check: requireSubmission), over: connection)
             try await sendFileInChunks(preparedSource: content.reader, transfer: transfer,
                 securityContext: security, over: connection, chunkSize: bytesPerChunk,
                 compression: nil, expectedFileHash: digest, requireAuthorization: requireSubmission,
@@ -495,7 +496,7 @@ public class FileTransferManager: ObservableObject {
                 transferStates[transfer.id]?.webRTCOutboundOperationToken = presentationOwner.token
                 webRTCOutboundOwner = presentationOwner
                 try requireCurrentWebRTCOutboundPresentationOwner(presentationOwner)
-                try await sendFileOverWebRTC(
+                let receipt = try await sendFileOverWebRTC(
                     from: url,
                     transfer: transfer,
                     metadata: state.metadata!,
@@ -503,6 +504,7 @@ public class FileTransferManager: ObservableObject {
                     owner: presentationOwner
                 )
                 try requireCurrentWebRTCOutboundPresentationOwner(presentationOwner)
+                try recordVerifiedOutgoingReceipt(receipt, for: transfer.id)
                 await completeTransfer(transfer.id, success: true)
                 SkyBridgeLogger.shared.info("✅ 文件发送完成(WebRTC)")
                 return
@@ -514,10 +516,12 @@ public class FileTransferManager: ObservableObject {
             // 这里尝试用发现管理器的最新记录补全（尤其是 `_skybridge-xfer._tcp`）。
             let resolvedDevice = resolveLatestTransferDevice(from: device)
 
-            let identityReceipt = try await ensureClassicTransferIdentityBridgeReady(for: resolvedDevice)
+            let (identityReceipt, preparation) = try await ensureClassicTransferIdentityBridgeReady(for: device)
 
             let endpoints = try await makeTransferEndpointCandidates(for: resolvedDevice)
-            try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(identityReceipt)
+            try await preparation.read {
+                try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(identityReceipt)
+            }
 
             let securityContext = try classicTransferSecurityContext(
                 peerContext: FileTransferPeerContext(
@@ -554,8 +558,11 @@ public class FileTransferManager: ObservableObject {
                   reader.metadata.contentSHA256.map({ String(format: "%02x", $0) }).joined() == fileHash else {
                 throw PreparedOutboundFileReadError.contentChanged
             }
-            try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(identityReceipt)
-            try requireCurrentApprovalSession(securityContext, transferID: transfer.id)
+            let metadataAuthorization = ClassicFileApprovalJournalReadiness.Submission(preparation: preparation) { [self] in
+                try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(identityReceipt)
+                try requireCurrentApprovalSession(securityContext, transferID: transfer.id)
+            }
+            try await metadataAuthorization.validate()
 
             let connection = try await createConnection(toAnyOf: endpoints)
             defer { connection.cancel() }
@@ -565,10 +572,7 @@ public class FileTransferManager: ObservableObject {
             try await sendMetadata(
                 state.metadata!,
                 securityContext: securityContext,
-                requireAuthorization: { [self] in
-                    try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(identityReceipt)
-                    try requireCurrentApprovalSession(securityContext, transferID: transfer.id)
-                },
+                authorization: metadataAuthorization,
                 over: connection
             )
 
@@ -594,8 +598,9 @@ public class FileTransferManager: ObservableObject {
             classicSource = nil // Closed before the completion frame is emitted.
 
             // 必须等待接收端“落盘回执”，否则不能标记发送成功
+            let receipt: TransferReceipt
             do {
-                _ = try await waitForTransferReceipt(
+                receipt = try await waitForTransferReceipt(
                     over: connection,
                     securityContext: securityContext,
                     expectedTransferId: transfer.id,
@@ -615,6 +620,9 @@ public class FileTransferManager: ObservableObject {
                 throw receiptError
             }
 
+            guard let receiptHash = receipt.fileHash else { throw FileTransferError.checksumMismatch }
+            try recordVerifiedOutgoingReceipt(.init(transferID: receipt.transferId, transport: .p2p,
+                receivedBytes: receipt.receivedBytes, sha256: receiptHash.lowercased()), for: transfer.id)
             confirmProductFileTransferIntegrityReceipt(for: transfer.id)
             // 完成传输
             await completeTransfer(transfer.id, success: true)
@@ -734,6 +742,18 @@ public class FileTransferManager: ObservableObject {
         let directIP = bestIPAddress(for: device)
         let resolvedIP = await resolveTransferIPAddress(for: device)
 
+        for endpoint in DeviceDiscoveryManager.instance.liveBonjourServiceEndpoints(
+            for: device,
+            serviceType: .skybridgeTransfer
+        ) {
+            appendTransferEndpoint(
+                endpoint,
+                provenance: .liveBrowser,
+                to: &endpoints,
+                seen: &seen
+            )
+        }
+
         if let port = explicitTransferPort {
             for ip in [directIP, resolvedIP]
                 .compactMap({ $0 })
@@ -747,18 +767,6 @@ public class FileTransferManager: ObservableObject {
                     seen: &seen
                 )
             }
-        }
-
-        for endpoint in DeviceDiscoveryManager.instance.liveBonjourServiceEndpoints(
-            for: device,
-            serviceType: .skybridgeTransfer
-        ) {
-            appendTransferEndpoint(
-                endpoint,
-                provenance: .liveBrowser,
-                to: &endpoints,
-                seen: &seen
-            )
         }
 
         if hasActivePeerSession, let port = explicitTransferPort {
@@ -950,14 +958,10 @@ public class FileTransferManager: ObservableObject {
 
     private func ensureClassicTransferIdentityBridgeReady(
         for device: DiscoveredDevice
-    ) async throws -> P2PPairingIdentityBootstrapReadinessReceipt {
+    ) async throws -> (P2PPairingIdentityBootstrapReadinessReceipt, ClassicFileApprovalJournalReadiness.OutboundPreparation) {
         let readiness: P2PPairingIdentityBootstrapReadinessResult
         do {
-            readiness = try await connectionManager.requestPairingIdentityExchangeBootstrapReadiness(
-                with: device,
-                requirement: .acceptedIdentity,
-                timeout: .seconds(6)
-            )
+            readiness = try await connectionManager.prepareFileTransferPairingIdentity(with: device)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -974,8 +978,18 @@ public class FileTransferManager: ObservableObject {
                 details: "当前认证会话的 pairing identity exchange 未在期限内确认，拒绝启动经典文件传输"
             )
         }
-        try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(receipt)
-        return receipt
+        if let selected = PeerIdentityAliasResolver.persistentDeviceId(from: device.id),
+           selected != PeerIdentityAliasResolver.persistentDeviceId(from: receipt.declaredDeviceId) {
+            throw P2PError.authenticatedIdentityMismatch
+        }
+        let preparation = ClassicFileApprovalJournalReadiness.OutboundPreparation { [connectionManager] in
+            // This validates the exact lease and authority evidence even while a writer owns the journal.
+            _ = try connectionManager.pairingIdentityBootstrapReceiptState(receipt)
+        }
+        try await preparation.read {
+            try connectionManager.requireCurrentPairingIdentityBootstrapReadiness(receipt)
+        }
+        return (receipt, preparation)
     }
 
     private func preferredTransferDevice(_ lhs: DiscoveredDevice, _ rhs: DiscoveredDevice) -> DiscoveredDevice {
@@ -986,6 +1000,7 @@ public class FileTransferManager: ObservableObject {
         for device: DiscoveredDevice,
         original: DiscoveredDevice
     ) -> Bool {
+        guard PeerIdentityAliasResolver.persistentDeviceId(from: original.id) == nil else { return false }
         if Self.hasExplicitLANTransferService(device) || device.fileTransferPort != nil {
             return false
         }
@@ -1173,7 +1188,7 @@ public class FileTransferManager: ObservableObject {
     }
 
     private func sanitizeAddress(_ raw: String?) -> String? {
-        ConnectableAddressCanonicalizer.connectionTarget(raw)
+        ConnectableAddressCanonicalizer.peerConnectionTarget(raw)
     }
 
     private func sendFileOverWebRTC(
@@ -1182,7 +1197,7 @@ public class FileTransferManager: ObservableObject {
         metadata: FileMetadata,
         to device: DiscoveredDevice,
         owner: WebRTCOutboundPresentationOwner
-    ) async throws {
+    ) async throws -> FileTransferReceiptEvidence {
         try requireCurrentWebRTCOutboundPresentationOwner(owner)
         // Use a smaller chunk size for DataChannel to keep per-message size stable.
         let dcChunkSize = min(64 * 1024, max(8 * 1024, metadata.chunkSize))
@@ -1237,7 +1252,7 @@ public class FileTransferManager: ObservableObject {
                 meta,
                 owner: owner.transportOwner,
                 expectedOperation: .metadataAck,
-                timeoutSeconds: 15
+                timeoutSeconds: FileTransferApprovalTiming.webRTCMetadataAckSeconds
             )
             try requireCurrentWebRTCOutboundPresentationOwner(owner)
             try ensureWebRTCTransferMayContinue(transferID: transfer.id)
@@ -1352,6 +1367,11 @@ public class FileTransferManager: ObservableObject {
             guard completionAck.fileSha256 == fileSha256 else {
                 throw FileTransferError.transferFailed("接收端落盘哈希不一致或缺少哈希回执")
             }
+            guard completionAck.op == .completeAck, completionAck.transferId == transfer.id,
+                  let receiptBytes = completionAck.receivedBytes, let receiptHash = completionAck.fileSha256,
+                  receiptHash.count == SHA256.byteCount else { throw FileTransferError.checksumMismatch }
+            return FileTransferReceiptEvidence(transferID: completionAck.transferId, transport: .webRTC,
+                receivedBytes: receiptBytes, sha256: receiptHash.map { String(format: "%02x", $0) }.joined())
         } catch {
             let operationError = error
             var reportedError: Error
@@ -1458,6 +1478,9 @@ public class FileTransferManager: ObservableObject {
                 )
                 throw FileTransferError.secureSessionRequired
             }
+            // Classic transfer MAC material is shared by both directions. A valid
+            // outgoing offer reflected onto our listener must not request approval.
+            try connectionManager.requireRemoteFileSender(metadata.senderDeviceId)
         } catch {
             let authenticationError = error as NSError
             SignedKEMRefreshSmokeStatusWriter.append(
@@ -1901,10 +1924,10 @@ public class FileTransferManager: ObservableObject {
     private func sendMetadata(
         _ metadata: FileMetadata,
         securityContext: ClassicTransferSecurityContext,
-        requireAuthorization: @escaping @MainActor () throws -> Void,
+        authorization: ClassicFileApprovalJournalReadiness.Submission,
         over connection: NWConnection
     ) async throws {
-        try requireAuthorization()
+        try await authorization.validate()
         guard let supportsApproval = securityContext.approvalCapability else {
             throw ClassicTransferApprovalError.capabilityEvidenceUnavailable
         }
@@ -1961,13 +1984,13 @@ public class FileTransferManager: ObservableObject {
             throw FileTransferError.invalidMetadata
         }
         let header = TransferHeader(type: .metadata, length: data.count)
-        try requireAuthorization()
-        try await sendData(header.encoded + data, over: connection, stage: "send_metadata", beforeSubmission: requireAuthorization)
+        try await authorization.validate()
+        try await sendData(header.encoded + data, over: connection, stage: "send_metadata", beforeSubmission: authorization)
         if let request = try approvalRequest(for: signedMetadata) {
             try await waitForFileApproval(request, securityContext: securityContext, from: connection,
-                requireAuthorization: requireAuthorization)
+                authorization: authorization)
         }
-        try requireAuthorization()
+        try await authorization.validate()
 
     }
 
@@ -1982,13 +2005,13 @@ public class FileTransferManager: ObservableObject {
         }
         let header = TransferHeader(type: .chunk, length: data.count)
         try requireAuthorization()
-        try await sendData(header.encoded + data, over: connection, stage: "send_chunk_\(chunk.index)", beforeSubmission: requireAuthorization)
+        try await sendData(header.encoded + data, over: connection, stage: "send_chunk_\(chunk.index)", beforeSubmission: .init(check: requireAuthorization))
     }
 
     /// 发送完成信号
     private func sendComplete(over connection: NWConnection, requireAuthorization: @escaping @MainActor () throws -> Void) async throws {
         let header = TransferHeader(type: .complete, length: 0)
-        try await sendData(header.encoded, over: connection, stage: "send_complete", beforeSubmission: requireAuthorization)
+        try await sendData(header.encoded, over: connection, stage: "send_complete", beforeSubmission: .init(check: requireAuthorization))
     }
 
     /// 发送接收端回执（落盘确认/失败原因）
@@ -2393,6 +2416,16 @@ public class FileTransferManager: ObservableObject {
         return header
     }
 
+    private func recordVerifiedOutgoingReceipt(_ receipt: FileTransferReceiptEvidence, for transferID: String) throws {
+        guard receipt.transferID == transferID,
+              let index = activeTransfers.firstIndex(where: { $0.id == transferID && !$0.isIncoming }),
+              activeTransfers[index].fileSize == receipt.receivedBytes else {
+            throw FileTransferError.invalidTransferState
+        }
+        activeTransfers[index].verifiedOutgoingReceipt = receipt
+        activeTransfers[index].receiptDeliveryStatus = .delivered
+    }
+
     private func logClassicReceiptPhase(
         _ phase: String,
         transferId _: String,
@@ -2605,7 +2638,7 @@ public class FileTransferManager: ObservableObject {
     /// 发送数据
     private func sendData(
         _ data: Data, over connection: NWConnection, stage: String = "send_data",
-        beforeSubmission: (@MainActor () throws -> Void)? = nil
+        beforeSubmission: ClassicFileApprovalJournalReadiness.Submission? = nil
     ) async throws {
         // 上传限速（KB/s），0 表示不限制
         let kbps = SettingsManager.instance.fileTransferUploadLimitKBps
@@ -2978,7 +3011,7 @@ public class FileTransferManager: ObservableObject {
         try await sendData(
             TransferHeader(type: .approval, length: payload.count).encoded + payload,
             over: connection, stage: "send_approval",
-            beforeSubmission: { [self] in
+            beforeSubmission: .init { [self] in
                 try requireCurrentFileApproval(decision, securityContext: securityContext, transferID: metadata.transferId)
             }
         )
@@ -2987,9 +3020,9 @@ public class FileTransferManager: ObservableObject {
     private func waitForFileApproval(
         _ request: ClassicTransferApprovalRequest,
         securityContext: ClassicTransferSecurityContext, from connection: NWConnection,
-        requireAuthorization: @escaping @MainActor () throws -> Void
+        authorization: ClassicFileApprovalJournalReadiness.Submission
     ) async throws {
-        try requireAuthorization()
+        try await authorization.validate()
         let bytes = try await receiveData(length: 8, from: connection, timeout: ClassicTransferApprovalContract.responseHeaderTimeoutSeconds, stage: "approval_header")
         guard let header = TransferHeader.decode(from: bytes), header.type == .approval,
               header.length > 0, header.length <= ClassicTransferApprovalContract.maximumPayloadBytes else { throw FileTransferError.invalidMetadata }
@@ -2999,7 +3032,7 @@ public class FileTransferManager: ObservableObject {
             ClassicFileApprovalDiagnostics.recordReceivedRefusal(reason)
             throw ClassicTransferApprovalError.refused(reason)
         }
-        try requireAuthorization()
+        try await authorization.validate()
     }
 
     private func metadataAuthenticationInput(_ metadata: FileMetadata) throws -> Data {
@@ -3086,7 +3119,7 @@ public class FileTransferManager: ObservableObject {
         _ data: Data,
         over connection: NWConnection,
         stage: String,
-        beforeSubmission: (@MainActor () throws -> Void)? = nil
+        beforeSubmission: ClassicFileApprovalJournalReadiness.Submission? = nil
     ) async throws {
         let operation = ClassicTransferSendOperation()
         let timeoutTask = Task.detached(priority: .utility) {
@@ -3114,14 +3147,8 @@ public class FileTransferManager: ObservableObject {
         defer { timeoutTask.cancel() }
 
         try await withTaskCancellationHandler(operation: {
-            try await withCheckedThrowingContinuation { continuation in
-                operation.install(continuation)
+            let submit = {
                 guard !operation.isCompleted else { return }
-                do { try beforeSubmission?() }
-                catch {
-                    if operation.fail(error) { connection.cancel() }
-                    return
-                }
                 connection.send(content: data, completion: .contentProcessed { error in
                     if let error {
                         let mappedError = FileTransferError.networkStageFailed(
@@ -3137,6 +3164,14 @@ public class FileTransferManager: ObservableObject {
                     }
                 })
             }
+            do {
+                if let beforeSubmission { try await beforeSubmission.perform(submit) }
+                else { try Task.checkCancellation(); submit() }
+            } catch {
+                if operation.fail(error) { connection.cancel() }
+            }
+            // A synchronous completion, cancellation or timeout is retained for a late waiter.
+            try await withCheckedThrowingContinuation { operation.install($0) }
         }, onCancel: {
             if operation.fail(FileTransferError.transferCancelled) {
                 connection.cancel()

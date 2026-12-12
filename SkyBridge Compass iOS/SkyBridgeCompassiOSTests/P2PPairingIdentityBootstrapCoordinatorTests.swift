@@ -214,6 +214,92 @@ final class P2PPairingIdentityBootstrapCoordinatorTests: XCTestCase {
         XCTAssertEqual(source.receiptCount, 0)
     }
 
+
+    @MainActor
+    func testFirstFileSubmissionWaitsForActiveIdentityWriterAndUsesOriginalReceiptOnce() async throws {
+        let store = PairingAcceptanceJournalStore(journalURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let permit = try PairingIdentityAuthorityMutationBarrier.acquire(transactionID: UUID(), ownerNonce: UUID(), journalStore: store)
+        defer { PairingIdentityAuthorityMutationBarrier.release(permit) }
+        let waiting = expectation(description: "File reached the original lease while its identity is committing")
+        var observedWait = false
+        let source = BootstrapSource()
+        source.recoveryReady = false
+        var submissions = 0
+        let preparation = ClassicFileApprovalJournalReadiness.OutboundPreparation {
+            if !observedWait { observedWait = true; waiting.fulfill() }
+        }
+        let authorization = ClassicFileApprovalJournalReadiness.Submission(preparation: preparation) {
+            guard source.recoveryReady else { throw P2PError.authenticatedIdentityMismatch }
+        }
+        let firstSend = Task { try await authorization.perform { submissions += 1 } }
+        await fulfillment(of: [waiting], timeout: 1)
+        XCTAssertEqual(submissions, 0)
+        source.recoveryReady = true
+        PairingIdentityAuthorityMutationBarrier.release(permit)
+        try await firstSend.value
+        XCTAssertEqual(submissions, 1)
+    }
+
+    @MainActor
+    func testFirstFileSubmissionRejectsChangedSessionDuringCommitAndAnOrphanedJournal() async throws {
+        let store = PairingAcceptanceJournalStore(journalURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let permit = try PairingIdentityAuthorityMutationBarrier.acquire(transactionID: UUID(), ownerNonce: UUID(), journalStore: store)
+        defer { PairingIdentityAuthorityMutationBarrier.release(permit) }
+        let waiting = expectation(description: "Original peer and session checked while busy")
+        var observedWait = false
+        let source = BootstrapSource()
+        var submissions = 0
+        let preparation = ClassicFileApprovalJournalReadiness.OutboundPreparation {
+            guard source.isCurrent else { throw P2PError.staleConnectionIncarnation }
+            if !observedWait { observedWait = true; waiting.fulfill() }
+        }
+        let authorization = ClassicFileApprovalJournalReadiness.Submission(preparation: preparation) {}
+        let firstSend = Task { try await authorization.perform { submissions += 1 } }
+        await fulfillment(of: [waiting], timeout: 1)
+        source.isCurrent = false
+        do {
+            try await firstSend.value
+            XCTFail("Replacement session must never inherit the file")
+        } catch P2PError.staleConnectionIncarnation {}
+        PairingIdentityAuthorityMutationBarrier.release(permit)
+
+        let orphan = ClassicFileApprovalJournalReadiness.Submission(preparation: .init(validateOwner: {})) {
+            throw P2PError.pairingIdentityExchangeUnavailable(reason: "unrecovered test journal")
+        }
+        do {
+            try await orphan.perform { submissions += 1 }
+            XCTFail("Finishing a wait must never admit an unrecovered journal")
+        } catch P2PError.pairingIdentityExchangeUnavailable {}
+        XCTAssertEqual(submissions, 0)
+    }
+
+    @MainActor
+    func testFileIdentityWaitBudgetExpiryAndCancellationNeverSubmit() async throws {
+        let store = PairingAcceptanceJournalStore(journalURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let permit = try PairingIdentityAuthorityMutationBarrier.acquire(transactionID: UUID(), ownerNonce: UUID(), journalStore: store)
+        defer { PairingIdentityAuthorityMutationBarrier.release(permit) }
+        var submissions = 0
+        let expired = ClassicFileApprovalJournalReadiness.Submission(preparation: .init(budget: .zero, validateOwner: {})) {}
+        do {
+            try await expired.perform { submissions += 1 }
+            XCTFail("A busy writer cannot replenish an expired file budget")
+        } catch AuthorityBoundPairingIdentityPersistenceError.transactionInProgress {}
+        let waiting = expectation(description: "Cancelled before metadata is submitted")
+        var observedWait = false
+        let preparation = ClassicFileApprovalJournalReadiness.OutboundPreparation {
+            if !observedWait { observedWait = true; waiting.fulfill() }
+        }
+        let authorization = ClassicFileApprovalJournalReadiness.Submission(preparation: preparation) {}
+        let cancelled = Task { try await authorization.perform { submissions += 1 } }
+        await fulfillment(of: [waiting], timeout: 1)
+        cancelled.cancel()
+        do {
+            try await cancelled.value
+            XCTFail("Cancellation must stop the original submission")
+        } catch is CancellationError {}
+        XCTAssertEqual(submissions, 0)
+    }
+
 }
 
 @MainActor

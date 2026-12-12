@@ -90,7 +90,7 @@
 "sidebar.settings" = "Settings";
 
 /* Quantum */
-"quantum.title" = "Quantum Communication";
+"quantum.title" = "Post-Quantum Security";
 "quantum.subtitle" = "Integrated into File Transfer & Remote Desktop";
 
 /* Dashboard Stats */
@@ -180,6 +180,13 @@
 
 /* Settings */
 "settings.header.title" = "Settings";
+"settings.detail.background" = "Startup & Background";
+"settings.detail.connections" = "Bandwidth & Connections";
+"settings.detail.devices" = "Clipboard & Device Alerts";
+"settings.detail.transfers" = "Transfer Preferences";
+"settings.detail.permissions" = "System Permissions";
+"settings.detail.advanced" = "Weather & SSH";
+"settings.detail.about" = "About SkyBridge";
 "settings.tab.general" = "General";
 "settings.tab.network" = "Network";
 "settings.tab.devices" = "Devices";
@@ -285,6 +292,13 @@
 "discovery.mode.subtitle.connectionCode" = "Short-Lived Code";
 
 /* Cloud Link Section */
+"discovery.icloud.status.idle" = "Not refreshed";
+"discovery.icloud.status.unavailable" = "iCloud list unavailable";
+"discovery.icloud.identityUnavailable" = "macOS has not provided SkyBridge with an iCloud identity. Open System Settings → Apple Account → iCloud, follow the instructions there, then refresh here.";
+"discovery.icloud.missingEntitlement" = "This build lacks the signing entitlement for the SkyBridge iCloud list.";
+"discovery.icloud.accountChanged" = "The iCloud account on this Mac has changed. Refresh after iCloud finishes switching accounts.";
+"discovery.icloud.syncUnavailable" = "iCloud could not sync SkyBridge device records. Check your iCloud service status, then refresh.";
+"discovery.icloud.publishUnavailable" = "SkyBridge could not publish this Mac’s device record.";
 "discovery.icloud.status.syncing" = "Syncing...";
 "discovery.icloud.status.synced" = "Synced";
 "discovery.icloud.noDevices.title" = "No Devices Found";
@@ -915,7 +929,7 @@
 "monitor.action.stop" = "Stop Monitoring";
 "monitor.waiting.cpuStable" = "Waiting for CPU load to stabilize...";
 "monitor.waiting.tip" = "Monitoring will start automatically once load stabilizes\n(about 10–15 seconds)";
-"monitor.helper.suggest" = "Enable Advanced Monitoring (admin required) to access GPU power/temperature/fan data.";
+"monitor.helper.suggest" = "Some sensors are unavailable to this account. The optional authorized helper can query additional supported sensors.";
 "monitor.helper.enable" = "Enable Advanced Monitoring…";
 "monitor.helper.uninstall.tip" = "You can uninstall the elevated Helper to restore defaults.";
 "monitor.helper.uninstall" = "Uninstall Helper…";
@@ -1366,3 +1380,81 @@
 "audio.pcm.system.approval" = "Allow this PCM system playback only. Transport adds no lossy encoding; output permits system mixing. This does not promise sample identity from the original music file to the speakers.";
 "audio.pcm.system.playing" = "Receiving unchanged PCM for system playback. System mixing, volume and device processing may still alter final samples. Closing this window stops playback.";
 "audio.pcm.system.format_mismatch" = "The current output format does not match the received PCM. Select a matching sample rate and channel configuration in Audio MIDI Setup, or choose another output and start again.";
+
+// Recipient selection and file delivery receipts
+"fileTransfer.batch.possiblyDelivered" = "The recipient may already have this file";
+"fileTransfer.batch.retryConfirmed" = "I checked. Send it again";
+"fileTransfer.batch.checkReceiptFirst" = "Check the recipient’s history first. Sending again may create a duplicate.";
+"fileTransfer.batch.transferStatus" = "Transfer status";
+"fileTransfer.batch.invitation" = "Use a QR or connection code";
+"fileTransfer.batch.recipient" = "Recipient";
+"fileTransfer.batch.ready" = "Secure connection ready";
+"fileTransfer.batch.disconnected" = "Connection ended. Reconnect to the same device.";
+"fileTransfer.batch.hideList" = "Hide devices";
+"fileTransfer.batch.chooseDevice" = "Choose a device";
+"fileTransfer.batch.changeConnection" = "Choose connection";
+"fileTransfer.batch.chooseNearby" = "Choose a nearby device to connect securely, or use a connection code.";
+"fileTransfer.batch.authenticated" = "Securely connected";
+"fileTransfer.batch.nearby" = "Nearby devices";
+"fileTransfer.batch.chooseAuthenticated" = "Choose the connected device to receive your files.";
+"fileTransfer.batch.connecting" = "Connecting…";
+"fileTransfer.batch.connect" = "Connect";
+"fileTransfer.batch.lan" = "Local network";
+"fileTransfer.batch.remote" = "Remote connection";
+"fileTransfer.batch.checkedReceipt" = "I checked the recipient’s history…";
+"fileTransfer.batch.clearPending" = "Clear pending files";
+"fileTransfer.batch.regularFilesOnly" = "Choose files to send. To send a folder, compress it to ZIP and select the archive.";
+"fileTransfer.batch.dropFailed" = "The dropped file could not be read.";
+"fileTransfer.batch.localNetworkPermission" = "Allow SkyBridge in System Settings → Privacy & Security → Local Network.";
+"fileTransfer.batch.secureConnectionLost" = "The secure session ended. Reconnect to the same device.";
+"fileTransfer.batch.refreshOriginal" = "Open SkyBridge on the original device and check the recipient list again.";
+"fileTransfer.batch.interrupted" = "Transfer interrupted. Check the original device’s connection and receipts.";
+"fileTransfer.batch.folderContents" = "Choose files from a folder";
+"fileTransfer.batch.resumeTo" = "Resume to %@";
+"fileTransfer.batch.resumeProgress" = "%@ was sent before the interruption. The transfer will continue from the position confirmed by the receiver.";
+"fileTransfer.batch.sendTo" = "Send to %@ (%ld files)";
+"fileTransfer.batch.sending" = "Sending %@ · %ld receipts received";
+"fileTransfer.batch.received" = "%@ confirmed receipt of %ld files";
+"fileTransfer.batch.noReceipt" = "No receipt for %@";
+"fileTransfer.batch.stopped" = "Stopped sending %@";
+"fileTransfer.batch.retained" = "%ld confirmed. Pending files are kept here until you send them.";
+"fileTransfer.batch.returnToFiles" = "Return to file transfer";
+"fileTransfer.batch.advancedConnection" = "Advanced connection details";
+"fileTransfer.batch.identityConflict" = "The device identity differs from the saved record. Verify both devices again. Your files are still queued.";
+"fileTransfer.batch.incompatible" = "The devices have no shared secure connection mode. Check advanced connection settings on both devices.";
+"fileTransfer.batch.unreachable" = "The device cannot be reached. Open SkyBridge on it or use a connection code.";
+"fileTransfer.batch.cancelled" = "Connection cancelled. Your files are still queued.";
+"fileTransfer.batch.verificationFailed" = "Could not verify the secure connection. Check the pairing prompts on both devices.";
+"fileTransfer.batch.noReceiveChannel" = "Connected to %@. This connection has no verified file receiving channel yet. You can try a connection code. Your files stay queued.";
+
+"monitor.live.title" = "Live monitor";
+"monitor.live.summary" = "System resources, network traffic and hardware sensors";
+"monitor.live.noSample" = "No reading yet";
+"monitor.live.cpuInterval" = "Usage over the sampling interval";
+"monitor.live.memory" = "Memory used";
+"monitor.live.disk" = "Disk usage";
+"monitor.live.volume" = "Volume containing your home folder";
+"monitor.live.throughput" = "Network throughput";
+"monitor.live.primary" = "Default IPv4 / IPv6 interfaces, by direction";
+"monitor.live.thermalPressure" = "Thermal pressure";
+"monitor.live.resources" = "Resource status";
+"monitor.live.thresholds" = "Uses your CPU, memory and disk thresholds plus system pressure";
+"monitor.live.memoryPressure" = "Memory pressure";
+"monitor.live.memoryPressureSource" = "Reported by the macOS kernel";
+"monitor.live.normal" = "Normal";
+"monitor.live.elevated" = "Elevated";
+"monitor.live.critical" = "Critical";
+"monitor.live.dieTemperature" = "Chip temperatures";
+"monitor.live.temperatureSource" = "CPU and GPU temperature sensors";
+"monitor.live.fans" = "Fan speeds";
+"monitor.live.fanSource" = "Measured revolutions per minute";
+"monitor.live.traffic" = "Download and upload";
+"monitor.live.power" = "Chip power";
+"monitor.live.powerSource" = "Component power reported by hardware counters";
+"monitor.live.trend" = "Trend";
+"monitor.live.exceeded" = "Alert threshold reached";
+"monitor.live.within" = "Within thresholds";
+"monitor.live.paused" = "Paused";
+"monitor.live.start" = "Start monitoring";
+"monitor.live.firstSample" = "Waiting for the first sample";
+"monitor.live.optionalService" = "Optional sensor service…";

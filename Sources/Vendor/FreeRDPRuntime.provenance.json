@@ -3,12 +3,12 @@
     "dylibs": {
       "file_count": 6,
       "path": "Sources/Vendor/FreeRDPDylibs",
-      "tree_sha256": "5ffa4021cacced7ad47b7f4d579b025d3b85d7be97a73ddab868042886c7c736"
+      "tree_sha256": "8b21d5679a1d3b7d97a44aaabf73094013478d2783c125808d3927bb806b9d0c"
     },
     "headers": {
-      "file_count": 262,
+      "file_count": 270,
       "path": "Sources/Vendor/FreeRDPHeaders",
-      "tree_sha256": "d94362cc3baa671fcafe5d3fe22a4aefdf5411bfe9bbeab7564566d246dc141e"
+      "tree_sha256": "ae0bf2d14eb44545a60d76415a741d1fec241276ec623628c0141abeaba179da"
     },
     "licenses": {
       "file_count": 8,
@@ -33,8 +33,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "c7baf0dee694e0b5ee78c881b66b562182e0d724e2719f672cecbcffec9a4827",
-      "size": 5030496
+      "sha256": "f144f40d881134fd29f88fbe6b68954548d32ea73fa80869cc5f3fc5ec1308ac",
+      "size": 5207248
     },
     {
       "architectures": [
@@ -46,6 +46,9 @@
         "@loader_path/libcrypto.4.dylib",
         "/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon",
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        "/System/Library/Frameworks/VideoToolbox.framework/Versions/A/VideoToolbox",
+        "/System/Library/Frameworks/CoreMedia.framework/Versions/A/CoreMedia",
+        "/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo",
         "@loader_path/libwinpr3.dylib",
         "/usr/lib/libSystem.B.dylib"
       ],
@@ -57,8 +60,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "7fc0f3cf326ba9683de9e4659c0e23cc00cc0cf09b14ea812730a5dc3c7123ba",
-      "size": 2196912
+      "sha256": "ddbb511cba51c93a28bb460221dba0e9d4e5889a73be896bc82af44a041ffec2",
+      "size": 2310064
     },
     {
       "architectures": [
@@ -76,8 +79,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "d3f61ddfeb1ee9325b0448083948bc62c024ccb319bb0e5d6af16b234ec8fb05",
-      "size": 142112
+      "sha256": "360dd784d5280fa3394c5a38bf591389b341f24e3a192fef66a9131f232f155b",
+      "size": 160096
     },
     {
       "architectures": [
@@ -96,8 +99,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "da749f6cacf2553f1fddbf35a8ad7e4e9c45576c502d686e47febd35e11bd058",
-      "size": 1017712
+      "sha256": "eeda63b1a1e0c11db04e03ee00a001f92cbe1996e0af8d61382137abb617a7f5",
+      "size": 1119872
     },
     {
       "architectures": [
@@ -115,8 +118,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "1cfe966659055422b03055296a615c92d521648e18171a48ca177472705b874c",
-      "size": 146848
+      "sha256": "3a2c4f47e98a65b14826d90ab731471cb5cbb2d4ffc8e777a05cb6707ead315d",
+      "size": 181360
     },
     {
       "architectures": [
@@ -129,6 +132,8 @@
         "@loader_path/libcrypto.4.dylib",
         "@loader_path/libjansson.4.dylib",
         "/usr/lib/libSystem.B.dylib",
+        "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit",
+        "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
         "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
         "/usr/lib/libobjc.A.dylib"
       ],
@@ -140,8 +145,8 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "d538b3c286fe71b518e1ea1dbc283962c8f17423a8c11eade89843cf51559bb0",
-      "size": 947648
+      "sha256": "2bea3fd2d0b1a1a0f1a33c9d4fe73764e6cee78e782aa667ad0ad5dfb408a348",
+      "size": 1038176
     }
   ],
   "build": {
@@ -163,12 +168,12 @@
       "fdk_aac": "disabled",
       "feature_scope": "freerdp-core-winpr-software-gdi-bgra-classic-bitmap-nscodec-basic-input-no-client-common-no-channel-plugins",
       "freerdp_3x_deprecated": "disabled",
-      "freerdp_local_patch_sha256": "48f7bf519a230a01ab25f178ff00968e78066511b76fb9db6f1a35a8691262f3",
+      "freerdp_local_patch_sha256": "b2acd5b5198b35bfa0203dcd0f6e70f1102e6c899248fa397151fd86eb6ba179",
       "freerdp_test_scope": "winpr-synch-all",
       "jansson_local_patch_sha256": "eb7c26d605d020c60c9f25b62b43b0e229e12f0953b0fd0ba9b995026415b2a8",
       "linkage": "dynamic",
       "openssl_abi": "4",
-      "openssl_local_patch_sha256": "4e3c460e9b7f0619c80ae02bba2800ef172e4fdba07bf0b97144311774b7fb7b",
+      "openssl_local_patch_sha256": "272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014",
       "openssl_sonames": "libssl.4.dylib;libcrypto.4.dylib",
       "openssl_test_harness_jobs": "1",
       "pcsc": "disabled",
@@ -179,46 +184,46 @@
       "runtime_remotefx": "disabled",
       "smartcard": "disabled",
       "source_revision": "embedded-and-verified",
-      "uriparser_local_patch_sha256": "65f13fb1c134ae4b06f1022d080f04124f592bf47317c389b345d948b612dca9",
+      "uriparser_local_patch_sha256": "dbec236472468d7d13c41e926798abce553b5390f6b9254cb8d87410fa09a50b",
       "warning_suppressions": "forbidden",
       "winpr_3x_deprecated": "disabled"
     },
     "recipe": "Scripts/build_freerdp_dylibs.sh",
-    "recipe_sha256": "e03236db392423dc2b8ca965eda8725e230a7f77b665137a61a9b81556f07a92",
+    "recipe_sha256": "595a4b45f1d40e03a0b46429df9923cc47a12e6a329902e45e19f94de5f7d8ac",
     "toolchain": {
-      "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
-      "cmake": "cmake version 4.3.3",
-      "macos_sdk": "26.5",
+      "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+      "cmake": "cmake version 4.4.5",
+      "macos_sdk": "27.2",
       "ninja": "1.13.2",
-      "xcode": "Xcode 26.6; Build version 17F113"
+      "xcode": "Xcode 27.2; Build version 27B52"
     }
   },
   "family": "freerdp-runtime",
   "native_dependency_lock": {
     "family": "freerdp-runtime",
-    "family_sha256": "7568e24d0c40df62ef032475f37d3071f295cc2a2ac567a2ad00110c8c4341af",
+    "family_sha256": "12c68d6c3b4dfbddce33df62429b3fbb1ad48e5c34b4a223e8065dd18d36d69f",
     "path": "Config/native-dependencies.lock.json",
     "schema_version": 2
   },
   "schema_version": 2,
   "sources": [
     {
-      "commit": "6b107f0aadbabc47941c5a5b893b88c01792af6d",
-      "git_tree": "fd0ebd1311aad2111b96f49945af81d26fda8cb0",
+      "commit": "65bcca1913a28cbdd7eb913599f692bd2b707991",
+      "git_tree": "3d599d68c60947f1228bafc94245505fb87770c2",
       "name": "freerdp",
-      "ref": "3.30.0",
+      "ref": "3.33.1",
       "repository": "https://github.com/FreeRDP/FreeRDP.git",
-      "source_archive_sha256": "6bb30fd22f359124d60b839cba6b7b7aa4f5f56b00d6703a439332cc4d484354",
-      "version": "3.30.0"
+      "source_archive_sha256": "ddcd9763a95f76c8c48cec074c78993d17bbf6219c420975b90d79b225ce11bc",
+      "version": "3.33.1"
     },
     {
-      "commit": "1e963a8680ec78ad2072792c7a1a71f3c530bd2e",
-      "git_tree": "6b7ac39dd2fb86943398c625a90dd13662f46196",
+      "commit": "2f4e3a5fec05394068cfa7379890ab552483a8a6",
+      "git_tree": "c5418fec4da52e7ac2c89f593b9ecb260c4b3fee",
       "name": "openssl",
-      "ref": "openssl-4.0.1",
+      "ref": "openssl-4.1.0",
       "repository": "https://github.com/openssl/openssl.git",
-      "source_archive_sha256": "f682b3dbe3410a67c1f742c3088e549ec99066cb526cf77dba3c7921a1578a6d",
-      "version": "4.0.1"
+      "source_archive_sha256": "31ba0b0cc0fe38b7c26ce558ff92e03db386e75b8aba0ed10f044ffb2420cd89",
+      "version": "4.1.0"
     },
     {
       "commit": "dbb5fb3636e155fccfce4cd215de752779bd6971",
@@ -230,22 +235,22 @@
       "version": "2.15.1"
     },
     {
-      "commit": "9b2bed92f5deecf740819f9bf27724bee2fe9c12",
-      "git_tree": "c1743fa4db3b5531fbff7df0d2c8e5357c458b83",
+      "commit": "fe754ef0d62c882747222c4455cb028b03dca33b",
+      "git_tree": "854fa334e397223a50ffb64ea12f9922f75fa4b3",
       "name": "uriparser",
-      "ref": "uriparser-1.0.2",
+      "ref": "uriparser-1.0.3",
       "repository": "https://github.com/uriparser/uriparser.git",
-      "source_archive_sha256": "53ac88ba224509bee94a937d1fe001c6374ef11fb3ba4571e9fd7b0b009cbbd9",
-      "version": "1.0.2"
+      "source_archive_sha256": "bc1278a144973a2d586822619b0ea81c07458d45a454e7ed3d72f7cfa301c02b",
+      "version": "1.0.3"
     },
     {
-      "commit": "52eb8108c5bdec04579160ae17225d66034bd723",
-      "git_tree": "ad23b2ceac4a6eef2278c48545b62ffc1f0c134a",
+      "commit": "063de7e9578f82b369302001269680b4b1553359",
+      "git_tree": "22ba34626d4cffc7ca30cfc9989cd76159041563",
       "name": "googletest",
-      "ref": "v1.17.0",
+      "ref": "v1.18.0",
       "repository": "https://github.com/google/googletest.git",
-      "source_archive_sha256": "3a8fea2f310f73e090dbf10dc16260ab959cccf77bc5482f453d1f4bc3af4bcb",
-      "version": "1.17.0"
+      "source_archive_sha256": "080653414b45e6dbe93380c3a65a2c6a6cbf376f9dbc488587c78d73d1b05b77",
+      "version": "1.18.0"
     }
   ]
 }

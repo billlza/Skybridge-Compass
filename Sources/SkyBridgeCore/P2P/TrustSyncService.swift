@@ -1324,12 +1324,22 @@ public final class TrustSyncService: ObservableObject {
  // MARK: - Singleton
     
  /// 共享实例
-    public static let shared = TrustSyncService()
+    public static let shared: TrustSyncService = {
+#if DEBUG || SKYBRIDGE_TESTING
+        if KeychainManager.useInMemoryKeychain { return TrustSyncService(initialRecordsForTesting: []) }
+#endif
+        return TrustSyncService()
+    }()
     
  // MARK: - Constants
     
     private enum KeychainConstants {
-        static let service = "com.skybridge.p2p.trust"
+        static let service: String = {
+#if DEBUG || SKYBRIDGE_TESTING
+            if KeychainManager.useInMemoryKeychain { return "com.skybridge.tests.trust.\(UUID())" }
+#endif
+            return "com.skybridge.p2p.trust"
+        }()
         static let recordPrefix = "trust_record_"
         static let syncEnabled = "sync_enabled"
     }
@@ -1343,6 +1353,14 @@ public final class TrustSyncService: ObservableObject {
         encoder.dateEncodingStrategy = .millisecondsSince1970
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
+#if DEBUG || SKYBRIDGE_TESTING
+        if KeychainManager.useInMemoryKeychain {
+            return CodablePersistenceStore(
+                location: .protectedApplicationSupport(path: "Trust/\(KeychainConstants.service).json"),
+                rootDirectoryName: "SkyBridgeStateTests", encoder: encoder, decoder: decoder
+            )
+        }
+#endif
         return CodablePersistenceStore(
             location: .protectedApplicationSupport(
                 path: "P2PTrust/fallback-records.json",
@@ -1424,6 +1442,10 @@ public final class TrustSyncService: ObservableObject {
         loadAttemptGeneration &+= 1
         initialLoadTask = Task { @MainActor in .success(()) }
         updateActiveTrustRecordsFromCache()
+    }
+
+    var usesIsolatedTestKeychain: Bool {
+        usesInMemoryPersistenceForTesting && KeychainConstants.service.hasPrefix("com.skybridge.tests.")
     }
 
     func requireInitialLoadForTesting() async throws {
@@ -3539,6 +3561,9 @@ public final class TrustSyncService: ObservableObject {
     }
 
     private func loadAllFromKeychain() throws -> [TrustRecord] {
+#if DEBUG || SKYBRIDGE_TESTING
+        if usesInMemoryPersistenceForTesting { return Array(localCache.values) }
+#endif
         let items = try Self.keychainTrustItems(service: KeychainConstants.service)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
@@ -3692,7 +3717,8 @@ public final class TrustSyncService: ObservableObject {
         )
     }
 
-    func setInMemoryPersistenceForTesting(_ enabled: Bool) {
+    func setInMemoryPersistenceForTesting(_ requested: Bool) {
+        let enabled = requested || (self === Self.shared && KeychainManager.useInMemoryKeychain)
         if enabled, !usesInMemoryPersistenceForTesting {
             initialLoadTaskBeforeInMemoryTesting = initialLoadTask
             isLocalStoreAvailableBeforeInMemoryTesting = isLocalStoreAvailable

@@ -13,30 +13,30 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/Scripts/qperiapt_install_transaction.sh"
 
-QPERIAPT_RELEASE_TAG="v0.1.5"
+QPERIAPT_RELEASE_TAG="v0.2.0"
 QPERIAPT_RELEASE_BASE_URL="https://github.com/billlza/q-periapt/releases/download/${QPERIAPT_RELEASE_TAG}"
 QPERIAPT_RELEASE_DIR="${QPERIAPT_RELEASE_DIR:-}"
-QPERIAPT_BUILD_ROOT="${QPERIAPT_BUILD_ROOT:-$ROOT_DIR/.build/qperiapt-abi2-v0.1.5-release}"
+QPERIAPT_BUILD_ROOT="${QPERIAPT_BUILD_ROOT:-$ROOT_DIR/.build/qperiapt-abi2-v0.2.0-release}"
 
-QPERIAPT_ZIP_SHA256="362233caa8f5e08230c370f75c09f6c0add9f0563e3eb9b0d9c51b525982bc70"
-QPERIAPT_MANIFEST_SHA256="7c6fcc566c4043a5dc7516d6387d77986eee60ba7e81f6c53541521ac8fac4ad"
-QPERIAPT_DISTRIBUTION_SHA256="40507cc4267e2a556007524e02b3b33d2f91fcf070b6f503e5c3a92cebd5e1fe"
-QPERIAPT_SUMS_SHA256="861dada90cf480bb9a1d1bf56d7fd09df470e1ef7e555a5cc65d06713aa18816"
-QPERIAPT_HEADER_SHA256="4a9d92c5eca4b9330da340ec8d07b2e578aea3e143890b34b8f25f7e91743e66"
-QPERIAPT_ABI_CONTRACT_SHA256="9247195c3a3fa3c9303c72f2065e9324f38e4c94787d5a1cec09bf538c999848"
-QPERIAPT_SOURCE_COMMIT="2b9c485f6c72f99b4cb8942269063692f3f2498e"
+QPERIAPT_ZIP_SHA256="6a1847df8d7fc76892769a5fd92655eeda571dc224d53da483fddc66e2f3397b"
+QPERIAPT_MANIFEST_SHA256="d7f2ed5c2530f641b205c966eb5197b4371543ac7d8223d04f2791eb49671151"
+QPERIAPT_DISTRIBUTION_SHA256="9037068a49f503da76934a02d58a486e0d92208fe5cd9cea100a79fe2a9b8343"
+QPERIAPT_SUMS_SHA256="59a576cf8c826cb3bcc658f0b5d789a73ed2cac3a4026b3b2ea018f771e4856e"
+QPERIAPT_HEADER_SHA256="c316764d94970649d5bc8d613352ea2a5abc13a1c282466fa05d7e43e590d8ed"
+QPERIAPT_ABI_CONTRACT_SHA256="f39be62e663e95291d37f0acdb5aa0f2375cdee3e93ac6de0cef322c287e9836"
+QPERIAPT_SOURCE_COMMIT="af4618c8065d7133adfb86e1d116577089161ff0"
 QPERIAPT_TEAM_ID="YKUPL7Z869"
 QPERIAPT_AUTHORITY="Developer ID Application: Zi ang Li (YKUPL7Z869)"
-QPERIAPT_CDHASH="56cfc7e48166865d4719d773d6418fda3aad4175"
+QPERIAPT_CDHASH="568abf095818dd6f1353bfcf8dfdcd7f73da1ace"
 
-MAC_LIBRARY_SHA256="786ba548b1051e67a8408a42e5502adc3420405dfd928403b694ed002cc48f21"
-IOS_LIBRARY_SHA256="2b5acc096d3f4acbcf393f12b96b83d8d6e6b29f5c69171d6c6f64d66e577289"
-IOS_SIM_LIBRARY_SHA256="42070a0f975cb3cd6b991f5bd1bd1a01c1eacc1f1c047579188ef3d82016707a"
+MAC_LIBRARY_SHA256="2c46dd5d37024ef5d0132480b880750c929af20ec9c60ce80ebdb3b0ce1ad6ce"
+IOS_LIBRARY_SHA256="4d54fc608d986f25eee3a63816c815790548ff4a3f607ac7809bcb4c9bb69b2c"
+IOS_SIM_LIBRARY_SHA256="f10c5f664b9fc491e97b15f654bbbf7addb8503199f82802c11e5b94e0dac0e6"
 LIB_NAME="libq_periapt_ffi_abi2.a"
 
 FINAL_OUT="$ROOT_DIR/Sources/Vendor/qperiapt.xcframework"
 CQPERIAPT_HEADER_OUT="$ROOT_DIR/Sources/CQPeriapt/include/q_periapt.h"
-PROVENANCE_SOURCE="$ROOT_DIR/VendorProvenance/QPeriapt/abi2-v0.1.5.json"
+PROVENANCE_SOURCE="$ROOT_DIR/VendorProvenance/QPeriapt/abi2-v0.2.0.json"
 TRANSACTION_JOURNAL="$ROOT_DIR/.build/qperiapt-vendor-install-transaction"
 
 DOWNLOAD_DIR="$QPERIAPT_BUILD_ROOT/release"
@@ -118,6 +118,7 @@ prepare_release_dir() {
 
   mkdir -p "$DOWNLOAD_DIR"
   download_release_asset CQPeriapt.xcframework.zip
+  download_release_asset QPeriapt-Swift-SDK-0.2.0.zip
   download_release_asset MANIFEST.json
   download_release_asset APPLE_DISTRIBUTION.json
   download_release_asset SHA256SUMS
@@ -128,6 +129,9 @@ validate_release_metadata() {
   require_sha256 "$DOWNLOAD_DIR/MANIFEST.json" "$QPERIAPT_MANIFEST_SHA256"
   require_sha256 "$DOWNLOAD_DIR/APPLE_DISTRIBUTION.json" "$QPERIAPT_DISTRIBUTION_SHA256"
   require_sha256 "$DOWNLOAD_DIR/SHA256SUMS" "$QPERIAPT_SUMS_SHA256"
+
+  require_sha256 "$ROOT_DIR/Sources/SkyBridgeQPeriaptRuntime/Resources/Q-Periapt-0.2.0-notices.zip" \
+    "abe80e6b9610307ab0a08dea191db65766cf82965a13871e5b043c133bacaf13"
 
   (
     cd "$DOWNLOAD_DIR"
@@ -150,8 +154,8 @@ manifest = json.loads(pathlib.Path(manifest_path).read_text(encoding="utf-8"))
 distribution = json.loads(pathlib.Path(distribution_path).read_text(encoding="utf-8"))
 
 expected_manifest = {
-    "schema_version": 5,
-    "version": "0.1.5",
+    "schema_version": 6,
+    "version": "0.2.0",
     "git_commit": source_commit,
 }
 for key, expected in expected_manifest.items():
@@ -159,24 +163,24 @@ for key, expected in expected_manifest.items():
         raise SystemExit(f"MANIFEST.json {key} mismatch")
 if manifest.get("abi", {}).get("major") != 2:
     raise SystemExit("MANIFEST.json ABI major is not 2")
-if manifest.get("abi", {}).get("export_count") != 9:
-    raise SystemExit("MANIFEST.json export count is not 9")
+if manifest.get("abi", {}).get("export_count") != 51:
+    raise SystemExit("MANIFEST.json export count is not 51")
 if manifest.get("abi", {}).get("contract_sha256") != abi_sha:
     raise SystemExit("MANIFEST.json ABI contract hash mismatch")
 if manifest.get("artifacts", {}).get("xcframework_zip", {}).get("sha256") != zip_sha:
     raise SystemExit("MANIFEST.json XCFramework hash mismatch")
 release_identity = manifest.get("release_identity", {})
-if release_identity.get("tag") != "v0.1.5" or release_identity.get("revision") != "r1":
+if release_identity.get("tag") != "v0.2.0" or release_identity.get("revision") != "r1":
     raise SystemExit("MANIFEST.json release identity mismatch")
 
-if distribution.get("schema_version") != 3:
+if distribution.get("schema_version") != 4:
     raise SystemExit("APPLE_DISTRIBUTION.json schema mismatch")
 if distribution.get("source_commit") != source_commit:
     raise SystemExit("APPLE_DISTRIBUTION.json source commit mismatch")
 if distribution.get("artifact", {}).get("sha256") != zip_sha:
     raise SystemExit("APPLE_DISTRIBUTION.json artifact hash mismatch")
 distribution_identity = distribution.get("release_identity", {})
-if distribution_identity.get("tag") != "v0.1.5" or distribution_identity.get("revision") != "r1":
+if distribution_identity.get("tag") != "v0.2.0" or distribution_identity.get("revision") != "r1":
     raise SystemExit("APPLE_DISTRIBUTION.json release identity mismatch")
 signature = distribution.get("origin_signature", {}).get("signature", {})
 if signature.get("team_id") != team_id or signature.get("strict_verification") is not True:
@@ -210,11 +214,11 @@ expected = {
     "CQPeriapt.xcframework/ios-arm64_x86_64-simulator/Headers/module.modulemap",
     "CQPeriapt.xcframework/ios-arm64_x86_64-simulator/Headers/q_periapt.h",
     "CQPeriapt.xcframework/ios-arm64_x86_64-simulator/libq_periapt_ffi_abi2.a",
-    "CQPeriapt.xcframework/macos-arm64_x86_64/",
-    "CQPeriapt.xcframework/macos-arm64_x86_64/Headers/",
-    "CQPeriapt.xcframework/macos-arm64_x86_64/Headers/module.modulemap",
-    "CQPeriapt.xcframework/macos-arm64_x86_64/Headers/q_periapt.h",
-    "CQPeriapt.xcframework/macos-arm64_x86_64/libq_periapt_ffi_abi2.a",
+    "CQPeriapt.xcframework/macos-arm64/",
+    "CQPeriapt.xcframework/macos-arm64/Headers/",
+    "CQPeriapt.xcframework/macos-arm64/Headers/module.modulemap",
+    "CQPeriapt.xcframework/macos-arm64/Headers/q_periapt.h",
+    "CQPeriapt.xcframework/macos-arm64/libq_periapt_ffi_abi2.a",
 }
 
 with zipfile.ZipFile(archive) as bundle:
@@ -224,7 +228,7 @@ with zipfile.ZipFile(archive) as bundle:
         missing = sorted(expected.difference(names))
         extra = sorted(set(names).difference(expected))
         raise SystemExit(f"unexpected XCFramework archive shape; missing={missing}, extra={extra}")
-    if sum(entry.file_size for entry in entries) != 81_488_898:
+    if sum(entry.file_size for entry in entries) != 41_309_205:
         raise SystemExit("unexpected XCFramework uncompressed size")
     for entry in entries:
         path = pathlib.PurePosixPath(entry.filename)
@@ -241,53 +245,8 @@ with zipfile.ZipFile(archive) as bundle:
 PY
 }
 
-declared_qperiapt_symbols() {
-  python3 - "$1" <<'PY'
-import pathlib
-import re
-import sys
-
-source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="strict")
-symbols = set(re.findall(
-    r"\b(?:const\s+char\s*\*|u?int(?:32|64)_t|uintptr_t)\s*"
-    r"(q_periapt_[A-Za-z0-9_]+)\s*\(",
-    source,
-))
-print("\n".join(sorted(symbols)))
-PY
-}
-
-expected_qperiapt_symbols() {
-  printf '%s\n' \
-    q_periapt_abi_version \
-    q_periapt_decapsulate \
-    q_periapt_decision_from_signed_policy \
-    q_periapt_encapsulate \
-    q_periapt_fixed_suite_id \
-    q_periapt_fixed_suite_id_len \
-    q_periapt_generate_keypair \
-    q_periapt_status_name \
-    q_periapt_version
-}
-
-exported_qperiapt_symbols() {
-  "$LLVM_NM" --defined-only "$1" 2>/dev/null \
-    | awk '{ symbol = $NF; sub(/^_/, "", symbol); if (symbol ~ /^q_periapt_[A-Za-z0-9_]+$/) print symbol }' \
-    | LC_ALL=C sort -u
-}
-
 assert_exact_symbols() {
-  local header="$1"
-  local library="$2"
-  local expected declared exported
-  expected="$(expected_qperiapt_symbols)"
-  declared="$(declared_qperiapt_symbols "$header")"
-  exported="$(exported_qperiapt_symbols "$library")" \
-    || fail "Failed to inspect Q-Periapt symbols: $library"
-  [[ "$declared" == "$expected" ]] \
-    || fail "Q-Periapt header does not declare the frozen ABI2 exact-nine symbol set"
-  [[ "$exported" == "$expected" ]] \
-    || fail "Q-Periapt library does not export the frozen ABI2 exact-nine symbol set: $library"
+  python3 "$ROOT_DIR/Scripts/verify_qperiapt_exports.py" "$LLVM_NM" "$1" "$2"
 }
 
 assert_header_contract() {
@@ -305,6 +264,8 @@ assert_header_contract() {
     "#define Q_PERIAPT_MLKEM768_CT_LEN 1088" \
     "#define Q_PERIAPT_X25519_LEN 32" \
     "#define Q_PERIAPT_SECRET_LEN 32" \
+    "uint32_t q_periapt_abi_version(void)" \
+    "const char *q_periapt_fixed_suite_id(void)" \
     "int32_t q_periapt_decision_from_signed_policy(" \
     "int32_t q_periapt_generate_keypair(" \
     "int32_t q_periapt_encapsulate(" \
@@ -339,7 +300,7 @@ with pathlib.Path(sys.argv[1]).open("rb") as stream:
 expected = {
     "ios-arm64": ("ios", None, ["arm64"]),
     "ios-arm64_x86_64-simulator": ("ios", "simulator", ["arm64", "x86_64"]),
-    "macos-arm64_x86_64": ("macos", None, ["arm64", "x86_64"]),
+    "macos-arm64": ("macos", None, ["arm64"]),
 }
 libraries = info.get("AvailableLibraries")
 if not isinstance(libraries, list) or len(libraries) != 3:
@@ -396,7 +357,7 @@ assert_original_release() {
   grep -Fq "Timestamp=" <<<"$details" \
     || fail "Q-Periapt signature has no secure timestamp"
   assert_info_plist "$xcframework/Info.plist"
-  assert_slice_contract "$xcframework" macos-arm64_x86_64 "$MAC_LIBRARY_SHA256" "arm64 x86_64"
+  assert_slice_contract "$xcframework" macos-arm64 "$MAC_LIBRARY_SHA256" "arm64"
   assert_slice_contract "$xcframework" ios-arm64 "$IOS_LIBRARY_SHA256" "arm64"
   assert_slice_contract "$xcframework" ios-arm64_x86_64-simulator "$IOS_SIM_LIBRARY_SHA256" "arm64 x86_64"
 }
@@ -410,7 +371,7 @@ assert_derivative() {
     || fail "SkyBridge derivative must not contain module.modulemap"
   cmp -s "$PROVENANCE_SOURCE" "$xcframework/SkyBridgeQPeriaptProvenance.json" \
     || fail "SkyBridge derivative provenance is missing or changed"
-  assert_slice_contract "$xcframework" macos-arm64_x86_64 "$MAC_LIBRARY_SHA256" "arm64 x86_64"
+  assert_slice_contract "$xcframework" macos-arm64 "$MAC_LIBRARY_SHA256" "arm64"
   assert_slice_contract "$xcframework" ios-arm64 "$IOS_LIBRARY_SHA256" "arm64"
   assert_slice_contract "$xcframework" ios-arm64_x86_64-simulator "$IOS_SIM_LIBRARY_SHA256" "arm64 x86_64"
 }
@@ -432,7 +393,7 @@ rm -rf "$STAGED_OUT/_CodeSignature"
 cp "$PROVENANCE_SOURCE" "$STAGED_OUT/SkyBridgeQPeriaptProvenance.json"
 assert_derivative "$STAGED_OUT"
 
-CANONICAL_HEADER="$STAGED_OUT/macos-arm64_x86_64/Headers/q_periapt.h"
+CANONICAL_HEADER="$STAGED_OUT/macos-arm64/Headers/q_periapt.h"
 
 qperiapt_transaction_begin \
   "$TRANSACTION_JOURNAL" \

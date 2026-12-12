@@ -185,9 +185,9 @@ grep -Fq 'qperiapt_transaction_install_all' "$BUILD_SCRIPT" \
   || fail "build script does not install through the transaction"
 grep -Fq 'qperiapt_transaction_commit' "$BUILD_SCRIPT" \
   || fail "build script does not commit the transaction"
-grep -Fq 'QPERIAPT_RELEASE_TAG="v0.1.5"' "$BUILD_SCRIPT" \
+grep -Fq 'QPERIAPT_RELEASE_TAG="v0.2.0"' "$BUILD_SCRIPT" \
   || fail "build script lost the immutable ABI2 release tag"
-grep -Fq 'QPERIAPT_SOURCE_COMMIT="2b9c485f6c72f99b4cb8942269063692f3f2498e"' "$BUILD_SCRIPT" \
+grep -Fq 'QPERIAPT_SOURCE_COMMIT="af4618c8065d7133adfb86e1d116577089161ff0"' "$BUILD_SCRIPT" \
   || fail "build script lost the pinned ABI2 source commit"
 grep -Fq "require_sha256 \"${LITERAL_DOLLAR}DOWNLOAD_DIR/CQPeriapt.xcframework.zip\" \"${LITERAL_DOLLAR}QPERIAPT_ZIP_SHA256\"" "$BUILD_SCRIPT" \
   || fail "build script lost the release archive hash gate"
@@ -198,7 +198,7 @@ grep -Fq 'validate_archive_shape' "$BUILD_SCRIPT" \
 grep -Fq "assert_original_release \"${LITERAL_DOLLAR}ORIGINAL_XCFRAMEWORK\"" "$BUILD_SCRIPT" \
   || fail "build script lost the upstream Developer ID verification gate"
 grep -Fq 'assert_exact_symbols' "$BUILD_SCRIPT" \
-  || fail "build script lost the ABI2 exact-nine symbol gate"
+  || fail "build script lost the ABI2 release export-set gate"
 grep -Fq "assert_derivative \"${LITERAL_DOLLAR}STAGED_OUT\"" "$BUILD_SCRIPT" \
   || fail "build script lost the transformed derivative validation gate"
 

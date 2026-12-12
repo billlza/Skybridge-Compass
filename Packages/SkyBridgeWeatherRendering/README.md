@@ -1,6 +1,6 @@
-# Cloud weather rendering
+# Dashboard weather rendering
 
-macOS and iOS share the same Metal cloud field, density atlas and native surface. The macOS weather adapter supplies its performance configuration, scene state and clear interaction; the iOS dashboard supplies its weather snapshot and existing accessibility, thermal and power policy. Other weather conditions keep their existing renderers.
+macOS and iOS use the same dashboard weather scenes. Clear sky, snow and fog reuse the desktop Canvas geometry and motion. Cloud, rain, storm, haze and the translucent fog backdrop use bundled Metal programs. Both platforms classify provider reports with `DashboardWeatherCondition` and apply their dashboard visibility, accessibility, power and interaction policies.
 
 `CinematicCloudView` renders an opaque sky with linear-light scattering and explicit sRGB display output. Intensity, wind and quality accept finite values and clamp them to 0...1. `isAnimating: false` preserves a static frame and redraws only when the viewport or visual parameters change. The caller owns scene/power policy; the native surface owns cadence and releases its drawable on dismantling.
 

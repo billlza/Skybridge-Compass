@@ -1275,7 +1275,7 @@ contains_literal "$host_bundle_prepare_body" '[[ ! -d "$source_bound_session_fra
   || fail "product-identity helper must reject a missing or symlinked BoundSessionFFI framework"
 contains_literal "$host_bundle_prepare_body" '[[ ! -x "$source_bound_session_framework/BoundSessionFFI" || \' \
   || fail "product-identity helper must require a non-symlinked BoundSessionFFI executable"
-contains_literal "$host_bundle_prepare_body" 'skybridge_assert_webrtc_m150_framework "$source_webrtc_framework"' \
+contains_literal "$host_bundle_prepare_body" 'skybridge_assert_locked_webrtc_framework "$source_webrtc_framework"' \
   || fail "product-identity helper must allow only the approved contained WebRTC framework binary"
 script_has_literal 'source "$ROOT_DIR/Scripts/skybridge_core_resource_bundle_helpers.sh"' \
   || fail "product-identity helper must source the shared Core resource bundle normalizer"

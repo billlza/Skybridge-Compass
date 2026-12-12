@@ -467,9 +467,10 @@ final class P2PDiscoveryBootstrapControlTests: XCTestCase {
         XCTAssertTrue(source.contains(
             "let refreshEndpoints = Self.prioritizingProvenEndpoint(\n                identityBinding.endpoint"
         ))
-        XCTAssertTrue(source.contains("return try PQCModePolicyStore.standard.withCurrent(modePolicy) { exchange.endpoint }"))
+        XCTAssertTrue(source.contains("return try PQCModePolicyStore.standard.withCurrent(modePolicy) {\n            VerifiedLANRefresh(endpoint: exchange.endpoint"))
+        XCTAssertTrue(source.contains("let provenPreflightEndpoint = refresh?.endpoint"))
         XCTAssertTrue(source.contains(
-            "let provenPreflightEndpoint = try await ensureStrictPQCOutboundPreflightReady("
+            "let refresh = try await ensureStrictPQCOutboundPreflightReady("
         ))
         XCTAssertTrue(source.contains(
             "endpointAttempts = Self.prioritizingProvenEndpoint(\n            provenPreflightEndpoint"

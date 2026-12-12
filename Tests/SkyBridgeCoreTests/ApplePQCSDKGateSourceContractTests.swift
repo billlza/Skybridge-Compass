@@ -310,7 +310,7 @@ final class ApplePQCSDKGateSourceContractTests: XCTestCase {
         XCTAssertTrue(contract.contains("q_periapt_fixed_suite_id()"))
         XCTAssertTrue(contract.contains("Q-Periapt C ABI mismatch"))
         XCTAssertTrue(contract.contains("Q-Periapt header changed the frozen SkyBridge ABI2 PolicyBound contract"))
-        XCTAssertTrue(contract.contains("expectedRuntimeVersion = \"0.1.5\""))
+        XCTAssertTrue(contract.contains("expectedRuntimeVersion = \"0.2.0\""))
 
         let provider = try readSource("Sources/SkyBridgeCore/P2P/Providers/QPeriaptCryptoProvider.swift")
         XCTAssertTrue(provider.contains("QPeriaptNativeAdapter(session: session)"))
@@ -353,11 +353,12 @@ final class ApplePQCSDKGateSourceContractTests: XCTestCase {
         XCTAssertTrue(buildScript.contains("q_periapt_abi_version"))
         XCTAssertTrue(buildScript.contains("q_periapt_fixed_suite_id"))
         XCTAssertTrue(buildScript.contains("Q_PERIAPT_POLICY_DECISION_LEN 40"))
-        XCTAssertTrue(buildScript.contains("QPERIAPT_RELEASE_TAG=\"v0.1.5\""))
-        XCTAssertTrue(buildScript.contains("QPERIAPT_SOURCE_COMMIT=\"2b9c485f6c72f99b4cb8942269063692f3f2498e\""))
+        XCTAssertTrue(buildScript.contains("QPERIAPT_RELEASE_TAG=\"v0.2.0\""))
+        XCTAssertTrue(buildScript.contains("QPERIAPT_SOURCE_COMMIT=\"af4618c8065d7133adfb86e1d116577089161ff0\""))
         XCTAssertTrue(buildScript.contains("QPERIAPT_ZIP_SHA256="))
-        XCTAssertTrue(buildScript.contains("declared_qperiapt_symbols"))
-        XCTAssertTrue(buildScript.contains("frozen ABI2 exact-nine symbol set"))
+        XCTAssertTrue(buildScript.contains("verify_qperiapt_exports.py"))
+        let exportVerifier = try readSource("Scripts/verify_qperiapt_exports.py")
+        XCTAssertTrue(exportVerifier.contains("ed5845661ad54fa37b4fc7b143cb833471bcfbd5d08a8b368b808c68b5ed2e39"))
         XCTAssertTrue(buildScript.contains("module.modulemap"))
         XCTAssertTrue(buildScript.contains("linked .a bytes remain exact"))
         XCTAssertTrue(
@@ -885,10 +886,10 @@ final class ApplePQCSDKGateSourceContractTests: XCTestCase {
         XCTAssertTrue(
             audioBridgeBody.contains(#"["-I", webRTCAudioDeviceHeaderOverlayPath]"#)
                 && audioBridgeBody.contains(#".when(platforms: [.macOS])"#),
-            "Only the Objective-C audio-device bridge should receive the reviewed M150 RTCAudioDevice header overlay."
+            "Only the Objective-C audio-device bridge should receive the reviewed M158 RTCAudioDevice header overlay."
         )
         XCTAssertTrue(
-            manifest.contains(#"let webRTCAudioDeviceHeaderOverlayPath = "\(packageRootPath)/Sources/Vendor/WebRTCM150AudioDeviceHeader""#)
+            manifest.contains(#"let webRTCAudioDeviceHeaderOverlayPath = "\(packageRootPath)/Sources/Vendor/WebRTCAudioDeviceHeader""#)
         )
         XCTAssertFalse(
             manifest.contains("webRTCHeadersIncludePath"),
@@ -899,7 +900,7 @@ final class ApplePQCSDKGateSourceContractTests: XCTestCase {
             let body = try packageManifestTargetBody(targetName, in: manifest)
             XCTAssertFalse(
                 body.contains("webRTCAudioDeviceHeaderOverlayPath"),
-                "\(targetName) must consume the M150 framework headers directly instead of inheriting the audio-device-only overlay."
+                "\(targetName) must consume the M158 framework headers directly instead of inheriting the audio-device-only overlay."
             )
         }
 
@@ -979,7 +980,10 @@ final class ApplePQCSDKGateSourceContractTests: XCTestCase {
         )
         XCTAssertTrue(manifest.contains(#"metalResource("Rendering/WeatherShaders.metal")"#))
         XCTAssertTrue(manifest.contains(#"metalResource("Rendering/Metal4Shaders.metal")"#))
-        XCTAssertTrue(manifest.contains(#"metalResource("GlobalHazeShaders.metal")"#))
+        let weatherPackage = try readSource("Packages/SkyBridgeWeatherRendering/Package.swift")
+        XCTAssertTrue(weatherPackage.contains(#".copy("ShaderAssets")"#))
+        let fogProgram = try readSource("Packages/SkyBridgeWeatherRendering/Sources/SkyBridgeWeatherRendering/ShaderAssets/GlobalHazeShaders.metal")
+        XCTAssertTrue(fogProgram.contains("globalHazeFragmentShader"))
     }
 
     func testReleasePackagingGatesMatchCopiedCoreMetalResourcePolicy() throws {

@@ -27,16 +27,26 @@ public enum NebulaConfigurationResolver {
     }
 
     public static func resolve(bundle: Bundle = .main) -> ResolvedConfiguration? {
+        resolve(bundle: bundle, loadStoredConfiguration: KeychainManager.shared.retrieveNebulaConfig)
+    }
+
+    static func resolve(
+        bundle: Bundle,
+        loadStoredConfiguration: () throws -> KeychainManager.NebulaConfig
+    ) -> ResolvedConfiguration? {
+        let stored = try? loadStoredConfiguration()
         var sources: [String] = []
 
         guard let baseURL = resolvedValue(
             forKey: "NEBULA_BASE_URL",
+            storedValue: stored?.baseURL,
             bundle: bundle,
             sources: &sources,
             validator: isValidBaseURL
         ),
         let clientId = resolvedValue(
             forKey: "NEBULA_CLIENT_ID",
+            storedValue: stored?.clientId,
             bundle: bundle,
             sources: &sources
         ) else {
@@ -45,6 +55,7 @@ public enum NebulaConfigurationResolver {
 
         let clientSecret = resolvedValue(
             forKey: "NEBULA_CLIENT_SECRET",
+            storedValue: stored?.clientSecret,
             bundle: bundle,
             sources: &sources
         )
@@ -67,11 +78,12 @@ public enum NebulaConfigurationResolver {
 
     private static func resolvedValue(
         forKey key: String,
+        storedValue: String?,
         bundle: Bundle,
         sources: inout [String],
         validator: (String) -> Bool = { !$0.isEmpty }
     ) -> String? {
-        if let value = normalizedKeychainValue(forKey: key),
+        if let value = normalized(storedValue),
            !isPlaceholder(value, forKey: key),
            validator(value) {
             appendSource("Keychain", to: &sources)
@@ -100,23 +112,6 @@ public enum NebulaConfigurationResolver {
         }
 
         return nil
-    }
-
-    private static func normalizedKeychainValue(forKey key: String) -> String? {
-        guard let config = try? KeychainManager.shared.retrieveNebulaConfig() else {
-            return nil
-        }
-
-        switch key {
-        case "NEBULA_BASE_URL":
-            return normalized(config.baseURL)
-        case "NEBULA_CLIENT_ID":
-            return normalized(config.clientId)
-        case "NEBULA_CLIENT_SECRET":
-            return normalized(config.clientSecret)
-        default:
-            return nil
-        }
     }
 
     private static func normalizedEnvironmentValue(forKey key: String) -> String? {

@@ -19,6 +19,16 @@ import XCTest
 
 @MainActor
 final class FileTransferLANRoutePolicyTests: XCTestCase {
+    func testNewFileTransferUsesCanonicalWireUUIDAndPreservesExistingID() throws {
+        let transfer = FileTransfer(fileName: "wire.bin", fileSize: 7, fileType: .other,
+                                    isIncoming: false, remotePeer: "peer")
+        XCTAssertEqual(try XCTUnwrap(UUID(uuidString: transfer.id)).uuidString.lowercased(), transfer.id)
+        let previousID = "85D64646-09C6-4B96-AC14-AD906DE32B3F"
+        let existing = FileTransfer(id: previousID, fileName: "old.bin", fileSize: 7,
+                                    fileType: .other, isIncoming: false, remotePeer: "peer")
+        XCTAssertEqual(existing.id, previousID)
+    }
+
     func testReceiptWaitTransportAmbiguityIsTypedWithoutMaskingSecurityFailures() {
         let headerTimeout = ClassicTransferDeliveryConfirmationPolicy.normalizedReceiptWaitError(
             FileTransferError.receiptWaitFailed(stage: .headerTimeout, details: nil)
@@ -66,6 +76,20 @@ final class FileTransferLANRoutePolicyTests: XCTestCase {
 
         XCTAssertEqual(decoded.receiptDeliveryStatus, .unknown)
         XCTAssertEqual(decoded.localPath, transfer.localPath)
+    }
+
+    func testVerifiedWebRTCReceiptSurvivesHistoryAndLegacyCompletionDoesNotAcquireAHash() throws {
+        var transfer = FileTransfer(id: "receipt", fileName: "return.bin", fileSize: 397313,
+                                    status: .completed, isIncoming: false, remotePeer: "Samsung",
+                                    receiptDeliveryStatus: .delivered)
+        let legacy = try JSONEncoder().encode(transfer)
+        XCTAssertNil(try JSONDecoder().decode(FileTransfer.self, from: legacy).verifiedOutgoingReceipt)
+        let receipt = FileTransferReceiptEvidence(transferID: transfer.id, transport: .webRTC,
+                                                  receivedBytes: transfer.fileSize, sha256: String(repeating: "ab", count: 32))
+        transfer.verifiedOutgoingReceipt = receipt
+        let stored = try JSONDecoder().decode(FileTransfer.self, from: JSONEncoder().encode(transfer))
+        XCTAssertEqual(stored.verifiedOutgoingReceipt, receipt)
+        XCTAssertEqual(stored.receiptDeliveryStatus, .delivered)
     }
 
     func testOperationalWarningSurvivesFileTransferHistoryCoding() throws {
@@ -183,6 +207,32 @@ final class FileTransferLANRoutePolicyTests: XCTestCase {
             error: "test cleanup"
         )
         XCTAssertFalse(manager.activeTransfers.contains(where: { $0.id == transferID }))
+    }
+
+    func testRemotePeerRoutesDiscardLoopbackIncludingLegacyCachedHints() {
+        for invalid in ["127.0.0.1", "127.2.3.4", "::1", "[::1]", "::", "0.0.0.0",
+                        "::ffff:127.0.0.1", "224.0.0.1", "ff02::1"] {
+            XCTAssertNil(ConnectableAddressCanonicalizer.peerConnectionTarget(invalid), invalid)
+            XCTAssertFalse(ConnectableAddressCanonicalizer.isRoutableLANAddress(invalid), invalid)
+            XCTAssertNil(P2PConnectionEndpointPolicy.connectableAddress(invalid), invalid)
+            XCTAssertNil(ConnectableAddressCanonicalizer.bestLANAddress([invalid]), invalid)
+        }
+        XCTAssertEqual(ConnectableAddressCanonicalizer.bestLANAddress(["127.0.0.1", "fe90::4%awdl0"]), "fe90::4%awdl0")
+        XCTAssertEqual(ConnectableAddressCanonicalizer.bestLANAddress(["::1", "192.168.4.8"]), "192.168.4.8")
+    }
+
+    @MainActor
+    func testSelectedStableRecipientSurvivesRicherSameNameDeviceAndAddressReuse() {
+        let mac = DiscoveredDevice(id: "id:original-mac", name: "Mac", modelName: "Mac",
+            platform: .macOS, osVersion: "26", ipAddress: "192.168.4.8")
+        let other = DiscoveredDevice(id: "id:another-mac", name: mac.name, bonjourServiceName: "Mac",
+            modelName: "Mac", platform: .macOS, osVersion: "26", ipAddress: mac.ipAddress,
+            bonjourServiceType: DiscoveredDevice.fileTransferServiceType, bonjourServiceDomain: "local.",
+            services: [DiscoveredDevice.fileTransferServiceType], portMap: [DiscoveredDevice.fileTransferServiceType: 8310])
+        XCTAssertFalse(FileTransferManager.areEquivalentTransferDevices(mac, other))
+        let resolved = FileTransferManager.resolveBestTransferDevice(target: mac, discovered: [other])
+        XCTAssertEqual(resolved.id, mac.id)
+        XCTAssertNil(resolved.fileTransferPort)
     }
 
     func testClassifiesRouteAddressesAndPeerToPeerPreference() {

@@ -15,9 +15,8 @@ struct SkyBridgeCommands: Commands {
 
  // 应用菜单 - 添加偏好设置命令
         CommandGroup(replacing: .appSettings) {
-            Button("偏好设置...") {
- // 发送偏好设置通知
-                NotificationCenter.default.post(name: .openPreferences, object: nil)
+            Button(LocalizationManager.shared.localizedString("settings.header.title") + "…") {
+                OperatorNavigationCoordinator.shared.showSettingsInMainWindow()
             }
             .keyboardShortcut(",", modifiers: .command)
         }
@@ -162,7 +161,6 @@ struct SkyBridgeCommands: Commands {
 // MARK: - 通知名称扩展
 extension Notification.Name {
  // 应用菜单通知
-    static let openPreferences = Notification.Name("openPreferences")
     
  // 文件菜单通知
     static let newConnection = Notification.Name("newConnection")

@@ -149,7 +149,7 @@ public enum QPeriaptPlatformPolicy {
     public static func requirePeerAppPlatformEligible(platform: String?, osVersion: String?) throws {
         guard isPeerAppPlatformEligible(platform: platform, osVersion: osVersion) else {
             throw CryptoProviderError.unsupportedAlgorithm(
-                "Q-Periapt peer key requires macOS/iOS 26+, Android 16 / API 36+, Ubuntu 24.04+, or Windows 10.0.19041+"
+                "Q-Periapt peer key requires macOS/iOS 26+, Android 16 / API 36+, Ubuntu 22.04+, or Windows 11 22H2+ (build 22621)"
             )
         }
     }

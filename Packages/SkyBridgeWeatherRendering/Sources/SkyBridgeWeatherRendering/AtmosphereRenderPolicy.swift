@@ -1,6 +1,12 @@
 import Foundation
 
 enum AtmosphereRenderPolicy {
+    /// Rain widths are authored for the Mac Retina point grid. Keep the scene geometry
+    /// fixed at equal point sizes while Metal rasterizes at the actual display resolution.
+    static func rainSceneSize(in points: CGSize, quality: Float) -> CGSize {
+        drawableSize(for: CGSize(width: points.width * 2, height: points.height * 2), quality: quality, kind: .rain)
+    }
+
     /// Same pixel budget and quality tiers as the Android cloud volume.
     static func drawableSize(for size: CGSize, quality: Float, kind: AtmosphereKind = .clouds) -> CGSize {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {

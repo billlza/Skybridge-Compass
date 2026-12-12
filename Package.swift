@@ -3,7 +3,7 @@ import Foundation
 import PackageDescription
 
 let packageRootPath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
-let webRTCAudioDeviceHeaderOverlayPath = "\(packageRootPath)/Sources/Vendor/WebRTCM150AudioDeviceHeader"
+let webRTCAudioDeviceHeaderOverlayPath = "\(packageRootPath)/Sources/Vendor/WebRTCAudioDeviceHeader"
 let macOSAppInfoPlistPath = "\(packageRootPath)/Sources/SkyBridgeCompassApp/Info.plist"
 let latestCStandardFlags = ["-std=gnu23"]
 let latestCXXStandardFlags = ["-std=gnu++23"]
@@ -143,17 +143,17 @@ let package = Package(
         .library(name: "SkyBridgeWidgetShared", targets: ["SkyBridgeWidgetShared"])
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-collections", from: "1.6.0"),
-        .package(url: "https://github.com/apple/swift-nio-ssh", from: "0.15.0"),
+        .package(url: "https://github.com/apple/swift-collections", from: "1.7.6"),
+        .package(url: "https://github.com/apple/swift-nio-ssh", from: "0.15.1"),
         // SkyBridgeCore imports Crypto directly for SSH key parsing/authentication. Keep this
         // dependency explicit instead of relying on NIOSSH's private transitive dependency.
-        .package(url: "https://github.com/apple/swift-crypto", from: "4.5.1"),
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.1.1"),
         // ASN.1/DER 解析库：用于 PEM/PKCS#8 私钥解析（Ed25519）
-        .package(url: "https://github.com/apple/swift-asn1", from: "1.7.1"),
+        .package(url: "https://github.com/apple/swift-asn1", from: "1.7.4"),
         // WebRTC (ICE / DataChannel) - 跨网连接基础设施（走 STUN/TURN）。
         // Binary dependencies are exact-pinned so a future upstream release cannot silently
         // replace reviewed native bytes during a clean resolve.
-        .package(url: "https://github.com/stasel/WebRTC", exact: "150.0.0"),
+        .package(url: "https://github.com/stasel/WebRTC", exact: "158.0.0"),
         .package(path: "Packages/SkyBridgeCameraKit"),
         .package(path: "Packages/SkyBridgeWeatherRendering")
     ],
@@ -244,6 +244,7 @@ let package = Package(
             name: "SkyBridgeQPeriaptRuntime",
             dependencies: ["CQPeriapt", "SkyBridgeProtocolCore"],
             path: "Sources/SkyBridgeQPeriaptRuntime",
+            resources: [.copy("Resources/Q-Periapt-0.2.0-notices.zip")],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency")
             ]
@@ -352,7 +353,7 @@ let package = Package(
         ),
         .target(
             name: "SkyBridgeMessagePersistence",
-            dependencies: [],
+            dependencies: [.product(name: "Crypto", package: "swift-crypto")],
             path: "Sources/SkyBridgeMessagePersistence",
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency")
@@ -481,6 +482,7 @@ let package = Package(
             dependencies: [
                 "SkyBridgeProtocolCore",
                 "SkyBridgeMessagePersistence",
+                .target(name: "PrivateSensorBridge", condition: .when(platforms: [.macOS])),
                 "SkyBridgeAppleTransport",
                 "SkyBridgeWebRTCRuntime",
                 "SkyBridgeOpus",
@@ -622,6 +624,7 @@ let package = Package(
                 .copy("Fixtures/SKR3/skr3-golden.json"),
                 .copy("Fixtures/RemoteSessionEnd/session-ended-v1.json"),
                 .copy("Fixtures/AppleCompatibilityVectors/inputs.json"),
+                .copy("Fixtures/AppleCompatibilityVectors/wire-reference.json"),
                 .copy("Fixtures/BoundSession/bound-session-run-evidence-v2.txt")
             ],
             swiftSettings: ([
@@ -715,7 +718,6 @@ let package = Package(
                 // Process the development-only Resources directory; release packaging installs precomposed icon assets separately.
                 .process("Resources"),
                 // 全页面雾霾效果着色器
-                metalResource("GlobalHazeShaders.metal"),
             ],
             swiftSettings: [
                 // Apple Silicon特定优化

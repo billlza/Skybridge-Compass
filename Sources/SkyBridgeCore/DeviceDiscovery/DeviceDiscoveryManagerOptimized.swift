@@ -2888,7 +2888,8 @@ public class DeviceDiscoveryManagerOptimized: ObservableObject {
                 endpointHostOrIP: endpointHostOrIP,
                 capabilities: latestPeerCapabilities,
                 sessionKeys: keys,
-                capabilityEvidence: acceptedClassicCapabilities
+                capabilityEvidence: acceptedClassicCapabilities,
+                authenticatedFingerprint: declaredPeerId == nil ? nil : authenticatedRemoteAuthority?.protocolPublicKeyFingerprint
             )
             if let activeLease = classicTransferSessionLease {
                 guard await ClassicTransferSessionRegistry.shared

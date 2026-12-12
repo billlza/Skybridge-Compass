@@ -22,6 +22,8 @@ public final class BluetoothControlFrameTransport: NSObject, StreamDelegate, Sen
     private let worker: BluetoothStreamWorker
     private let lifetime = BluetoothStreamThreadLifetime()
     public var terminalFailure: Error? { worker.mailbox.failure }
+    /// A single locked snapshot of operation ownership, without exposing either frame.
+    var hasAdmittedReadAndWrite: Bool { worker.mailbox.hasAdmittedReadAndWrite }
     /// Logical retirement. Use closeAndAwait() to confirm native cleanup and actual thread exit.
     public var isClosed: Bool { terminalFailure != nil }
 
@@ -232,6 +234,7 @@ private final class BluetoothStreamMailbox: Sendable {
     init(now: @escaping @Sendable () -> ContinuousClock.Instant) { self.now = now }
     var failure: Error? { state.withLock { $0.failure } }
     var didCleanUp: Bool { state.withLock { $0.cleaned } }
+    var hasAdmittedReadAndWrite: Bool { state.withLock { $0.reader != nil && $0.writer != nil } }
 
     func enqueue(_ read: BluetoothStreamRead) throws {
         try state.withLock {

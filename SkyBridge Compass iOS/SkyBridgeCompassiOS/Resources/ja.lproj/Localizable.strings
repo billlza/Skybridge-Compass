@@ -199,6 +199,9 @@
 "❌ 扫描失败: \\(error.localizedDescription)" = "❌ スキャン失敗: \\(error.localizedDescription)";
 "⏹️ 停止扫描" = "⏹️ スキャン停止";
 "已连接" = "接続済み";
+"已加密" = "暗号化済み";
+"待确认" = "確認待ち";
+"会话详情" = "セッションの詳細";
 "已断开" = "切断済み";
 "连接中" = "接続中";
 "受限" = "制限あり";
@@ -394,7 +397,7 @@
 "pairing.verification.help" = "両方の端末に表示された6桁のコードを照合してください。完全に一致する場合のみペア設定を許可してください。";
 
 "pairing.candidate.waiting" = "相手側の端末での確認を待っています";
-"pairing.candidate.info" = "このコードは照合専用です。信頼はまだ許可されていません。相手側の端末でペア設定を許可すると、この端末にも承認要求が表示されます。";
+"pairing.candidate.info" = "まず相手の端末で同じ番号を確認してください。この端末で承認を求められた場合は、ここでも同じ番号を確認してください。";
 
 "fileTransfer.error.approvalDenied" = "受信側の端末が今回のファイル転送を承認しませんでした。";
 "fileTransfer.error.receiverUnavailable" = "受信側の端末は現在、ファイル受信要求を処理できません。接続とファイル受信の状態を確認してください。";
@@ -535,3 +538,15 @@
 "audio.pcm.system.approval" = "今回の PCM システム再生のみ許可します。転送で非可逆圧縮は追加しませんが、出力はシステムのミキシングを許可します。音楽の原ファイルからスピーカーまでのサンプル一致は保証しません。";
 "audio.pcm.system.playing" = "PCM をそのまま受信してシステムで再生しています。システムのミキシング、音量、機器の処理で最終サンプルが変わる場合があります。このウインドウを閉じると停止します。";
 "audio.pcm.system.format_mismatch" = "現在の出力形式が受信した PCM と一致しません。「Audio MIDI 設定」で一致するサンプルレートとチャンネルを選択するか、別の出力機器で再開してください。";
+
+"pairing.number.unavailable" = "今回のペアリング番号を表示できません。もう一度ペアリングを開始してください。";
+"pairing.number.matchOnce" = "番号が一致・今回のみ許可";
+"pairing.number.matchRemember" = "番号が一致・このデバイスを記憶";
+"pairing.number.mismatch" = "番号が一致しない";
+"pairing.remember.device" = "この端末を記憶";
+"pairing.remember.help" = "通常は今回の要求だけを許可します。記憶すると、同じ端末の識別情報からの同種の要求を自動で承認できます。";
+"pairing.allow.legacy" = "ペアリングを許可";
+"pairing.confirm.match" = "番号が一致、確認する";
+"pairing.advanced.device" = "端末の詳細情報";
+"pairing.identity.fingerprint" = "識別情報のフィンガープリント";
+"pairing.title" = "端末のペアリング";

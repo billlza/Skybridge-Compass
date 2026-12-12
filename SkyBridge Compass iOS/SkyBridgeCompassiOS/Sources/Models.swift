@@ -465,24 +465,29 @@ public enum ConnectableAddressCanonicalizer {
     }
 
     public static func isLinkLocal(_ raw: String?) -> Bool {
-        guard let address = lookupKey(raw) else { return false }
-        if IPv4Address(address) != nil {
-            return address.hasPrefix("169.254.")
+        guard let value = connectionTarget(raw), let literal = LANAddressRoutabilityPolicy.parse(value) else { return false }
+        let bytes = literal.bytes
+        switch literal.family {
+        case .ipv4: return bytes[0] == 169 && bytes[1] == 254
+        case .ipv6: return bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
         }
-        if IPv6Address(address) != nil {
-            return address.hasPrefix("fe80:")
-        }
-        return false
     }
 
     public static func isRoutableLANAddress(_ raw: String?) -> Bool {
-        guard lookupKey(raw) != nil else { return false }
-        return !isLinkLocal(raw)
+        guard let value = connectionTarget(raw) else { return false }
+        return LANAddressRoutabilityPolicy.isAdvertisableRoutableLANAddress(value)
+    }
+
+    /// Numeric hints used to dial another peer must never point to the local relay.
+    public static func peerConnectionTarget(_ raw: String?) -> String? {
+        guard let value = connectionTarget(raw),
+              isRoutableLANAddress(value) || isLinkLocal(value) else { return nil }
+        return value
     }
 
     public static func routeClass(_ raw: String?) -> String {
-        guard lookupKey(raw) != nil else { return "invalid" }
-        return isLinkLocal(raw) ? "link-local" : "lan-direct"
+        guard let value = peerConnectionTarget(raw) else { return "invalid" }
+        return isLinkLocal(value) ? "link-local" : "lan-direct"
     }
 
     public static func prefersPeerToPeer(for raw: String?) -> Bool {
@@ -492,7 +497,7 @@ public enum ConnectableAddressCanonicalizer {
 
     public static func bestLANAddress(_ candidates: [String?]) -> String? {
         candidates
-            .compactMap { connectionTarget($0) }
+            .compactMap { peerConnectionTarget($0) }
             .max { lhs, rhs in
                 routePreference(lhs) < routePreference(rhs)
             }
@@ -544,7 +549,7 @@ public enum ConnectableAddressCanonicalizer {
             token = String(token[..<colonIndex])
         }
 
-        if token.contains(":"),
+        if token.contains(":"), LANAddressRoutabilityPolicy.parse(token) == nil,
            let dot = token.lastIndex(of: "."),
            token[token.index(after: dot)...].allSatisfy({ $0.isNumber }) {
             token = String(token[..<dot])
@@ -847,6 +852,18 @@ public enum FileTransferOperationalWarning: String, Codable, Sendable {
     case committedFileReleaseFailed
 }
 
+public struct FileTransferReceiptEvidence: Codable, Equatable, Sendable {
+    public enum Transport: String, Codable, Sendable {
+        case p2p
+        case webRTC = "webrtc"
+    }
+
+    public let transferID: String
+    public let transport: Transport
+    public let receivedBytes: Int64
+    public let sha256: String
+}
+
 public struct FileTransfer: Identifiable, Codable, Sendable {
     public let id: String
     public var fileName: String
@@ -860,15 +877,16 @@ public struct FileTransfer: Identifiable, Codable, Sendable {
     public var timestamp: Date
     /// 本地文件路径（接收时用于展示“保存位置”）
     public var localPath: String?
-    /// For a durable inbound file, whether the signed success receipt reached
-    /// the sender. `unknown` never authorizes an automatic retransmission.
+    /// On send, delivered records verification of the receiver’s commit receipt.
+    /// On receive, it records delivery of that receipt. Unknown never authorizes a retry.
     public var receiptDeliveryStatus: FileTransferReceiptDeliveryStatus?
+    public internal(set) var verifiedOutgoingReceipt: FileTransferReceiptEvidence?
     /// A durable file may still have a local bookkeeping fault after commit.
     /// This warning is persisted separately from transport receipt delivery.
     public var operationalWarning: FileTransferOperationalWarning?
     
     public init(
-        id: String = UUID().uuidString,
+        id: String = UUID().uuidString.lowercased(),
         fileName: String,
         fileSize: Int64,
         fileType: FileType = .other,

@@ -3,6 +3,35 @@ import XCTest
 
 @available(macOS 14.0, iOS 17.0, *)
 final class CrossNetworkWebRTCLocalAppMessageFactoryTests: XCTestCase {
+    func testAuthenticatedExchangeEchoesEveryKEMByteFromTheLocalJoin() throws {
+        let qSuite = CryptoSuite.qperiaptABI2PolicyBound
+        let mlSuite = CryptoSuite.mlkem768MLDSA65
+        let q = WebRTCSignalingEnvelope.Payload.BootstrapKEMPublicKey(
+            suiteWireId: qSuite.wireId,
+            publicKey: Data(repeating: 0x38, count: try XCTUnwrap(KEMIdentityKeyLengthContract.publicKeyLength(suite: qSuite)))
+        )
+        let ml = WebRTCSignalingEnvelope.Payload.BootstrapKEMPublicKey(
+            suiteWireId: mlSuite.wireId,
+            publicKey: Data(repeating: 0x71, count: try XCTUnwrap(KEMIdentityKeyLengthContract.publicKeyLength(suite: mlSuite)))
+        )
+        let join = WebRTCSignalingEnvelope.Payload(kemPublicKeys: [q, ml])
+        let decodedJoin = try JSONDecoder().decode(WebRTCSignalingEnvelope.Payload.self, from: JSONEncoder().encode(join))
+        let keys = try CrossNetworkWebRTCLocalAppMessageFactory.pairingKEMPublicKeys(fromLocalJoin: decodedJoin)
+        let pairing = CrossNetworkWebRTCLocalAppMessageFactory.pairingIdentityExchangePayload(
+            deviceId: "local", kemPublicKeys: keys, protocolIdentityPublicKeys: nil, remoteVideoFormats: []
+        )
+        let decoded = try JSONDecoder().decode(AppMessage.PairingIdentityExchangePayload.self, from: JSONEncoder().encode(pairing))
+        XCTAssertEqual(decoded.kemPublicKeys.map(\.suiteWireId), [q.suiteWireId, ml.suiteWireId])
+        XCTAssertEqual(decoded.kemPublicKeys.map(\.publicKey), [q.publicKey, ml.publicKey])
+
+        let short = WebRTCSignalingEnvelope.Payload.BootstrapKEMPublicKey(suiteWireId: q.suiteWireId, publicKey: Data([0x38]))
+        for invalid in [nil, [], [q, q], [short, ml]] as [[WebRTCSignalingEnvelope.Payload.BootstrapKEMPublicKey]?] {
+            XCTAssertThrowsError(try CrossNetworkWebRTCLocalAppMessageFactory.pairingKEMPublicKeys(
+                fromLocalJoin: .init(kemPublicKeys: invalid)
+            )) { XCTAssertEqual($0 as? CrossNetworkWebRTCLocalAppMessageFactoryError, .invalidLocalJoinKEMInventory) }
+        }
+    }
+
     func testProtocolMetadataPreservesDisplayIdentityAndCanonicalizesIPadFamily() {
         let version = OperatingSystemVersion(majorVersion: 27, minorVersion: 1, patchVersion: 2)
         for (displayPlatform, wirePlatform) in [("macOS", "macOS"), ("iOS", "iOS"), ("iPadOS", "iOS")] {

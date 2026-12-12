@@ -241,47 +241,33 @@ public class FileTransferNetworkService: NSObject, ObservableObject {
         guard let connection = pendingConnectionAttempts[attemptID]?.connection else {
             return
         }
+        if let result = Self.connectionAttemptResult(for: state, path: connection.currentPath) {
+            completeConnectionAttempt(attemptID, result: result)
+        }
+    }
+
+    static func connectionAttemptResult(for state: NWConnection.State, path: NWPath?) -> Result<Void, Error>? {
         switch state {
         case .ready:
-            completeConnectionAttempt(attemptID, result: .success(()))
-        case .waiting(let error):
-            if NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(
-                error: error,
-                path: connection.currentPath
-            ) {
-                connection.cancel()
-                completeConnectionAttempt(
-                    attemptID,
-                    result: .failure(FileTransferNetworkError.localNetworkPermissionDenied)
-                )
-            }
+            return .success(())
         case .failed(let error):
-            let failure: Error
-            if NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(
-                error: error,
-                path: connection.currentPath
-            ) {
-                failure = FileTransferNetworkError.localNetworkPermissionDenied
-            } else {
-                failure = error
+            if NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(error: error, path: path) {
+                return .failure(FileTransferNetworkError.localNetworkPermissionDenied)
             }
-            completeConnectionAttempt(attemptID, result: .failure(failure))
+            return .failure(error)
         case .cancelled:
-            completeConnectionAttempt(
-                attemptID,
-                result: .failure(FileTransferNetworkError.connectionCancelled)
-            )
+            return .failure(FileTransferNetworkError.connectionCancelled)
         default:
-            break
+            // A waiting connection can become ready after macOS resolves local-network access.
+            // Its original endpoint, cancellation handler and connection deadline still apply.
+            return nil
         }
     }
 
     private func timeoutConnectionAttempt(_ attemptID: UUID) {
         guard let attempt = pendingConnectionAttempts[attemptID] else { return }
         let failure: Error
-        if NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(
-            path: attempt.connection.currentPath
-        ) {
+        if Self.isLocalNetworkDeniedAtDeadline(state: attempt.connection.state, path: attempt.connection.currentPath) {
             failure = FileTransferNetworkError.localNetworkPermissionDenied
         } else {
             failure = FileTransferNetworkError.connectionTimeout
@@ -291,6 +277,13 @@ public class FileTransferNetworkService: NSObject, ObservableObject {
             attemptID,
             result: .failure(failure)
         )
+    }
+
+    static func isLocalNetworkDeniedAtDeadline(state: NWConnection.State, path: NWPath?) -> Bool {
+        if case .waiting(let error) = state {
+            return NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(error: error, path: path)
+        }
+        return NetworkFrameworkLocalNetworkPermissionClassifier.isDenied(path: path)
     }
 
     private func cancelConnectionAttempt(_ attemptID: UUID) {

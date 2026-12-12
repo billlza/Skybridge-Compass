@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import struct SkyBridgeProtocolCore.WebRTCPairingSASDecision
 import enum SkyBridgeProtocolCore.BoundedPaddingEnvelopePolicyError
 import enum SkyBridgeProtocolCore.WebRTCFramedPayloadPolicy
 @testable import SkyBridgeCompass_iOS
@@ -239,6 +240,21 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
             XCTAssertEqual(actual, maximum + 1)
             XCTAssertEqual(rejectedMaximum, maximum)
         }
+    }
+
+    func testRedeemedCodeIssuerRemainsBoundToRoomDeviceAlgorithmAndFingerprint() {
+        let selected = CrossNetworkWebRTCManager.VerifiedCodeIssuer(sessionId: "room-a", deviceId: "mac-original",
+            algorithm: .mlDSA65, fingerprint: String(repeating: "a", count: 64))
+        func authority(_ id: String = "mac-original", _ algorithm: ProtocolSigningAlgorithm = .mlDSA65,
+                       _ fingerprint: String = String(repeating: "a", count: 64)) -> CurrentPathRemoteAuthorityCompat {
+            .init(deviceId: id, protocolSigningAlgorithm: algorithm, protocolPublicKeyFingerprint: fingerprint,
+                  protocolPublicKeyBytes: nil, deviceName: nil)
+        }
+        XCTAssertTrue(selected.matches(sessionId: "room-a", authority: authority()))
+        XCTAssertFalse(selected.matches(sessionId: "room-b", authority: authority()))
+        XCTAssertFalse(selected.matches(sessionId: "room-a", authority: authority("mac-other")))
+        XCTAssertFalse(selected.matches(sessionId: "room-a", authority: authority("mac-original", .mlDSA87)))
+        XCTAssertFalse(selected.matches(sessionId: "room-a", authority: authority("mac-original", .mlDSA65, String(repeating: "b", count: 64))))
     }
 
     func testStrictWebRTCJoinBootstrapValidatesAndBindsMLDSA87Authority() throws {
@@ -1426,7 +1442,7 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
         XCTAssertTrue(inboundRekey.contains("stage: \"inbound-rekey\""))
         assertOrderedMarkers(
             [
-                "persistCurrentPathTrust(",
+                "bindAuthenticatedCurrentPath(",
                 "sessionKeys = keys",
                 "publishApplicationReadyIfCurrent(",
                 "await sendLocalAuthenticatedRouteBindings("
@@ -1454,7 +1470,7 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
         XCTAssertTrue(outboundRekey.contains("stage: \"outbound-rekey\""))
         assertOrderedMarkers(
             [
-                "persistCurrentPathTrust(",
+                "bindAuthenticatedCurrentPath(",
                 "sessionKeys = rekeyed",
                 "publishApplicationReadyIfCurrent(",
                 "await sendLocalAuthenticatedRouteBindings("
@@ -1462,28 +1478,22 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
             in: outboundRekey
         )
 
-        let pairingHandlerStart = try XCTUnwrap(
-            source.range(of: "func handleInboundAppMessageOverWebRTC(")
-        )
-        let pairingHandlerEnd = try XCTUnwrap(
-            source.range(
-                of: "func maybeStartPQCRekeyOverWebRTC(",
-                range: pairingHandlerStart.lowerBound..<source.endIndex
-            )
-        )
-        let pairingHandler = String(
-            source[pairingHandlerStart.lowerBound..<pairingHandlerEnd.lowerBound]
-        )
-        assertOrderedMarkers(
-            [
-                "PairingAcceptancePersistence.begin(",
-                "let sendOutcome = try await sendPairingIdentityExchangeOverWebRTC(",
-                "installPairingMaterialAdmissionIfCurrent(",
-                "publishApplicationReadyIfCurrent(",
-                "await sendLocalAuthenticatedRouteBindings("
-            ],
-            in: pairingHandler
-        )
+        let compareStart = try XCTUnwrap(source.range(of: "private func receivePairingMaterial("))
+        let handler = String(source[compareStart.lowerBound...])
+        assertOrderedMarkers([
+            "validatedWebRTCPairingIdentityAuthority(", "PairingIdentityAcceptedMaterialDigest.compute(",
+            "comparison.exchange.submit(", "guard let proof", "if proof.remember",
+            "rememberComparedMaterial(payload", "try await self.admitComparedMaterial("
+        ], in: handler)
+        assertOrderedMarkers([
+            "private func rememberComparedMaterial(", "validateWebRTCBinding(authority, outerPermit: nil)",
+            "PairingAcceptancePersistence.begin(", "validateWebRTCBinding(authority, outerPermit: permit)",
+            "markReplyMayBeVisible(", "completeAfterReplyMayBeVisible("
+        ], in: handler)
+        assertOrderedMarkers([
+            "private func admitComparedMaterial(", "installPairingMaterialAdmissionIfCurrent(",
+            "publishApplicationReadyIfCurrent(", "await sendLocalAuthenticatedRouteBindings("
+        ], in: handler)
         XCTAssertEqual(
             source.components(separatedBy: "state = .connected(sessionId: sessionId)").count - 1,
             1,
@@ -1651,6 +1661,23 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
         )
     }
 
+    func testPreAdmissionSealerRequiresTheExactLocallyAuthorizedVoteAndTranscript() throws {
+        let transcript = Data(0..<32)
+        let yes = try WebRTCPairingSASDecision(transcript: transcript, accepted: true)
+        let no = try WebRTCPairingSASDecision(transcript: transcript, accepted: false)
+        let old = try WebRTCPairingSASDecision(transcript: Data(repeating: 9, count: 32), accepted: true)
+        let gate = CrossNetworkWebRTCManager.permitsPreAdmissionControl
+        XCTAssertTrue(try gate(yes.encode(), .appControl, yes))
+        XCTAssertTrue(try gate(no.encode(), .appControl, no))
+        XCTAssertFalse(try gate(yes.encode(), .appControl, nil))
+        XCTAssertFalse(try gate(no.encode(), .appControl, yes))
+        XCTAssertFalse(try gate(old.encode(), .appControl, yes))
+        XCTAssertFalse(try gate(yes.encode(), .fileTransfer, yes))
+        let ping = try JSONEncoder().encode(AppMessage.ping(.init(id: 7)))
+        XCTAssertTrue(try gate(ping, .appControl, nil))
+        XCTAssertFalse(try gate(ping, .appControl, yes))
+    }
+
     func testPreAdmissionBusinessPathsHaveCentralNoSideEffectGates() throws {
         let source = try readRepositorySource(
             "SkyBridgeCompassiOS/Sources/Managers/CrossNetworkWebRTCManager.swift"
@@ -1682,25 +1709,20 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
             in: sendBody
         )
 
-        let handlerStart = try XCTUnwrap(
-            source.range(of: "func handleInboundAppMessageOverWebRTC(")
-        )
-        let handlerEnd = try XCTUnwrap(
-            source.range(
-                of: "func maybeStartPQCRekeyOverWebRTC(",
-                range: handlerStart.lowerBound..<source.endIndex
-            )
-        )
+        let handlerStart = try XCTUnwrap(source.range(of: "private func rememberComparedMaterial("))
+        let handlerEnd = try XCTUnwrap(source.range(of: "func handleInboundAppMessageOverWebRTC(", range: handlerStart.upperBound..<source.endIndex))
         let handler = String(source[handlerStart.lowerBound..<handlerEnd.lowerBound])
-        assertOrderedMarkers(
-            [
-                ".markReplyMayBeVisible(acceptanceHandle)",
-                ".completeAfterReplyMayBeVisible(",
-                "guard sendOutcome == .contentProcessedCurrent",
-                "installPairingMaterialAdmissionIfCurrent("
-            ],
-            in: handler
-        )
+        assertOrderedMarkers([
+            "guard ownsComparison(comparison), proof.remember", "markReplyMayBeVisible(handle",
+            "abortBeforeReplyVisibility(handle", "completeAfterReplyMayBeVisible(handle",
+            "installPairingMaterialAdmissionIfCurrent("
+        ], in: handler)
+        let liveness = try XCTUnwrap(source.range(of: "private func startRemotePeerPingLoop("))
+        let watchdog = try XCTUnwrap(source.range(of: "private func startRemotePeerLivenessWatchdog(", range: liveness.upperBound..<source.endIndex))
+        let ping = String(source[liveness.lowerBound..<watchdog.lowerBound])
+        assertOrderedMarkers(["self.ownsComparison(comparison)", "guard canPing", "guard self.sessionKeys != nil", ".ping(.init(id: pingId))"], in: ping)
+        XCTAssertFalse(ping.contains("installPairingMaterialAdmissionIfCurrent("))
+
     }
 
     func testPreAdmissionLivenessWatchdogDoesNotRequireConnectedState() throws {
@@ -1720,7 +1742,7 @@ final class CrossNetworkWebRTCManagerDirectProbeTests: XCTestCase {
 
         XCTAssertTrue(watchdog.contains("self.currentSessionId == sessionId"))
         XCTAssertTrue(watchdog.contains("self.session === session"))
-        XCTAssertTrue(watchdog.contains("self.sessionKeys?.sessionId == sessionId"))
+        XCTAssertTrue(watchdog.contains("self.authenticatedSessionKeys(for: sessionId) != nil"))
         XCTAssertTrue(watchdog.contains("isAdmissionDeadlineExpired("))
         XCTAssertTrue(watchdog.contains("reason: \"pairing_material_admission_timeout\""))
         XCTAssertTrue(watchdog.contains("Date().timeIntervalSince(lastActivityAt) > timeoutSeconds"))

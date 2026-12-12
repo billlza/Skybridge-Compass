@@ -102,7 +102,9 @@ final class LocalLanInteropHostApprovalSurfaceContractTests: XCTestCase {
         XCTAssertTrue(approvalViewSource.contains("service.pendingVerificationCode"))
         XCTAssertTrue(approvalViewSource.contains("request.protocolIdentityAlgorithm"))
         XCTAssertTrue(approvalViewSource.contains("request.protocolIdentityFingerprint"))
-        XCTAssertTrue(approvalViewSource.contains("请确认 Mac 与 iPhone/iPad 显示的 6 位验证码完全一致"))
+        XCTAssertTrue(approvalViewSource.contains("DisclosureGroup(\"高级设备详情\")"))
+        XCTAssertTrue(approvalViewSource.contains("presentation.permitsApproval"))
+        XCTAssertFalse(approvalViewSource.contains("iPhone/iPad"))
 
         let pinCommitSource = try sourceSlice(
             from: "private func pinProtocolIdentityRequester(",

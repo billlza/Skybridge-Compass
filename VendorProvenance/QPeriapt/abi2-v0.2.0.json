@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "component": "Q-Periapt",
+  "version": "0.2.0",
+  "release_revision": "r1",
+  "abi_major": 2,
+  "release_tag": "v0.2.0",
+  "release_url": "https://github.com/billlza/q-periapt/releases/tag/v0.2.0",
+  "source_commit": "af4618c8065d7133adfb86e1d116577089161ff0",
+  "github_release": {
+    "immutable": true,
+    "attestation_verified": true,
+    "tag_commit": "7c154548d03354a03e91f086b000197026884c0f"
+  },
+  "upstream_artifact": {
+    "filename": "CQPeriapt.xcframework.zip",
+    "sha256": "6a1847df8d7fc76892769a5fd92655eeda571dc224d53da483fddc66e2f3397b",
+    "manifest_sha256": "d7f2ed5c2530f641b205c966eb5197b4371543ac7d8223d04f2791eb49671151",
+    "apple_distribution_sha256": "9037068a49f503da76934a02d58a486e0d92208fe5cd9cea100a79fe2a9b8343",
+    "sha256sums_sha256": "59a576cf8c826cb3bcc658f0b5d789a73ed2cac3a4026b3b2ea018f771e4856e",
+    "header_sha256": "c316764d94970649d5bc8d613352ea2a5abc13a1c282466fa05d7e43e590d8ed",
+    "abi_contract_sha256": "f39be62e663e95291d37f0acdb5aa0f2375cdee3e93ac6de0cef322c287e9836",
+    "developer_id_authority": "Developer ID Application: Zi ang Li (YKUPL7Z869)",
+    "developer_team_id": "YKUPL7Z869",
+    "certificate_sha256": "6c8412fd1c9faeb286eefe4518d20d500ed911cfe5695020f125b73b89a509b3",
+    "code_directory_hash": "568abf095818dd6f1353bfcf8dfdcd7f73da1ace",
+    "rust_toolchain": "1.98.1",
+    "exports_sha256": "ed5845661ad54fa37b4fc7b143cb833471bcfbd5d08a8b368b808c68b5ed2e39",
+    "export_count": 51,
+    "swift_sdk_sha256": "599786db581f641525353f32ac7c63b2c0f69fcbb70f159a82c5d1e1b47d2706"
+  },
+  "static_libraries": {
+    "ios-arm64/libq_periapt_ffi_abi2.a": "4d54fc608d986f25eee3a63816c815790548ff4a3f607ac7809bcb4c9bb69b2c",
+    "ios-arm64_x86_64-simulator/libq_periapt_ffi_abi2.a": "f10c5f664b9fc491e97b15f654bbbf7addb8503199f82802c11e5b94e0dac0e6",
+    "macos-arm64/libq_periapt_ffi_abi2.a": "2c46dd5d37024ef5d0132480b880750c929af20ec9c60ce80ebdb3b0ce1ad6ce"
+  },
+  "consumer_verification": {
+    "macos_runtime_tests": "6/6",
+    "macos_link": [
+      "arm64"
+    ],
+    "ios_device_link": [
+      "arm64"
+    ],
+    "ios_simulator_link": [
+      "arm64",
+      "x86_64"
+    ],
+    "warning_or_error_diagnostics": 0,
+    "contains_raw_device_runtime_proof": false
+  },
+  "skybridge_derivation": {
+    "reason": "Avoid SwiftPM module.modulemap output collision with liboqs while preserving the CQPeriapt wrapper as the sole module boundary.",
+    "removed_paths": [
+      "*/Headers/module.modulemap",
+      "_CodeSignature"
+    ],
+    "linked_static_library_bytes_changed": false,
+    "retains_upstream_container_signature": false,
+    "final_product_responsibility": "The containing macOS app must be signed and notarized; the containing iOS app must be signed and provisioned.",
+    "notices": {
+      "source": "QPeriapt-Swift-SDK-0.2.0.zip",
+      "source_paths": [
+        "QPeriapt/LICENSE",
+        "QPeriapt/LICENSES/",
+        "QPeriapt/Notices/"
+      ],
+      "resource": "Q-Periapt-0.2.0-notices.zip",
+      "sha256": "abe80e6b9610307ab0a08dea191db65766cf82965a13871e5b043c133bacaf13"
+    }
+  },
+  "release_classification": "stable ABI 2 library; beta and default-off in SkyBridge"
+}

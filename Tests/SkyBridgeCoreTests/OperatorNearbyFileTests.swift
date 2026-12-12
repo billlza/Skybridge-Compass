@@ -5,6 +5,38 @@ import SkyBridgeProtocolCore
 final class OperatorNearbyFileTests: XCTestCase {
     private let peer = "90900821-DA07-4D71-916C-6A158731A6B8"
 
+    func testFileSessionReferenceSelectsOnlyItsAuthenticatedEpochAndSigningKey() throws {
+        func recipient(epoch: String, device: String = "phone-a", fingerprint: String?) -> FileTransferManager.Recipient {
+            .init(id: "webRTC/" + epoch, deviceID: device, deviceName: "Phone", transport: .webRTC,
+                  protocolFingerprint: fingerprint) { _, _, _ in XCTFail("Resolution must not send a file") }
+        }
+
+        let key = String(repeating: "a", count: 64)
+        let original = recipient(epoch: "first", fingerprint: key)
+        let replacement = recipient(epoch: "next", fingerprint: key)
+        let sameName = recipient(epoch: "first", device: "phone-b", fingerprint: key)
+        let differentKey = recipient(epoch: "first", fingerprint: String(repeating: "b", count: 64))
+        let incomplete = recipient(epoch: "missing", fingerprint: nil)
+        let ref = try XCTUnwrap(original.operatorReference)
+        XCTAssertTrue(OperatorFileRecipient.isSessionReference(ref))
+        XCTAssertNil(incomplete.operatorReference)
+        let all = [original, replacement, sameName, differentKey, incomplete]
+        let list = try OperatorFileRecipientsResult(all)
+        XCTAssertEqual(list.recipients.count, 4)
+        XCTAssertEqual(Set(list.recipients.map(\.device_ref)).count, 4)
+        XCTAssertEqual(try OperatorFileRecipient.resolve(ref, among: all).id, original.id)
+        XCTAssertThrowsError(try OperatorFileRecipient.resolve(ref, among: Array(all.dropFirst())))
+        XCTAssertThrowsError(try OperatorFileRecipient.resolve(ref, among: [original, original]))
+        XCTAssertThrowsError(try OperatorFileRecipientsResult([original, original]))
+        for malformed in [ref.uppercased(), String(ref.dropLast()), "file-" + String(repeating: "z", count: 64)] {
+            XCTAssertFalse(OperatorFileRecipient.isSessionReference(malformed))
+        }
+        let request = try OperatorFileSendRequest(operationID: "op", params: .init([
+            "device_ref": .string(ref), "path": .string("/tmp/test.bin"), "timeout_seconds": .int(30)
+        ]))
+        XCTAssertEqual(request.deviceRef, ref)
+    }
+
     func testUSBInspectionFailuresRetainTheirRealBoundary() async throws {
         for failure in [USBPeerDiscoveryError.invalidRequest, .invalidResponse, .signatureInvalid, .rateLimited] {
             let router = CrossnetControlRouter(runtime: runtime(inspectUSB: { _ in throw failure }))
@@ -148,6 +180,18 @@ final class OperatorNearbyFileTests: XCTestCase {
         XCTAssertNotNil(event["error"])
     }
 
+    func testDiscoveryPermissionFailureReachesOperatorBeforeResponseEncoding() async throws {
+        let router = CrossnetControlRouter(runtime: runtime(nearby: { _ in
+            throw P2PDiscoveryError.localNetworkPermissionDenied
+        }))
+        let data = await router.handleLine(try line(method: "crossnet.nearby", params: ["scan_seconds": 1]))
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let error = try XCTUnwrap(response["error"] as? [String: String])
+        let expected = CrossnetControlFailure.sessionMutationRejected("nearby_local_network_permission_denied")
+        XCTAssertEqual(error["code"], expected.code)
+        XCTAssertEqual(error["message"], expected.message)
+    }
+
     func testNearbyCannotClaimUnverifiedAuthentication() async throws {
         let router = CrossnetControlRouter(runtime: runtime(connect: { ref in
             OperatorNearbyConnectResult(deviceRef: ref, authenticated: false)
@@ -225,6 +269,7 @@ final class OperatorNearbyFileTests: XCTestCase {
 
     private func runtime(
         authenticated: Bool = true,
+        nearby: (@Sendable (Int) async throws -> OperatorNearbyResult)? = nil,
         connect: (@Sendable (String) async throws -> OperatorNearbyConnectResult)? = nil,
         connectUSB: (@Sendable (OperatorUSBConnectRequest) async throws -> OperatorNearbyConnectResult)? = nil,
         connectUSBDevice: (@Sendable (OperatorUSBDeviceConnectRequest) async throws -> OperatorNearbyConnectResult)? = nil,
@@ -236,7 +281,7 @@ final class OperatorNearbyFileTests: XCTestCase {
             status: { CrossnetControlStatusResult(connectionStatus: "idle", readiness: "idle", sessionPresent: false,
                 sessionRef: nil, suite: nil, signalingHealth: nil, authLoaded: authenticated, tenantBound: authenticated) },
             settingsSnapshot: { CrossnetControlSettingsSnapshotResult(settings: []) },
-            connectNearby: connect, sendFile: sendFile, inspectUSB: inspectUSB, connectUSB: connectUSB, connectUSBDevice: connectUSBDevice
+            nearby: nearby, connectNearby: connect, sendFile: sendFile, inspectUSB: inspectUSB, connectUSB: connectUSB, connectUSBDevice: connectUSBDevice
         )
     }
 }

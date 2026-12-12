@@ -28,7 +28,7 @@ struct AuthenticationView: View {
     }
 
     @EnvironmentObject private var viewModel: AuthenticationViewModel
-    @StateObject private var weatherInteraction = WeatherInteractionOwner()
+    @StateObject private var weatherInteraction = WeatherInteractionOwner(automaticallyStarts: false)
     private var hazeClearManager: InteractiveClearManager { weatherInteraction.manager }
     @EnvironmentObject private var themeConfiguration: ThemeConfiguration
     @ObservedObject private var localizationManager = LocalizationManager.shared
@@ -83,12 +83,6 @@ struct AuthenticationView: View {
             withAnimation(.interactiveSpring(response: 0.6, dampingFraction: 0.8)) {
                 isAnimating = true
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: GlobalMouseTracker.mouseMovedNotification)) { notification in
-            guard let locationValue = notification.userInfo?["location"] as? NSValue else { return }
-            let pt = locationValue.pointValue
-            let flipped = CGPoint(x: pt.x, y: pt.y)
-            hazeClearManager.handleMouseMove(flipped)
         }
         .sheet(isPresented: $viewModel.showCaptchaView) {
             BehaviorCaptchaView { success, error in

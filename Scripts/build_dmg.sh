@@ -321,11 +321,11 @@ verify_release_executable_runtime_inputs() {
             log_error "主可执行文件依赖 WebRTC.framework，但 Release 构建目录和 SwiftPM artifacts 都缺少 macOS $BUILD_ARCH slice"
             exit 1
         fi
-        if ! skybridge_assert_webrtc_m150_framework "$framework_source"; then
-            log_error "Release WebRTC.framework 不是审核通过的 exact M150 macOS 原始二进制"
+        if ! skybridge_assert_locked_webrtc_framework "$framework_source"; then
+            log_error "Release WebRTC.framework 不是审核通过的 exact M158 macOS 原始二进制"
             exit 1
         fi
-        log_info "Release executable 校验通过: WebRTC.framework exact M150 source=$framework_source"
+        log_info "Release executable 校验通过: WebRTC.framework exact M158 source=$framework_source"
     fi
 }
 
@@ -889,8 +889,10 @@ if [[ "$SKIP_BUILD" == false ]]; then
 
     if [[ "$MAIN_BUILD_SYSTEM" == "swiftpm" ]]; then
         log_info "使用 SwiftPM Release executable 构建主应用（product=${XCODE_PACKAGE_SCHEME}, arch=${BUILD_ARCH}）..."
+        skybridge_configure_swiftpm_macos_linker "$PROJECT_ROOT" || exit 1
         SWIFTPM_BUILD_ARGS=(
             -c release
+            "${SKYBRIDGE_SWIFTPM_MACOS_LINK_FLAGS[@]}"
             --arch "$BUILD_ARCH"
         )
         if [[ -n "${CONFIGURED_BUILD_JOBS}" ]]; then

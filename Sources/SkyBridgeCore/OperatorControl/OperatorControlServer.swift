@@ -256,7 +256,7 @@ public actor OperatorControlServer {
     /// that stops reading from wedging this task forever.
     private nonisolated static func pumpStream(
         initial: Data,
-        events: AsyncStream<Data>,
+        events: CrossnetControlFrames,
         descriptor: Int32
     ) async {
         guard writeResponse(initial, descriptor: descriptor) else { return }

@@ -359,9 +359,79 @@ public actor WebSocketSignalingClient {
 
     public func send(_ envelope: WebRTCSignalingEnvelope) async throws {
         try await connectOrThrow()
-        guard isBound, let handleId = currentHandle else {
-            throw SignalingError.sendRequiresBound
+        guard let handle = currentHandle else { throw SignalingError.sendRequiresBound }
+        try await sendOnBoundTransport(envelope, handleId: handle)
+    }
+
+    public static func directedLeave(
+        sessionID: String, localID: String, remoteID: String?,
+        handle: SignalingHandleID, token: String?
+    ) -> WebRTCSignalingEnvelope? {
+        func isCanonical(_ value: String) -> Bool {
+            !value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        guard sessionID == handle.sessionId, isCanonical(sessionID), isCanonical(localID),
+              let remoteID, isCanonical(remoteID), remoteID.caseInsensitiveCompare(localID) != .orderedSame,
+              let token, isCanonical(token) else { return nil }
+        return WebRTCSignalingEnvelope(sessionId: sessionID, from: localID, to: remoteID, type: .leave, authToken: token)
+    }
+
+    /// Submit a directed departure to the existing authenticated socket generation.
+    /// Disconnect never opens another socket or moves a write to its replacement.
+    public func sendLeave(
+        _ envelope: WebRTCSignalingEnvelope,
+        on handle: SignalingHandleID,
+        until deadline: ContinuousClock.Instant
+    ) async throws {
+        guard envelope.type == .leave, envelope.payload == nil,
+              Self.directedLeave(
+                sessionID: envelope.sessionId, localID: envelope.from, remoteID: envelope.to,
+                handle: handle, token: envelope.authToken
+              ) != nil else {
+            throw SignalingError.protocolViolation
+        }
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+        let (events, completion) = AsyncStream<Result<Void, Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let write = Task {
+            do {
+                try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+                try await sendOnBoundTransport(envelope, handleId: handle)
+                completion.yield(.success(()))
+            } catch {
+                completion.yield(.failure(error))
+            }
+        }
+        let timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            completion.yield(.failure(URLError(.timedOut)))
+        }
+        defer { write.cancel(); timer.cancel(); completion.finish() }
+        var iterator = events.makeAsyncIterator()
+        do {
+            guard let result = await iterator.next() else { throw CancellationError() }
+            try result.get()
+        } catch {
+            write.cancel()
+            // Wake a stalled SDK send, and leave any later handle untouched.
+            if currentHandle == handle && (Task.isCancelled || ContinuousClock.now >= deadline) {
+                switch handle.backend {
+                case .urlSession: urlTask?.cancel(with: .goingAway, reason: nil)
+                case .native:
+                    let retiringClient = nativeClient
+                    await retiringClient?.close()
+                }
+            }
+            throw error
+        }
+    }
+
+    private func sendOnBoundTransport(
+        _ envelope: WebRTCSignalingEnvelope, handleId: SignalingHandleID
+    ) async throws {
+        guard isBound, currentHandle == handleId else { throw SignalingError.sendRequiresBound }
         guard Self.sessionIDsMatch(envelope.sessionId, handleId.sessionId) else {
             throw SignalingError.protocolViolation
         }

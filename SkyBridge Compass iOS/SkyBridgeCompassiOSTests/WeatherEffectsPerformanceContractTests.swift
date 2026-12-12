@@ -3,41 +3,32 @@ import XCTest
 
 @available(iOS 17.0, *)
 final class WeatherEffectsPerformanceContractTests: XCTestCase {
-    func testDashboardWeatherEffectsUseSinglePureTimelineRenderer() throws {
-        let source = try repositorySource(
-            "SkyBridgeCompassiOS/Sources/Views/Dashboard/DashboardWeatherEffectsView.swift"
-        )
+    func testReportedConditionsKeepTheirStoredIdentityAndUseDesktopProviderRules() throws {
+        let samples: [(Int?, String?, WeatherCondition)] = [
+            (0, nil, .clear), (3, nil, .cloudy), (81, nil, .rainy), (73, nil, .snowy),
+            (45, nil, .foggy), (143, nil, .haze), (95, nil, .stormy),
+            (nil, "snowshowers_night", .snowy), (nil, "heavyrainandthunder_day", .stormy),
+            (nil, "clearsky_night", .clear), (nil, nil, .unknown)
+        ]
+        for (code, text, expected) in samples {
+            let condition = WeatherCondition.reported(code: code, description: text)
+            XCTAssertEqual(condition, expected)
+            XCTAssertEqual(try JSONDecoder().decode(WeatherCondition.self, from: JSONEncoder().encode(condition)), expected)
+        }
+    }
 
-        XCTAssertEqual(
-            Self.countOccurrences(of: "TimelineView(", in: source),
-            1,
-            "Weather effects must have one cadence owner; per-condition TimelineView instances multiply wakeups."
-        )
-        XCTAssertTrue(source.contains("WeatherParticleField(seed: snapshot.seed, condition: snapshot.condition)"))
-        XCTAssertTrue(source.contains("shimmerParticles = condition == .clear ?"))
-        XCTAssertEqual(Self.countOccurrences(of: "CinematicRainView(", in: source), 1)
-        XCTAssertFalse(source.contains("rainParticles"))
-        XCTAssertTrue(source.contains("storm: snapshot.condition == .stormy, allowsLightning: allowsStormFlash"))
-        XCTAssertTrue(source.contains("Notification.Name.NSProcessInfoPowerStateDidChange"))
-        XCTAssertTrue(source.contains("ProcessInfo.thermalStateDidChangeNotification"))
-        XCTAssertTrue(source.contains("@Environment(\\.accessibilityReduceMotion)"))
-        XCTAssertTrue(source.contains("@Environment(\\.accessibilityReduceTransparency)"))
-        XCTAssertTrue(source.contains("@Environment(\\.accessibilityDifferentiateWithoutColor)"))
-        XCTAssertTrue(source.contains("let shouldAnimate = WeatherEffectsFrameRatePolicy.shouldAnimate"))
-        XCTAssertTrue(source.contains("let allowsStormFlash = WeatherEffectsFrameRatePolicy.allowsStormFlash"))
-        XCTAssertTrue(source.contains("if !shouldAnimate"))
-        XCTAssertTrue(source.contains(".animation(shouldAnimate ? .easeInOut(duration: 0.8) : nil"))
-        XCTAssertTrue(source.contains(".id(framePolicyGeneration)"))
-        XCTAssertTrue(source.contains("guard !processInfo.isLowPowerModeEnabled else { return false }"))
-        XCTAssertTrue(source.contains("case .serious, .critical:\n            return false"))
-        XCTAssertFalse(source.contains("drawRain("))
-        XCTAssertTrue(source.contains("Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true)"))
+    func testWeatherRendererLeavesCadenceAndParticlesToTheSharedScene() throws {
+        let source = try repositorySource("SkyBridgeCompassiOS/Sources/Views/Dashboard/DashboardWeatherEffectsView.swift")
+        XCTAssertEqual(Self.countOccurrences(of: "DashboardWeatherScene(", in: source), 1)
+        XCTAssertFalse(source.contains("TimelineView("))
+        XCTAssertFalse(source.contains("Canvas("))
         XCTAssertFalse(source.contains("Timer.scheduledTimer"))
-        XCTAssertFalse(source.contains("Double.random"))
-        XCTAssertFalse(source.contains("Text(\"•\")"))
-        XCTAssertFalse(source.contains(".onChange(of: time"))
-        XCTAssertFalse(source.contains("@Published"))
-        XCTAssertFalse(source.contains("animationTime"))
+        XCTAssertTrue(source.contains("scenePhase == .active"))
+        XCTAssertTrue(source.contains("!reduceMotion && !reduceTransparency && !differentiateWithoutColor && !lowPower"))
+        XCTAssertTrue(source.contains("thermal != .serious && thermal != .critical"))
+        XCTAssertTrue(source.contains("allowsLightning: !differentiateWithoutColor"))
+        XCTAssertTrue(source.contains("globalOpacity: interaction.globalOpacity"))
+        XCTAssertTrue(source.contains(".onDisappear { interaction.stop() }"))
     }
 
     func testDashboardViewDoesNotRetainLegacyInlineWeatherEffects() throws {

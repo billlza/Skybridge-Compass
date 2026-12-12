@@ -12,6 +12,7 @@ struct CrossNetworkWebRTCLocalAuthenticatedRouteBindingRoute: Sendable, Equatabl
 enum CrossNetworkWebRTCLocalAppMessageFactoryError: Error, LocalizedError, Equatable {
     case missingRequiredToken(String)
     case invalidProtocolFingerprint(String)
+    case invalidLocalJoinKEMInventory
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum CrossNetworkWebRTCLocalAppMessageFactoryError: Error, LocalizedError, Equat
             return "\(label) must not be empty"
         case .invalidProtocolFingerprint(let label):
             return "\(label) must be 64 lowercase hex characters"
+        case .invalidLocalJoinKEMInventory:
+            return "The local WebRTC JOIN must contain a complete, validated KEM public key list"
         }
     }
 }
@@ -47,6 +50,16 @@ struct CrossNetworkWebRTCLocalDeviceDescriptor: Sendable, Equatable {
 enum CrossNetworkWebRTCLocalAppMessageFactory {
     static let routeBindingEndpointProvenance = "resolved-dns-sd-endpoint"
 
+    static func pairingKEMPublicKeys(fromLocalJoin join: WebRTCSignalingEnvelope.Payload) throws -> [KEMPublicKeyInfo] {
+        let keys = (join.kemPublicKeys ?? []).map {
+            KEMPublicKeyInfo(suiteWireId: $0.suiteWireId, publicKey: $0.publicKey)
+        }
+        guard !keys.isEmpty, KEMPublicKeyInfo.normalizedValidKeys(keys) == keys else {
+            throw CrossNetworkWebRTCLocalAppMessageFactoryError.invalidLocalJoinKEMInventory
+        }
+        return keys
+    }
+
     static func heartbeatMessage(
         deviceId: String,
         remoteVideoFormats: [String],
@@ -74,6 +87,8 @@ enum CrossNetworkWebRTCLocalAppMessageFactory {
         kemPublicKeys: [KEMPublicKeyInfo],
         protocolIdentityPublicKeys: [AppMessage.ProtocolIdentityPublicKeyInfo]?,
         remoteVideoFormats: [String],
+        advertiseComparison: Bool = true,
+        shareICloudDirectory: Bool = false,
         accountDisplayName: String? = nil,
         nebulaId: String? = nil,
         sentAt: Date = Date(),
@@ -91,6 +106,7 @@ enum CrossNetworkWebRTCLocalAppMessageFactory {
             accountDisplayName: accountDisplayName,
             nebulaId: nebulaId,
             remoteVideoFormats: remoteVideoFormats,
+            capabilities: advertiseComparison ? [WebRTCPairingSASDecision.capability] + (shareICloudDirectory ? [ICloudDirectorySharing.capability] : []) : nil,
             sentAt: sentAt
         )
     }

@@ -50,6 +50,10 @@ extension WebRTCSession {
         return false
     }
 
+    nonisolated static func remoteControlChannelIsReady(isCurrent: Bool, isOpen: Bool) -> Bool {
+        isCurrent && isOpen
+    }
+
     nonisolated static func lifecycleGuardAllowsCallback(
         peerConnectionMatches: Bool,
         isClosed: Bool,

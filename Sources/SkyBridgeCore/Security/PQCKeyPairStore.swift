@@ -75,17 +75,20 @@ struct PQCKeyPairStoreLegacyKeyPair: Sendable {
     let privateKeyLocation: KeychainGenericPasswordLocation
     let keychainScopeSource: SkyBridgeSharedIdentityScopeSource
     let includeLegacyKeychain: Bool
+    let maintainPreviousMacSigningLayout: Bool
 
     init(
         publicKeyLocation: KeychainGenericPasswordLocation,
         privateKeyLocation: KeychainGenericPasswordLocation,
         keychainScopeSource: SkyBridgeSharedIdentityScopeSource,
-        includeLegacyKeychain: Bool
+        includeLegacyKeychain: Bool,
+        maintainPreviousMacSigningLayout: Bool = false
     ) {
         self.publicKeyLocation = publicKeyLocation
         self.privateKeyLocation = privateKeyLocation
         self.keychainScopeSource = keychainScopeSource
         self.includeLegacyKeychain = includeLegacyKeychain
+        self.maintainPreviousMacSigningLayout = maintainPreviousMacSigningLayout
     }
 }
 
@@ -501,7 +504,7 @@ enum PQCKeyPairStore {
         var candidate = try generate()
         defer { PQCKeyPairRecordCodec.wipe(&candidate.privateKey) }
         try validatePair(candidate)
-        return try insertAndReloadWinner(
+        var winner = try insertAndReloadWinner(
             candidate,
             descriptor: descriptor,
             keychainScope: keychainScope,
@@ -510,6 +513,15 @@ enum PQCKeyPairStore {
             conflictPolicy: .adoptWinner,
             validatePair: validatePair
         )
+        do {
+            if let legacyKeyPair, legacyKeyPair.maintainPreviousMacSigningLayout {
+                try reconcileSplitLegacyCandidates(with: winner, descriptor: descriptor, legacyStorage: legacyKeyPair)
+            }
+            return winner
+        } catch {
+            PQCKeyPairRecordCodec.wipe(&winner.privateKey)
+            throw error
+        }
     }
 
     static func loadOrMigrateLegacy(
@@ -1029,7 +1041,51 @@ enum PQCKeyPairStore {
         }
 
         let location = try canonicalLocation(for: descriptor)
+        var retainedScope: KeychainGenericPasswordScope?
+        if legacyStorage.maintainPreviousMacSigningLayout {
+            let scope = try descriptor.storageScope.keychainScopeSource.resolve().authoritativeOnly()
+            let legacyScope = try legacyStorage.keychainScopeSource.resolve().authoritativeOnly()
+            guard descriptor.authority == .active, descriptor.backend == .liboqs,
+                  descriptor.purpose == .signature, descriptor.algorithm == "ML-DSA-65",
+                  scope.writeAccessGroup == legacyScope.writeAccessGroup,
+                  scope.usesDataProtectionKeychain, legacyScope.usesDataProtectionKeychain,
+                  !scope.synchronizable, !legacyScope.synchronizable,
+                  legacyStorage.publicKeyLocation != legacyStorage.privateKeyLocation,
+                  ![legacyStorage.publicKeyLocation, legacyStorage.privateKeyLocation].contains(location) else {
+                throw PQCKeyPairStoreError.invalidStorageLocation
+            }
+            let store = KeychainManager.shared
+            let protection = try store.deviceOnlySoftwareProtection(at: location, scope: scope)
+            let halves = [(legacyStorage.publicKeyLocation, canonicalRecord.publicKey, publicCandidates),
+                          (legacyStorage.privateKeyLocation, canonicalRecord.privateKey, privateCandidates)]
+            // A previously published half must match both the canonical bytes and their protection.
+            // An interrupted insertion can finish only from the validated canonical pair.
+            for (target, _, candidates) in halves where candidates.contains(where: { isAuthoritative($0.location, authoritativeScope: scope) }) {
+                guard try protection.matches(store.deviceOnlySoftwareProtection(at: target, scope: scope)) else {
+                    throw PQCKeyPairStoreError.invalidStorageLocation
+                }
+            }
+            for (target, bytes, candidates) in halves where !candidates.contains(where: { isAuthoritative($0.location, authoritativeScope: scope) }) {
+                _ = try store.insertKeyIfAbsent(data: bytes, service: target.service, account: target.account,
+                                                scope: scope, preserving: protection)
+            }
+            for (target, bytes, _) in halves {
+                guard try protection.matches(store.deviceOnlySoftwareProtection(at: target, scope: scope)) else {
+                    throw PQCKeyPairStoreError.invalidStorageLocation
+                }
+                guard var actual = try store.exportKeyStrict(service: target.service, account: target.account,
+                                                             scope: scope, includeLegacyKeychain: false) else {
+                    throw PQCKeyPairStoreError.incompleteLegacyKeyPair(algorithm: descriptor.algorithm)
+                }
+                defer { PQCKeyPairRecordCodec.wipe(&actual) }
+                guard actual == bytes else {
+                    throw PQCKeyPairStoreError.conflictingLegacyKeyPair(algorithm: descriptor.algorithm)
+                }
+            }
+            retainedScope = scope
+        }
         for index in publicCandidates.indices {
+            if let retainedScope, isAuthoritative(publicCandidates[index].location, authoritativeScope: retainedScope) { continue }
             try KeychainManager.shared
                 .deleteLegacyGenericPasswordCandidate(publicCandidates[index])
             #if DEBUG || SKYBRIDGE_TESTING
@@ -1037,6 +1093,7 @@ enum PQCKeyPairStore {
             #endif
         }
         for index in privateCandidates.indices {
+            if let retainedScope, isAuthoritative(privateCandidates[index].location, authoritativeScope: retainedScope) { continue }
             try KeychainManager.shared
                 .deleteLegacyGenericPasswordCandidate(privateCandidates[index])
             #if DEBUG || SKYBRIDGE_TESTING

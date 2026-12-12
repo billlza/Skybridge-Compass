@@ -502,6 +502,41 @@ final class AuthenticatedPairingIdentityAuthorityTests: XCTestCase {
         )
     }
 
+    func testWebRTCRememberUsesExactVerifiedPublicKeyAndSurvivesStoreRestart() throws {
+        func validated(_ input: Fixture) throws -> ValidatedPairingIdentityAuthority {
+            try AuthenticatedPairingIdentityAuthorityValidator.issue(payload: input.payload,
+                sessionBinding: AuthenticatedHandshakePeerBinding(authority: input.authority,
+                    authenticatedRemoteSOAPeerId: PeerSessionArbiter.soaPeerId(from: input.deviceId)),
+                sessionDeviceIds: [input.deviceId], operatorApproval: nil)
+        }
+        let input = try fixture()
+        let peer = try validated(input)
+        let rotated = try validated(fixture(deviceId: input.deviceId))
+        let other = try validated(fixture(deviceId: "id:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"))
+        let key = P2PConnectionManager.webRTCPolicyKey(for: peer)
+        XCTAssertNotEqual(key, P2PConnectionManager.webRTCPolicyKey(for: rotated))
+        XCTAssertNotEqual(key, P2PConnectionManager.webRTCPolicyKey(for: other))
+        var saved: [TrustedDeviceStore.TrustedDevice] = []
+        let store = TrustedDeviceStore(testingLoad: { saved }, testingSave: { saved = $0 })
+        XCTAssertFalse(try store.hasActiveWebRTCKey(peer))
+        let record = try store.prepareTrustResolvedPeer(DiscoveredDevice(id: input.deviceId, name: "Mac",
+            modelName: "", platform: .macOS, osVersion: ""), declaredDeviceId: input.deviceId,
+            protocolSigningAlgorithm: peer.protocolSigningAlgorithm.rawValue,
+            protocolPublicKeyFingerprint: peer.protocolPublicKeyFingerprint, verifiedPublicKey: peer.protocolPublicKey, outerPermit: nil)
+        XCTAssertTrue(saved.isEmpty)
+        _ = try store.applyPreparedTrustMutation(record, outerPermit: nil)
+        let restarted = TrustedDeviceStore(testingLoad: { saved }, testingSave: { saved = $0 })
+        XCTAssertTrue(try restarted.hasActiveWebRTCKey(peer))
+        XCTAssertFalse(try restarted.hasActiveWebRTCKey(rotated))
+        XCTAssertFalse(try restarted.hasActiveWebRTCKey(other))
+        try restarted.validateWebRTCBinding(peer, outerPermit: nil)
+        XCTAssertThrowsError(try restarted.validateWebRTCBinding(rotated, outerPermit: nil))
+        saved[0].currentPathLifecycleState = .revoked
+        let revoked = TrustedDeviceStore(testingLoad: { saved }, testingSave: { saved = $0 })
+        XCTAssertFalse(try revoked.hasActiveWebRTCKey(peer))
+        XCTAssertThrowsError(try revoked.validateWebRTCBinding(peer, outerPermit: nil))
+    }
+
     func testSOABindingAuthorizesOnlyAliasesWithTheSameCanonicalSOAIdentity() throws {
         let fixture = try fixture()
         let binding = AuthenticatedHandshakePeerBinding(
@@ -901,6 +936,36 @@ final class AuthenticatedPairingIdentityAuthorityTests: XCTestCase {
 @available(iOS 17.0, *)
 @MainActor
 final class P2PBootstrapPolicyTests: XCTestCase {
+    @MainActor
+    func testPairingPresentationRequiresCurrentSixDigitsForIdentityApproval() {
+        func prompt(_ purpose: P2PConnectionManager.PairingTrustPurpose, _ code: String?)
+            -> P2PConnectionManager.PairingTrustRequest {
+            .init(id: UUID(), purpose: purpose, peerId: "peer", declaredDeviceId: "device",
+                  deviceName: "Peer", platform: .macOS, modelName: "", osVersion: "",
+                  kemKeyCount: 0, verificationCode: code, protocolIdentityFingerprint: nil, receivedAt: Date())
+        }
+        let approval = prompt(.protocolIdentityBinding, "001234")
+        let webRTC = prompt(.webRTCNumberComparison, "001234")
+        XCTAssertEqual(webRTC.pairingNumberForDisplay, "001234")
+        XCTAssertTrue(webRTC.permitsUserApproval)
+        for code in [nil, "", "12345", "1234567", "００１２３４"] as [String?] {
+            XCTAssertFalse(prompt(.webRTCNumberComparison, code).permitsUserApproval)
+        }
+        XCTAssertEqual(approval.pairingNumberForDisplay, "001234")
+        XCTAssertTrue(approval.permitsUserApproval)
+        for code in [nil, "", "1234", "12345a", "１２３４５６"] as [String?] {
+            XCTAssertFalse(prompt(.protocolIdentityBinding, code).permitsUserApproval)
+        }
+        for purpose in [P2PConnectionManager.PairingTrustPurpose.protocolIdentityBindingCandidate,
+                        .protocolIdentityBindingFinalAcknowledgement] {
+            let informational = prompt(purpose, "001234")
+            XCTAssertEqual(informational.pairingNumberForDisplay, "001234")
+            XCTAssertFalse(informational.permitsUserApproval)
+        }
+        XCTAssertTrue(prompt(.kemIdentityExchange, nil).permitsUserApproval)
+        XCTAssertNil(prompt(.kemIdentityExchange, "001234").pairingNumberForDisplay)
+    }
+
     private func readRepositorySource(_ relativePath: String) throws -> String {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

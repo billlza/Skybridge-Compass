@@ -116,23 +116,8 @@ public final class MenuBarViewModel: ObservableObject {
  /// Requirements: 3.5
     public func openSettings() {
         logger.info("⚙️ 打开设置")
-        
- // 先关闭 popover
         MenuBarController.shared.closePopover()
-        
- // 延迟执行以确保 popover 关闭
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
- // 尝试多种方式打开设置窗口
-            if NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
- // 成功
-            } else if NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil) {
- // 旧版 API
-            } else {
- // 回退：发送通知让主应用处理
-                NotificationCenter.default.post(name: .menuBarOpenSettings, object: nil)
-            }
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        OperatorNavigationCoordinator.shared.showSettingsInMainWindow()
     }
     
  /// 打开主窗口
@@ -531,5 +516,5 @@ public extension Notification.Name {
     static let fileTransferFailed = Notification.Name("com.skybridge.fileTransfer.failed")
     
  /// 打开设置（回退通知）
-    static let menuBarOpenSettings = Notification.Name("com.skybridge.menuBar.openSettings")
+    static let menuBarOpenSettings = Notification.Name.skybridgePresentSettingsWindow
 }

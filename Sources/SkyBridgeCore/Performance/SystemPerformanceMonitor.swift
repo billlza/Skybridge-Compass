@@ -47,6 +47,15 @@ public final class SystemPerformanceMonitor: ObservableObject {
     @Published public private(set) var helperServiceInfo: PowerMetricsServiceInfo?
     @Published public private(set) var isInitialized: Bool = false
     @Published public private(set) var isMonitoring: Bool = false
+    @Published private(set) var lastSampleTime: Date?
+    private(set) var kernel = MonitorKernelSample()
+    private(set) var measuredDisk: Double?
+    private(set) var measuredNetwork: MonitorNetworkSample.Rate?
+    private(set) var networkInterfaces = ""
+    private var collecting = false
+    private var starting = false
+    private var forceNextSample = false
+    private var lifecycleGeneration: UInt64 = 0
     @Published public private(set) var historyPoints: [SystemMonitorHistoryPoint] = []
 
     private let logger = Logger(subsystem: "SkyBridgeCore.Performance", category: "SystemPerformanceMonitor")
@@ -73,12 +82,10 @@ public final class SystemPerformanceMonitor: ObservableObject {
     private var historyPointBudget = 300
     private var optimizeMemoryUsage = true
 
-    private var previousNetworkSample: (inBytes: UInt64, outBytes: UInt64, timestamp: Date)?
+    private var previousNetworkSample: MonitorNetworkSample?
 
     // 磁盘/网络是同步内核/文件系统 I/O（5–100ms）。放到后台执行器采集并节流到 ~5s 一次，
     // 结果缓存在这里供 applySnapshot 读取——避免每个采样周期在主线程阻塞（沙滩球根因），同时降低耗电/发热。
-    private var cachedDiskUsagePercent: Double = 0
-    private var cachedNetworkMbps: Double = 0
     private var lastDiskNetworkSampleAt: Date = .distantPast
     private let diskNetworkSampleInterval: TimeInterval = 5.0
 
@@ -95,7 +102,11 @@ public final class SystemPerformanceMonitor: ObservableObject {
     }
 
     public func startMonitoring(afterDelay delay: TimeInterval = 1.5) {
-        guard !isMonitoring else { return }
+        guard !isMonitoring, !starting else { return }
+        if delay == 0 {
+            startupDelayTimer?.invalidate()
+            startupDelayTimer = nil
+        }
         guard startupDelayTimer == nil else { return }
 
         initializeIfNeeded()
@@ -110,6 +121,9 @@ public final class SystemPerformanceMonitor: ObservableObject {
     }
 
     public func stopMonitoring() {
+        lifecycleGeneration &+= 1
+        previousNetworkSample = nil
+        measuredNetwork = nil
         startupDelayTimer?.invalidate()
         startupDelayTimer = nil
         monitoringTimer?.invalidate()
@@ -330,7 +344,13 @@ public final class SystemPerformanceMonitor: ObservableObject {
     }
 
     private func startBackendCollection() async {
+        guard !starting else { return }
+        starting = true
+        defer { starting = false }
+        let generation = lifecycleGeneration
+        startupDelayTimer = nil
         await collectPerformanceData(force: true)
+        guard generation == lifecycleGeneration else { return }
         isMonitoring = true
         if enableAutoRefresh {
             startMonitoringTimer()
@@ -353,41 +373,47 @@ public final class SystemPerformanceMonitor: ObservableObject {
     }
 
     private func collectPerformanceData(force: Bool) async {
+        if collecting {
+            if force { forceNextSample = true }
+            return
+        }
+        collecting = true
+        defer {
+            collecting = false
+            if forceNextSample {
+                forceNextSample = false
+                if isMonitoring { Task { await collectPerformanceData(force: true) } }
+            }
+        }
+        let generation = lifecycleGeneration
+        let requestedMode = monitoringMode
         let snapshot = await UnifiedMetricsBackend.shared.collectSnapshot(force: force)
-        await refreshDiskAndNetworkIfNeeded(force: force)
+        guard generation == lifecycleGeneration else { return }
+        let now = Date()
+        let diskDue = force || now.timeIntervalSince(lastDiskNetworkSampleAt) >= diskNetworkSampleInterval
+        let (disk, network) = await Task.detached(priority: .utility) {
+            (diskDue ? Self.rawDiskUsagePercent() : nil, MonitorNetworkSample.read())
+        }.value
+        guard generation == lifecycleGeneration else { return }
+        guard requestedMode == monitoringMode, snapshot.mode == monitoringMode else { return }
+        if diskDue {
+            measuredDisk = disk
+            lastDiskNetworkSampleAt = now
+        }
+        measuredNetwork = previousNetworkSample.flatMap { previous in network?.rate(since: previous) }
+        previousNetworkSample = network
+        networkInterfaces = network?.links.keys.sorted().joined(separator: ", ") ?? ""
         applySnapshot(snapshot)
+        lastSampleTime = snapshot.timestamp
         await checkAndSendNotifications()
     }
 
-    /// 在后台执行器采集磁盘/网络（同步内核/文件系统 I/O），节流到 ~5s 一次，结果写入缓存。
-    /// `await Task.detached` 期间主线程被挂起而非阻塞，因此不会出现沙滩球。
-    private func refreshDiskAndNetworkIfNeeded(force: Bool) async {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastDiskNetworkSampleAt) >= diskNetworkSampleInterval else { return }
-        lastDiskNetworkSampleAt = now
-        let raw = await Task.detached(priority: .utility) {
-            (disk: SystemPerformanceMonitor.rawDiskUsagePercent(),
-             net: SystemPerformanceMonitor.rawNetworkBytes())
-        }.value
-        if let disk = raw.disk { cachedDiskUsagePercent = disk }
-        if let net = raw.net {
-            if let prev = previousNetworkSample {
-                let elapsed = now.timeIntervalSince(prev.timestamp)
-                if elapsed > 0 {
-                    let inDiff = net.inBytes >= prev.inBytes ? net.inBytes - prev.inBytes : 0
-                    let outDiff = net.outBytes >= prev.outBytes ? net.outBytes - prev.outBytes : 0
-                    cachedNetworkMbps = max(0, Double(inDiff + outDiff) * 8 / (1024 * 1024) / elapsed)
-                }
-            }
-            previousNetworkSample = (inBytes: net.inBytes, outBytes: net.outBytes, timestamp: now)
-        }
-    }
-
     private func applySnapshot(_ snapshot: UnifiedMetricsSnapshot) {
+        kernel = snapshot.kernel
         cpuUsage = snapshot.cpuUsage
         memoryUsage = snapshot.memoryUsage
-        diskUsage = cachedDiskUsagePercent
-        networkThroughputMbps = cachedNetworkMbps
+        if let measuredDisk { diskUsage = measuredDisk }
+        if let measuredNetwork { networkThroughputMbps = measuredNetwork.total }
         loadAverage1Min = snapshot.loadAvg1
         loadAverage5Min = snapshot.loadAvg5
         loadAverage15Min = snapshot.loadAvg15
@@ -412,7 +438,7 @@ public final class SystemPerformanceMonitor: ObservableObject {
         monitoringMode = snapshot.mode
         helperServiceInfo = snapshot.serviceInfo
 
-        appendHistoryPoint(from: snapshot)
+        if kernel.cpuPercent != nil, kernel.memoryPercent != nil { appendHistoryPoint(from: snapshot) }
         if enableRemoteMonitoring {
             NotificationCenter.default.post(
                 name: Notification.Name("SystemMonitor.RemoteSnapshotUpdated"),
@@ -526,29 +552,6 @@ public final class SystemPerformanceMonitor: ObservableObject {
         return max(0, min(100, (1.0 - (free / total)) * 100))
     }
 
-    private nonisolated static func rawNetworkBytes() -> (inBytes: UInt64, outBytes: UInt64)? {
-        var bytesIn: UInt64 = 0
-        var bytesOut: UInt64 = 0
-        var mib = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
-        var len: size_t = 0
-        guard sysctl(&mib, 6, nil, &len, nil, 0) >= 0 else { return nil }
-        let buffer = UnsafeMutablePointer<Int8>.allocate(capacity: len)
-        defer { buffer.deallocate() }
-        guard sysctl(&mib, 6, buffer, &len, nil, 0) >= 0 else { return nil }
-
-        var offset = 0
-        while offset < len {
-            let header = buffer.advanced(by: offset).withMemoryRebound(to: if_msghdr.self, capacity: 1) { $0.pointee }
-            if header.ifm_type == RTM_IFINFO2 {
-                let ifInfo = buffer.advanced(by: offset).withMemoryRebound(to: if_msghdr2.self, capacity: 1) { $0.pointee }
-                bytesIn += ifInfo.ifm_data.ifi_ibytes
-                bytesOut += ifInfo.ifm_data.ifi_obytes
-            }
-            offset += Int(header.ifm_msglen)
-        }
-        return (inBytes: bytesIn, outBytes: bytesOut)
-    }
-
     private func checkAndSendNotifications() async {
         guard enablePerformanceAlerts, enableSystemNotifications else { return }
 
@@ -558,13 +561,13 @@ public final class SystemPerformanceMonitor: ObservableObject {
         var title = ""
         var body = ""
 
-        if cpuUsage >= notificationThresholds.cpuUsage {
+        if kernel.cpuPercent != nil, cpuUsage >= notificationThresholds.cpuUsage {
             title = "⚠️ CPU负载过高"
             body = String(format: "当前CPU使用率: %.1f%%", cpuUsage)
-        } else if memoryUsage >= notificationThresholds.memoryUsage {
+        } else if kernel.memoryPercent != nil, memoryUsage >= notificationThresholds.memoryUsage {
             title = "💾 内存使用过高"
             body = String(format: "当前内存使用率: %.1f%%", memoryUsage)
-        } else if diskUsage >= notificationThresholds.diskUsage {
+        } else if measuredDisk != nil, diskUsage >= notificationThresholds.diskUsage {
             title = "💽 磁盘使用率过高"
             body = String(format: "当前磁盘使用率: %.1f%%", diskUsage)
         } else if enableTemperatureMonitoring,

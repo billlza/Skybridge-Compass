@@ -9,6 +9,49 @@ final class PQCModeSelectionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         try test(defaults, PQCModePolicyStore(defaults: defaults, environment: [:]))
     }
+    func testWebRTCJoinRestrictsPreviouslyCachedSuitesInBothIssuerRoles() throws {
+        let mac = PQCModeSelection(preference: .mlkem, strictlyMatchSelectedMode: false)
+        let pad = PQCModeSelection(preference: .qperiapt, strictlyMatchSelectedMode: true)
+        let known: [UInt16] = [0x0012, 0x0001, 0x0101]
+        for (initiator, responder) in [(mac, pad), (pad, mac)] {
+            let advertised = Set(responder.locallyReadySuites(known))
+            let supported = PQCModeSelection.initialWebRTCPeerSuites(keySuites: known, joinSuites: advertised)
+            let offered = try initiator.select(fromVerifiedIntersection: initiator.locallyReadySuites(supported))
+            XCTAssertEqual(offered, 0x0012)
+            XCTAssertEqual(try responder.select(fromVerifiedIntersection: [offered]), offered)
+        }
+        let missing = PQCModeSelection.initialWebRTCPeerSuites(keySuites: [0x0101], joinSuites: [0x0012])
+        XCTAssertThrowsError(try pad.select(fromVerifiedIntersection: missing))
+        let unavailable = mac.locallyReadySuites([0x0101]).filter { pad.permittedSuiteWireIds.contains($0) }
+        XCTAssertThrowsError(try mac.select(fromVerifiedIntersection: unavailable))
+        XCTAssertTrue(PQCModeSelection.initialWebRTCPeerSuites(keySuites: known, joinSuites: []).isEmpty)
+    }
+
+    func testPublishedMacABI1CannotSatisfyStrictIPadInEitherWebRTCRole() throws {
+        let signing = "ML-DSA-65"
+        let previousMac: [UInt16] = [0x0011, 0x0001, 0x0101]
+        let ipad = PQCModeSelection(preference: .qperiapt, strictlyMatchSelectedMode: true)
+        let padOffer = ipad.locallyReadySuites([0x0012, 0x0001, 0x0101])
+
+        // The joiner may have additional cached keys. Neither direction can treat
+        // an ABI1 room advertisement as permission to use an ABI2 cached key.
+        for (keys, room) in [(previousMac, Set(padOffer)), (padOffer, Set(previousMac))] {
+            let available = PQCModeSelection.initialWebRTCPeerSuites(keySuites: keys, joinSuites: room)
+            XCTAssertThrowsError(try ipad.select(fromVerifiedIntersection: available)) { error in
+                XCTAssertEqual(error as? PQCModeSelectionError, .noCommonSuite)
+            }
+        }
+        XCTAssertThrowsError(try PQCModeSelection.frozenHandshakeOffer(
+            selected: 0x0012, providerSuites: previousMac, signingAlgorithm: signing
+        ))
+        let maintainedMac = previousMac + [0x0012]
+        let actual = PQCModeSelection.initialWebRTCPeerSuites(keySuites: maintainedMac, joinSuites: Set(padOffer))
+        XCTAssertEqual(try ipad.select(fromVerifiedIntersection: actual), 0x0012)
+        XCTAssertEqual(try PQCModeSelection.frozenHandshakeOffer(
+            selected: 0x0012, providerSuites: maintainedMac, signingAlgorithm: signing
+        ), [0x0012])
+    }
+
     func testSavedQMissingFlagStaysStrict() throws {
         try isolated { defaults, store in
             defaults.set(true, forKey: PQCModePolicyStore.preferQKey)

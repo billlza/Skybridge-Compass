@@ -504,8 +504,20 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
     /// - 关闭 PeerConnection 终止 ICE / DTLS-SRTP 会话
     /// - WebRTC SSL 由共享 factory provider 持有至进程退出，session close 不得清理
     public func close() {
+        retireTransport()?.close()
+    }
+
+    /// Once retired, media tracks are muted and the application has no channel
+    /// for this owner. Only observation and final disposal of its native handles remain.
+    struct RetiredTransport {
+        let peerHasClosed: (() -> Bool)?
+        let close: () -> Void
+    }
+
+    func retireTransport() -> RetiredTransport? {
         withState {
-            guard !isClosed else { return }
+            guard !isClosed else { return nil }
+            logger.notice("webrtc_transport event=local_teardown previous_transport_notification=\(self.didNotifyDisconnected, privacy: .public)")
             isClosed = true
             hasStarted = false
             didNotifyDisconnected = true
@@ -516,15 +528,33 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
             lastEmittedLocalSDP = nil
             lifecycleToken &+= 1
             onDisconnected = nil
+            let retiring: RetiredTransport?
 #if canImport(WebRTC)
+            let control = dataChannel
+            let screen = screenDataChannel
+            let peer = peerConnection
+            localVideoTrack?.isEnabled = false
+            localAudioTrack?.isEnabled = false
+            retiring = RetiredTransport(
+                peerHasClosed: control.map { channel in
+                    { [self] in
+                        withState { channel.readyState == .closing || channel.readyState == .closed }
+                    }
+                },
+                close: { [self] in
+                    withState {
+                        control?.close()
+                        screen?.close()
+                        peer?.close()
+                    }
+                }
+            )
             pendingRemoteICECandidates.removeAll(keepingCapacity: false)
             seenRemoteICECandidateKeys.removeAll(keepingCapacity: false)
             latestObservedRemoteICECandidateAddress = nil
             dataChannel?.delegate = nil
-            dataChannel?.close()
             dataChannel = nil
             screenDataChannel?.delegate = nil
-            screenDataChannel?.close()
             screenDataChannel = nil
             localVideoTrack = nil
             localVideoSource = nil
@@ -557,8 +587,9 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
             lastOutgoingNativeVideoDisallowQualityDegradation = false
             lastOutgoingNativeVideoFrameLogAt = .distantPast
             peerConnection?.delegate = nil
-            peerConnection?.close()
             peerConnection = nil
+#else
+            retiring = nil
 #endif
             onLocalOffer = nil
             onLocalAnswer = nil
@@ -576,6 +607,7 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
             onReady = nil
             onTrace = nil
             logger.info("⏹️ WebRTCSession closed sessionId=\(self.sessionId, privacy: .public)")
+            return retiring
         }
     }
     
@@ -2072,7 +2104,10 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
 
     private func send(_ data: Data, over channel: RTCDataChannel) throws {
 #if canImport(WebRTC)
-        guard channel.readyState == .open else { throw WebRTCError.dataChannelNotOpen }
+        // A suspended framed writer can still hold a reference to the retired
+        // native channel after the manager has revoked the application session.
+        guard withState({ !isClosed && (dataChannel === channel || screenDataChannel === channel) }),
+              channel.readyState == .open else { throw WebRTCError.dataChannelNotOpen }
         let buffer = RTCDataBuffer(data: data, isBinary: true)
         guard channel.sendData(buffer) else { throw WebRTCError.dataChannelSendFailed }
 #else
@@ -2663,6 +2698,19 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
         return result
     }
 
+    func requestLocalSDP(
+        _ request: (@escaping @Sendable (RTCSessionDescription?, Error?) -> Void) -> Void,
+        apply: @escaping @Sendable (UInt64, RTCSessionDescription?, Error?) -> Void
+    ) {
+        withState {
+            let expectedLifecycleToken = lifecycleToken
+            // The signaling thread can call back while this queue waits inside native ICE.
+            request { [weak self] sdp, error in
+                self?.scheduleState { apply(expectedLifecycleToken, sdp, error) }
+            }
+        }
+    }
+
     private func createOffer() {
         guard let pc = peerConnection else { return }
         let constraints = RTCMediaConstraints(
@@ -2677,63 +2725,59 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
             ],
             optionalConstraints: nil
         )
-        pc.offer(for: constraints) { [weak self, weak pc] sdp, error in
-            guard let self else { return }
-            let expectedLifecycleToken = self.withState { self.lifecycleToken }
-            self.scheduleState { [weak self, weak pc] in
-                guard let self,
-                      let pc,
-                      Self.lifecycleGuardAllowsCallback(
-                        peerConnectionMatches: self.peerConnection === pc,
-                        isClosed: self.isClosed,
-                        currentLifecycleToken: self.lifecycleToken,
-                        expectedLifecycleToken: expectedLifecycleToken
-                      ) else { return }
-                if let error {
-                    self.logger.error("❌ offer failed: \(error.localizedDescription, privacy: .public)")
-                    self._onTrace?("create-offer failed session=\(self.sessionId) reason=create_offer_failed")
-                    self.notifyDisconnectedIfNeeded(reason: "create_offer_failed")
-                    self.close()
-                    return
-                }
-                guard let sdp else {
-                    self.logger.error("❌ offer completed without SDP")
-                    self.notifyDisconnectedIfNeeded(reason: "create_offer_missing_sdp")
-                    self.close()
-                    return
-                }
-                let rawSDPString = sdp.sdp
-                let sdpString = self.localSDPWithNativeScreenH264ConstraintsIfNeeded(
-                    rawSDPString,
-                    kind: "offer"
-                )
-                let localDescription = sdpString == rawSDPString
-                    ? sdp
-                    : RTCSessionDescription(type: .offer, sdp: sdpString)
-                pc.setLocalDescription(localDescription) { [weak self, weak pc] err in
-                    guard let self else { return }
-                    self.scheduleState { [weak self, weak pc] in
-                        guard let self,
-                              let pc,
-                              Self.lifecycleGuardAllowsCallback(
-                                peerConnectionMatches: self.peerConnection === pc,
-                                isClosed: self.isClosed,
-                                currentLifecycleToken: self.lifecycleToken,
-                                expectedLifecycleToken: expectedLifecycleToken
-                              ) else { return }
-                        if let err {
-                            self.logger.error("❌ setLocalDescription(offer) failed: \(err.localizedDescription, privacy: .public)")
-                            self._onTrace?("set-local-offer failed session=\(self.sessionId) reason=set_local_offer_failed")
-                            self.notifyDisconnectedIfNeeded(reason: "set_local_offer_failed")
-                            self.close()
-                            return
-                        }
-                        self.logLocalSDPSummary(kind: "offer", sdp: sdpString)
-                        self.lastEmittedLocalSDP = sdpString
-                        let handler = self.onLocalOffer
-                        self.dispatchActiveLifecycleCallback {
-                            handler?(sdpString)
-                        }
+        requestLocalSDP({ pc.offer(for: constraints, completionHandler: $0) }) { [weak self, weak pc] expectedLifecycleToken, sdp, error in
+            guard let self,
+                  let pc,
+                  Self.lifecycleGuardAllowsCallback(
+                    peerConnectionMatches: self.peerConnection === pc,
+                    isClosed: self.isClosed,
+                    currentLifecycleToken: self.lifecycleToken,
+                    expectedLifecycleToken: expectedLifecycleToken
+                  ) else { return }
+            if let error {
+                self.logger.error("❌ offer failed: \(error.localizedDescription, privacy: .public)")
+                self._onTrace?("create-offer failed session=\(self.sessionId) reason=create_offer_failed")
+                self.notifyDisconnectedIfNeeded(reason: "create_offer_failed")
+                self.close()
+                return
+            }
+            guard let sdp else {
+                self.logger.error("❌ offer completed without SDP")
+                self.notifyDisconnectedIfNeeded(reason: "create_offer_missing_sdp")
+                self.close()
+                return
+            }
+            let rawSDPString = sdp.sdp
+            let sdpString = self.localSDPWithNativeScreenH264ConstraintsIfNeeded(
+                rawSDPString,
+                kind: "offer"
+            )
+            let localDescription = sdpString == rawSDPString
+                ? sdp
+                : RTCSessionDescription(type: .offer, sdp: sdpString)
+            pc.setLocalDescription(localDescription) { [weak self, weak pc] err in
+                guard let self else { return }
+                self.scheduleState { [weak self, weak pc] in
+                    guard let self,
+                          let pc,
+                          Self.lifecycleGuardAllowsCallback(
+                            peerConnectionMatches: self.peerConnection === pc,
+                            isClosed: self.isClosed,
+                            currentLifecycleToken: self.lifecycleToken,
+                            expectedLifecycleToken: expectedLifecycleToken
+                          ) else { return }
+                    if let err {
+                        self.logger.error("❌ setLocalDescription(offer) failed: \(err.localizedDescription, privacy: .public)")
+                        self._onTrace?("set-local-offer failed session=\(self.sessionId) reason=set_local_offer_failed")
+                        self.notifyDisconnectedIfNeeded(reason: "set_local_offer_failed")
+                        self.close()
+                        return
+                    }
+                    self.logLocalSDPSummary(kind: "offer", sdp: sdpString)
+                    self.lastEmittedLocalSDP = sdpString
+                    let handler = self.onLocalOffer
+                    self.dispatchActiveLifecycleCallback {
+                        handler?(sdpString)
                     }
                 }
             }
@@ -2751,63 +2795,59 @@ public final class WebRTCSession: NSObject, @unchecked Sendable {
             ],
             optionalConstraints: nil
         )
-        pc.answer(for: constraints) { [weak self, weak pc] sdp, error in
-            guard let self else { return }
-            let expectedLifecycleToken = self.withState { self.lifecycleToken }
-            self.scheduleState { [weak self, weak pc] in
-                guard let self,
-                      let pc,
-                      Self.lifecycleGuardAllowsCallback(
-                        peerConnectionMatches: self.peerConnection === pc,
-                        isClosed: self.isClosed,
-                        currentLifecycleToken: self.lifecycleToken,
-                        expectedLifecycleToken: expectedLifecycleToken
-                      ) else { return }
-                if let error {
-                    self.logger.error("❌ answer failed: \(error.localizedDescription, privacy: .public)")
-                    self._onTrace?("create-answer failed session=\(self.sessionId) reason=create_answer_failed")
-                    self.notifyDisconnectedIfNeeded(reason: "create_answer_failed")
-                    self.close()
-                    return
-                }
-                guard let sdp else {
-                    self.logger.error("❌ answer completed without SDP")
-                    self.notifyDisconnectedIfNeeded(reason: "create_answer_missing_sdp")
-                    self.close()
-                    return
-                }
-                let rawSDPString = sdp.sdp
-                let sdpString = self.localSDPWithNativeScreenH264ConstraintsIfNeeded(
-                    rawSDPString,
-                    kind: "answer"
-                )
-                let localDescription = sdpString == rawSDPString
-                    ? sdp
-                    : RTCSessionDescription(type: .answer, sdp: sdpString)
-                pc.setLocalDescription(localDescription) { [weak self, weak pc] err in
-                    guard let self else { return }
-                    self.scheduleState { [weak self, weak pc] in
-                        guard let self,
-                              let pc,
-                              Self.lifecycleGuardAllowsCallback(
-                                peerConnectionMatches: self.peerConnection === pc,
-                                isClosed: self.isClosed,
-                                currentLifecycleToken: self.lifecycleToken,
-                                expectedLifecycleToken: expectedLifecycleToken
-                              ) else { return }
-                        if let err {
-                            self.logger.error("❌ setLocalDescription(answer) failed: \(err.localizedDescription, privacy: .public)")
-                            self._onTrace?("set-local-answer failed session=\(self.sessionId) reason=set_local_answer_failed")
-                            self.notifyDisconnectedIfNeeded(reason: "set_local_answer_failed")
-                            self.close()
-                            return
-                        }
-                        self.logLocalSDPSummary(kind: "answer", sdp: sdpString)
-                        self.lastEmittedLocalSDP = sdpString
-                        let handler = self.onLocalAnswer
-                        self.dispatchActiveLifecycleCallback {
-                            handler?(sdpString)
-                        }
+        requestLocalSDP({ pc.answer(for: constraints, completionHandler: $0) }) { [weak self, weak pc] expectedLifecycleToken, sdp, error in
+            guard let self,
+                  let pc,
+                  Self.lifecycleGuardAllowsCallback(
+                    peerConnectionMatches: self.peerConnection === pc,
+                    isClosed: self.isClosed,
+                    currentLifecycleToken: self.lifecycleToken,
+                    expectedLifecycleToken: expectedLifecycleToken
+                  ) else { return }
+            if let error {
+                self.logger.error("❌ answer failed: \(error.localizedDescription, privacy: .public)")
+                self._onTrace?("create-answer failed session=\(self.sessionId) reason=create_answer_failed")
+                self.notifyDisconnectedIfNeeded(reason: "create_answer_failed")
+                self.close()
+                return
+            }
+            guard let sdp else {
+                self.logger.error("❌ answer completed without SDP")
+                self.notifyDisconnectedIfNeeded(reason: "create_answer_missing_sdp")
+                self.close()
+                return
+            }
+            let rawSDPString = sdp.sdp
+            let sdpString = self.localSDPWithNativeScreenH264ConstraintsIfNeeded(
+                rawSDPString,
+                kind: "answer"
+            )
+            let localDescription = sdpString == rawSDPString
+                ? sdp
+                : RTCSessionDescription(type: .answer, sdp: sdpString)
+            pc.setLocalDescription(localDescription) { [weak self, weak pc] err in
+                guard let self else { return }
+                self.scheduleState { [weak self, weak pc] in
+                    guard let self,
+                          let pc,
+                          Self.lifecycleGuardAllowsCallback(
+                            peerConnectionMatches: self.peerConnection === pc,
+                            isClosed: self.isClosed,
+                            currentLifecycleToken: self.lifecycleToken,
+                            expectedLifecycleToken: expectedLifecycleToken
+                          ) else { return }
+                    if let err {
+                        self.logger.error("❌ setLocalDescription(answer) failed: \(err.localizedDescription, privacy: .public)")
+                        self._onTrace?("set-local-answer failed session=\(self.sessionId) reason=set_local_answer_failed")
+                        self.notifyDisconnectedIfNeeded(reason: "set_local_answer_failed")
+                        self.close()
+                        return
+                    }
+                    self.logLocalSDPSummary(kind: "answer", sdp: sdpString)
+                    self.lastEmittedLocalSDP = sdpString
+                    let handler = self.onLocalAnswer
+                    self.dispatchActiveLifecycleCallback {
+                        handler?(sdpString)
                     }
                 }
             }
@@ -3211,7 +3251,7 @@ extension WebRTCSession: RTCPeerConnectionDelegate {
                 self.logger.warning("⚠️ 远端打开了未知 label 的 DataChannel，不收编。label=\(dataChannel.label, privacy: .public)")
             }
             dataChannel.delegate = self
-            if self.isControlChannel(dataChannel) {
+            if Self.remoteControlChannelIsReady(isCurrent: self.dataChannel === dataChannel, isOpen: dataChannel.readyState == .open) {
                 self.notifyReadyIfNeeded()
             }
         }
@@ -3223,9 +3263,10 @@ extension WebRTCSession: RTCDataChannelDelegate {
         scheduleState { [weak self] in
             guard let self, !self.isClosed else { return }
             self.logger.info("DataChannel state: \(String(describing: dataChannel.readyState), privacy: .public) label=\(dataChannel.label, privacy: .public)")
-            if dataChannel.readyState == .open, self.isControlChannel(dataChannel) {
+            if Self.remoteControlChannelIsReady(isCurrent: self.dataChannel === dataChannel, isOpen: dataChannel.readyState == .open) {
                 self.notifyReadyIfNeeded()
-            } else if dataChannel.readyState == .closed, self.isControlChannel(dataChannel) {
+            } else if dataChannel.readyState == .closed, self.dataChannel === dataChannel {
+                self.logger.notice("webrtc_transport event=native_control_closed")
                 self.notifyDisconnectedIfNeeded(reason: "data_channel_closed")
             } else if dataChannel.readyState == .closed, self.isScreenChannel(dataChannel) {
                 if self.screenDataChannel === dataChannel {
@@ -3241,6 +3282,7 @@ extension WebRTCSession: RTCDataChannelDelegate {
             if self.isScreenChannel(dataChannel) {
                 self.deliverInboundScreenData(buffer.data)
             } else if self.isControlChannel(dataChannel) {
+                guard self.dataChannel === dataChannel else { return }
                 self.deliverInboundData(buffer.data)
             } else {
                 // fail-closed：未知 label 的数据不得注入控制通道解析链（与 iOS 端语义一致）。

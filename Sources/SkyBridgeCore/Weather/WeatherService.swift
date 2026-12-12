@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import SkyBridgeWeatherRendering
 import OSLog
 import Combine
 
@@ -23,7 +24,7 @@ public struct WeatherInfo: Sendable, Codable {
     public let timestamp: Date
     public let source: String
     
-    public init(temperature: Double, condition: WeatherCondition, humidity: Double, windSpeed: Double, visibility: Double?, aqi: Int?, description: String, location: String, source: String) {
+    public init(temperature: Double, condition: WeatherCondition, humidity: Double, windSpeed: Double, visibility: Double?, aqi: Int?, description: String, location: String, source: String, timestamp: Date = Date()) {
         self.temperature = temperature
         self.condition = condition
         self.humidity = humidity
@@ -32,35 +33,15 @@ public struct WeatherInfo: Sendable, Codable {
         self.aqi = aqi
         self.description = description
         self.location = location
-        self.timestamp = Date()
+        self.timestamp = timestamp
         self.source = source
     }
 }
 
 /// 天气状态
-public enum WeatherCondition: String, Codable, Sendable {
-    case clear = "晴朗"
-    case cloudy = "多云"
-    case rainy = "雨天"
-    case snowy = "雪天"
-    case foggy = "雾天"
-    case haze = "雾霾"
-    case stormy = "暴风雨"
-    case unknown = "未知"
-    
-    public var iconName: String {
-        switch self {
-        case .clear: return "sun.max.fill"
-        case .cloudy: return "cloud.fill"
-        case .rainy: return "cloud.rain.fill"
-        case .snowy: return "cloud.snow.fill"
-        case .foggy: return "cloud.fog.fill"
-        case .haze: return "aqi.medium"
-        case .stormy: return "cloud.bolt.rain.fill"
-        case .unknown: return "questionmark.circle"
-        }
-    }
-    
+public typealias WeatherCondition = SkyBridgeWeatherRendering.DashboardWeatherCondition
+
+extension DashboardWeatherCondition {
  /// 是否需要薄雾效果
     public var needsFogEffect: Bool {
         switch self {
@@ -133,6 +114,7 @@ public final class SkyBridgeWeatherService: ObservableObject {
         }
         
         var weatherInfo: WeatherInfo?
+        var usedCache = false
         
  // 策略1: 优先使用 wttr.in (免费且功能强大)
         if shouldAttemptWttr(),
@@ -147,6 +129,7 @@ public final class SkyBridgeWeatherService: ObservableObject {
         else if let cached = loadCachedWeather() {
             logger.warning("📦 使用缓存天气数据")
             weatherInfo = cached
+            usedCache = true
         }
         
         if let weather = weatherInfo {
@@ -154,15 +137,9 @@ public final class SkyBridgeWeatherService: ObservableObject {
             cacheWeather(weather)
 
  // 如果获取到天气数据但缺少 AQI，后台补充 AQI 数据，不阻塞首屏天气显示。
-            if weather.aqi == nil {
-                let baseTimestamp = weather.timestamp
+            if weather.aqi == nil && !usedCache {
                 Task { [weak self] in
-                    await self?.enrichAQIData(
-                        latitude: location.latitude,
-                        longitude: location.longitude,
-                        baseWeather: weather,
-                        baseTimestamp: baseTimestamp
-                    )
+                    await self?.enrichAirQuality(for: weather, latitude: location.latitude, longitude: location.longitude)
                 }
             }
         } else {
@@ -183,22 +160,27 @@ public final class SkyBridgeWeatherService: ObservableObject {
             let data = try await fetchData(from: url, timeout: 5)
             let response = try JSONDecoder().decode(WttrResponse.self, from: data)
 
-            guard let current = response.current_condition.first else { return nil }
+            guard let current = response.current_condition.first,
+                  let temperature = Double(current.temp_C), temperature.isFinite,
+                  let humidity = Double(current.humidity), humidity.isFinite,
+                  let windSpeed = Double(current.windspeedKmph), windSpeed.isFinite else {
+                throw WeatherError.invalidResponse
+            }
 
  // 解析天气状态
-            let condition = parseWeatherCondition(code: Int(current.weatherCode) ?? 0, description: current.weatherDesc.first?.value ?? "")
+            let condition = WeatherCondition.reported(code: Int(current.weatherCode), description: current.weatherDesc.first?.value ?? "")
 
  // 计算AQI（如果有PM2.5数据）
-            let aqi = calculateAQI(pm25: Double(current.pm2_5 ?? "0") ?? 0)
+            let aqi = current.pm2_5.flatMap(Double.init).flatMap(DashboardAirQuality.index(pm25:))
 
             // 🔧 优先使用传入的city，否则尝试从API响应获取，最后用坐标
             let locationName = city ?? response.nearest_area?.first?.areaName?.first?.value ?? formatCoordinates(latitude, longitude)
 
             let weather = WeatherInfo(
-                temperature: Double(current.temp_C) ?? 0,
+                temperature: temperature,
                 condition: condition,
-                humidity: Double(current.humidity) ?? 0,
-                windSpeed: Double(current.windspeedKmph) ?? 0,
+                humidity: humidity,
+                windSpeed: windSpeed,
                 visibility: Double(current.visibility) ?? nil,
                 aqi: aqi,
                 description: current.weatherDesc.first?.value ?? "未知",
@@ -251,7 +233,7 @@ public final class SkyBridgeWeatherService: ObservableObject {
             let data = try await fetchData(from: url, timeout: 5)
             let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
 
-            let condition = parseWeatherCondition(code: response.current.weather_code, description: nil)
+            let condition = WeatherCondition.reported(code: response.current.weather_code, description: nil)
 
  // 18.5: 安全处理 visibility optional (Requirements 8.1)
  // 使用 map 替代 force unwrap，更安全地处理 Optional
@@ -288,93 +270,17 @@ public final class SkyBridgeWeatherService: ObservableObject {
         return String(format: "%.2f°%@ %.2f°%@", abs(latitude), latDir, abs(longitude), lonDir)
     }
     
- /// 专门获取 AQI 数据（备用策略）
-    private func fetchAQIData(latitude: Double, longitude: Double) async -> Int? {
- // 策略1: 使用 OpenWeatherMap Air Pollution API (免费)
-        if let aqi = await fetchAQIFromOpenWeatherMap(latitude: latitude, longitude: longitude) {
-            return aqi
-        }
-        
- // 策略2: 使用 WAQI API (免费但需要注册)
-        if let aqi = await fetchAQIFromWAQI(latitude: latitude, longitude: longitude) {
-            return aqi
-        }
-        
- // 策略3: 基于能见度估算 AQI
-        if let weather = currentWeather, let visibility = weather.visibility {
-            return estimateAQIFromVisibility(visibility: visibility)
-        }
-        
-        return nil
-    }
-
-    private func enrichAQIData(latitude: Double, longitude: Double, baseWeather: WeatherInfo, baseTimestamp: Date) async {
-        logger.info("🔍 天气数据缺少 AQI，后台尝试获取空气质量数据")
-        guard let aqi = await fetchAQIData(latitude: latitude, longitude: longitude) else { return }
-        guard currentWeather?.timestamp == baseTimestamp else { return }
-
-        let enrichedWeather = WeatherInfo(
-            temperature: baseWeather.temperature,
-            condition: baseWeather.condition,
-            humidity: baseWeather.humidity,
-            windSpeed: baseWeather.windSpeed,
-            visibility: baseWeather.visibility,
-            aqi: aqi,
-            description: baseWeather.description,
-            location: baseWeather.location,
-            source: baseWeather.source + " + AQI"
-        )
-        currentWeather = enrichedWeather
-        cacheWeather(enrichedWeather)
-        logger.info("✅ 成功补充 AQI 数据: \(aqi)")
-    }
-    
- /// 从 OpenWeatherMap Air Pollution API 获取 AQI
-    private func fetchAQIFromOpenWeatherMap(latitude: Double, longitude: Double) async -> Int? {
-        guard let apiKey = UserDefaults.standard.string(forKey: "OPENWEATHERMAP_API_KEY"), !apiKey.isEmpty else { return nil }
-        let urlString = "https://api.openweathermap.org/data/2.5/air_pollution?lat=\(latitude)&lon=\(longitude)&appid=\(apiKey)"
-        
-        guard let url = URL(string: urlString) else { return nil }
-        
-        do {
-            let data = try await fetchData(from: url, timeout: 3)
-            let response = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            
-            if let list = response?["list"] as? [[String: Any]],
-               let first = list.first,
-               let main = first["main"] as? [String: Any],
-               let aqi = main["aqi"] as? Int {
-                logger.info("✅ OpenWeatherMap AQI 获取成功: \(aqi)")
-                return aqi
-            }
-        } catch {
-            logger.debug("❌ OpenWeatherMap AQI 请求失败: \(error.localizedDescription)")
-        }
-        
-        return nil
-    }
-    
- /// 从 WAQI API 获取 AQI
-    private func fetchAQIFromWAQI(latitude: Double, longitude: Double) async -> Int? {
-        guard let token = UserDefaults.standard.string(forKey: "WAQI_API_TOKEN"), !token.isEmpty else { return nil }
-        let urlString = "https://api.waqi.info/feed/geo:\(latitude);\(longitude)/?token=\(token)"
-        
-        guard let url = URL(string: urlString) else { return nil }
-        
-        do {
-            let data = try await fetchData(from: url, timeout: 3)
-            let response = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            
-            if let data = response?["data"] as? [String: Any],
-               let aqi = data["aqi"] as? Int {
-                logger.info("✅ WAQI AQI 获取成功: \(aqi)")
-                return aqi
-            }
-        } catch {
-            logger.debug("❌ WAQI AQI 请求失败: \(error.localizedDescription)")
-        }
-        
-        return nil
+    private func enrichAirQuality(for weather: WeatherInfo, latitude: Double, longitude: Double) async {
+        guard let reading = await DashboardAirQuality.supplement(latitude: latitude, longitude: longitude,
+                                                                 visibility: weather.visibility),
+              currentWeather?.timestamp == weather.timestamp else { return }
+        let updated = WeatherInfo(temperature: weather.temperature, condition: weather.condition,
+                                  humidity: weather.humidity, windSpeed: weather.windSpeed,
+                                  visibility: weather.visibility, aqi: reading.index, description: weather.description,
+                                  location: weather.location, source: weather.source + " + " + reading.source,
+                                  timestamp: weather.timestamp)
+        currentWeather = updated
+        cacheWeather(updated)
     }
 
     private func fetchData(from url: URL, timeout: TimeInterval) async throws -> Data {
@@ -398,133 +304,6 @@ public final class SkyBridgeWeatherService: ObservableObject {
         guard let httpResponse = response as? HTTPURLResponse else { return }
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw WeatherError.apiError("HTTP \(httpResponse.statusCode)")
-        }
-    }
-    
- /// 基于能见度估算 AQI（备用方案）
-    private func estimateAQIFromVisibility(visibility: Double) -> Int {
- // 根据能见度粗略估算 AQI
- // 这是一个简化的估算，实际 AQI 受多种因素影响
-        switch visibility {
-        case 10...: return 50    // 优秀 (能见度 >= 10km)
-        case 7..<10: return 100  // 良好 (7-10km)
-        case 4..<7: return 150   // 轻度污染 (4-7km)
-        case 2..<4: return 200   // 中度污染 (2-4km)
-        case 1..<2: return 250   // 重度污染 (1-2km)
-        default: return 300      // 严重污染 (<1km)
-        }
-    }
-    
- // MARK: - Helper Methods
-    
- /// 解析天气状态码（支持 wttr.in 和 WMO 标准）
-    private func parseWeatherCondition(code: Int, description: String?) -> WeatherCondition {
- // 首先尝试通过描述文字判断（最准确）
-        if let desc = description?.lowercased() {
-            logger.debug("🔍 天气描述: \(desc), 代码: \(code)")
-            
- // 优先级匹配
-            if desc.contains("haze") || desc.contains("smoke") || desc.contains("mist") {
-                return .haze
-            }
-            if desc.contains("fog") {
-                return .foggy
-            }
-            if desc.contains("thunder") || desc.contains("storm") {
-                return .stormy
-            }
-            if desc.contains("rain") || desc.contains("drizzle") || desc.contains("shower") {
-                return .rainy
-            }
-            if desc.contains("snow") || desc.contains("sleet") || desc.contains("blizzard") {
-                return .snowy
-            }
-            if desc.contains("cloud") || desc.contains("overcast") {
-                return .cloudy
-            }
-            if desc.contains("clear") || desc.contains("sunny") || desc.contains("fair") {
-                return .clear
-            }
-        }
-        
- // wttr.in 天气代码映射表（参考 https://www.worldweatheronline.com/developer/api/docs/weather-icons.aspx）
-        switch code {
- // 晴朗
-        case 113: return .clear
- // 多云
-        case 116: return .cloudy  // Partly cloudy
-        case 119: return .cloudy  // Cloudy
-        case 122: return .cloudy  // Overcast
- // 雾霾/雾
-        case 143: return .haze    // Mist
-        case 248: return .foggy   // Fog
-        case 260: return .foggy   // Freezing fog
- // 雨
-        case 176: return .rainy   // Patchy rain possible
-        case 263: return .rainy   // Patchy light drizzle
-        case 266: return .rainy   // Light drizzle
-        case 281: return .rainy   // Freezing drizzle
-        case 284: return .rainy   // Heavy freezing drizzle
-        case 293: return .rainy   // Patchy light rain
-        case 296: return .rainy   // Light rain
-        case 299: return .rainy   // Moderate rain at times
-        case 302: return .rainy   // Moderate rain
-        case 305: return .rainy   // Heavy rain at times
-        case 308: return .rainy   // Heavy rain
-        case 311: return .rainy   // Light freezing rain
-        case 314: return .rainy   // Moderate or heavy freezing rain
-        case 353: return .rainy   // Light rain shower
-        case 356: return .rainy   // Moderate or heavy rain shower
-        case 359: return .rainy   // Torrential rain shower
- // 雪
-        case 179: return .snowy   // Patchy snow possible
-        case 227: return .snowy   // Blowing snow
-        case 230: return .snowy   // Blizzard
-        case 320: return .snowy   // Light sleet
-        case 323: return .snowy   // Patchy light snow
-        case 326: return .snowy   // Light snow
-        case 329: return .snowy   // Patchy moderate snow
-        case 332: return .snowy   // Moderate snow
-        case 335: return .snowy   // Patchy heavy snow
-        case 338: return .snowy   // Heavy snow
-        case 350: return .snowy   // Ice pellets
-        case 368: return .snowy   // Light snow showers
-        case 371: return .snowy   // Moderate or heavy snow showers
-        case 374: return .snowy   // Light showers of ice pellets
-        case 377: return .snowy   // Moderate or heavy showers of ice pellets
- // 雷暴
-        case 200: return .stormy  // Thundery outbreaks possible
-        case 386: return .stormy  // Patchy light rain with thunder
-        case 389: return .stormy  // Moderate or heavy rain with thunder
-        case 392: return .stormy  // Patchy light snow with thunder
-        case 395: return .stormy  // Moderate or heavy snow with thunder
-        
- // WMO Weather Code 标准（兼容 Open-Meteo）
-        case 0: return .clear
-        case 1...3: return .cloudy
-        case 45, 48: return .foggy
-        case 51...67: return .rainy
-        case 71...77, 85, 86: return .snowy
-        case 95...99: return .stormy
-        
-        default:
-            logger.warning("⚠️ 未识别的天气代码: \(code), 描述: \(description ?? "无")")
-            return .unknown
-        }
-    }
-    
- /// 计算AQI（基于PM2.5）
-    private func calculateAQI(pm25: Double) -> Int? {
-        guard pm25 > 0 else { return nil }
-        
- // 简化的AQI计算（中国标准）
-        switch pm25 {
-        case 0..<35: return Int(pm25 * 50 / 35)
-        case 35..<75: return Int(50 + (pm25 - 35) * 50 / 40)
-        case 75..<115: return Int(100 + (pm25 - 75) * 50 / 40)
-        case 115..<150: return Int(150 + (pm25 - 115) * 50 / 35)
-        case 150..<250: return Int(200 + (pm25 - 150) * 100 / 100)
-        default: return Int(300 + (pm25 - 250) * 200 / 250)
         }
     }
     

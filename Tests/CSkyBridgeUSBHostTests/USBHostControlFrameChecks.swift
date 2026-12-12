@@ -127,6 +127,57 @@ private final class FrameReceipts: Sendable {
         }
     }
 
+    static func rekeyBoundaryFinishesActiveFrameAndRejectsQueuedOldWrites() async throws {
+        let f = try USBMultiplexFixture(configuration: .init(linkProfile: .epochV2))
+        try await f.start(); let (a, b) = try await f.open()
+        let writer = try USBHostControlFrameTransport(stream: a)
+        let allowed = OSAllocatedUnfairLock(initialState: true)
+        let requireOldEpoch: USBHostControlFrameTransport.Authorization = {
+            guard allowed.withLock({ $0 }) else { throw MultiplexFixtureError.revoked }
+        }
+        let bulk = usbPattern(600_003)
+        let first = Task { try await writer.sendFrame(bulk, requireEffectAuthorization: requireOldEpoch) }
+        try await usbEventually { f.b.protocolSnapshot.bufferedReceiveBytes == 262_144 }
+        let queued = Task { try await writer.sendFrame(Data([21]), requireEffectAuthorization: requireOldEpoch) }
+        try await usbEventually { writer.pendingFrameCount == 2 }
+        let rekey = Task { try await writer.withWriteBoundary { allowed.withLock { $0 = false } } }
+        try await usbEventually { writer.writeBoundaryReserved }
+        try usbCheck(allowed.withLock { $0 }, "Rekey revoked the active frame before the native write boundary")
+        do {
+            try await writer.withWriteBoundary { throw MultiplexFixtureError.check("Two owners reached one write boundary") }
+        } catch let error as USBHostControlFrameError {
+            try usbCheck(error == .writeBoundaryInProgress, "A second boundary reported the wrong failure")
+        }
+        let received = try await b.readFrame(timeout: .seconds(2))
+        try usbCheck(received == bulk, "Rekey truncated or changed the already admitted frame")
+        try await first.value; try await rekey.value
+        try await usbExpect(MultiplexFixtureError.revoked) { try await queued.value }
+        let fresh = Task { try await writer.sendFrame(Data([22, 23])) {} }
+        let next = try await b.readFrame(timeout: .seconds(2)); try await fresh.value
+        try usbCheck(next == Data([22, 23]) && writer.isReady, "The fresh handshake lost its MAIN stream")
+        try await writer.closeAndAwait(); try await b.closeAndAwait(); try await f.sibling(); try await f.close()
+    }
+
+    static func abandonedWriteBoundaryLeavesActiveFrameAvailable() async throws {
+        for cancel in [false, true] {
+            let f = try USBMultiplexFixture(); try await f.start(); let (a, b) = try await f.open()
+            let writer = try USBHostControlFrameTransport(stream: a), bulk = usbPattern(600_003)
+            let active = Task { try await writer.sendFrame(bulk) {} }
+            try await usbEventually { f.b.protocolSnapshot.bufferedReceiveBytes == 262_144 }
+            let boundary = Task { try await writer.withWriteBoundary(timeout: cancel ? .seconds(2) : .milliseconds(60)) {
+                throw MultiplexFixtureError.check("Abandoned boundary reached its effect")
+            } }
+            if cancel {
+                try await usbEventually { writer.writeBoundaryReserved }
+                boundary.cancel(); try await usbExpect(CancellationError()) { try await boundary.value }
+            } else { try await usbExpect(USBHostMultiplexError.timedOut) { try await boundary.value } }
+            try usbCheck(!writer.writeBoundaryReserved && writer.isReady, "Abandoned boundary retired MAIN")
+            let bytes = try await b.readFrame(timeout: .seconds(2)); try await active.value
+            try usbCheck(bytes == bulk, "Abandoned boundary corrupted the active frame")
+            try await writer.closeAndAwait(); try await b.closeAndAwait(); try await f.close()
+        }
+    }
+
     static func cleanupWaitsForCommittedNativeWrite() async throws {
         let f = try USBMultiplexFixture(); try await f.start(); let (a, b) = try await f.open()
         let writer = try USBHostControlFrameTransport(stream: a), gate = USBFixtureGate(), id = a.id
@@ -187,6 +238,8 @@ private final class FrameReceipts: Sendable {
             ("fifo-canonical-bytes", { try await fifoAndCanonicalBytes() }), ("byte-count-bounds", byteAndCountBounds),
             ("queued-expiry", queuedExpiryDoesNotCancelActiveFrame), ("queued-revocation-cancellation", queuedRevocationAndCancellation),
             ("active-deadline-cancellation", activeDeadlineAndCancellationRetireOnlyMain),
+            ("rekey-write-boundary", rekeyBoundaryFinishesActiveFrameAndRejectsQueuedOldWrites),
+            ("abandoned-write-boundary", abandonedWriteBoundaryLeavesActiveFrameAvailable),
             ("native-cleanup-wait", cleanupWaitsForCommittedNativeWrite),
             ("reader-owner-cancellation", readerOwnershipAndCancellation), ("malformed-frame", malformedFrameCannotReachNativeWriter),
             ("epoch-v2-fifo-canonical-bytes", { try await fifoAndCanonicalBytes(.epochV2) })]

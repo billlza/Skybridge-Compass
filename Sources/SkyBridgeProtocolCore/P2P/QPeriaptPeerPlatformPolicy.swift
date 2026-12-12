@@ -90,7 +90,7 @@ public enum QPeriaptPeerPlatformPolicy {
               let major = number(components[0], maximumDigits: 3),
               let month = number(components[1], maximumDigits: 2, allowsLeadingZeroes: true),
               (1...12).contains(month),
-              major > 24 || (major == 24 && month >= 4) else { return false }
+              major > 22 || (major == 22 && month >= 4) else { return false }
         return components.count == 2 || number(components[2], maximumDigits: 3) != nil
     }
 
@@ -98,7 +98,7 @@ public enum QPeriaptPeerPlatformPolicy {
         let components = value.split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false)
         guard components.count == 3, components[0] == "10", components[1] == "0",
               let build = number(components[2], maximumDigits: 10),
-              build >= 19_041, build <= Int(Int32.max) else { return false }
+              build >= 22_621, build <= Int(Int32.max) else { return false }
         return true
     }
 

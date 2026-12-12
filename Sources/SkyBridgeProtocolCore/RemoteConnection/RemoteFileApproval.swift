@@ -1,6 +1,13 @@
 import CryptoKit
 import Foundation
 
+
+/// A sender waits for the receiver's bounded human decision and a network reply.
+public enum FileTransferApprovalTiming {
+    public static let decisionSeconds: TimeInterval = 60
+    public static let webRTCMetadataAckSeconds = decisionSeconds + 15
+}
+
 public enum RemoteFileApprovalError: String, Error, Codable, Sendable {
     case invalidRequest = "invalid_file_approval_request"
     case unavailable = "file_approval_unavailable"

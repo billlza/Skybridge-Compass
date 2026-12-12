@@ -299,7 +299,7 @@ public actor SQLiteDeviceMessagingRepository {
     ) throws -> MessageRepositorySnapshot {
         if isBootstrapped {
             if let legacyMigration {
-                try verifyLegacySources(legacyMigration.sources)
+                try reconcileLegacySources(legacyMigration)
             }
             return try makeSnapshot()
         }
@@ -321,7 +321,7 @@ public actor SQLiteDeviceMessagingRepository {
                 try runIntegrityCheck()
                 try applyLegacyMigrationIfNeeded(legacyMigration ?? .empty)
                 if let legacyMigration {
-                    try verifyLegacySources(legacyMigration.sources)
+                    try reconcileLegacySources(legacyMigration)
                 }
                 _ = try recoverInterruptedClaims()
                 isBootstrapped = true
@@ -973,6 +973,23 @@ public actor SQLiteDeviceMessagingRepository {
                 try stepDone(statement, operation: "insert_migration_source")
             }
             try setMetadataValue("1", for: "legacy_migration_complete")
+        }
+    }
+
+    private func reconcileLegacySources(_ migration: LegacyMessageMigration) throws {
+        guard let emptyQueue = migration.recreatedEmptyQueue else {
+            return try verifyLegacySources(migration.sources)
+        }
+        try withTransaction(mode: "IMMEDIATE") {
+            let statement = try prepare("""
+                INSERT INTO migration_sources(source_id, content_digest) VALUES(?, ?)
+                ON CONFLICT(source_id) DO NOTHING
+                """)
+            defer { sqlite3_finalize(statement) }
+            try bind(emptyQueue.sourceID, to: statement, index: 1)
+            try bind(emptyQueue.contentDigest, to: statement, index: 2)
+            try stepDone(statement, operation: "record_empty_legacy_queue")
+            try verifyLegacySources(migration.sources)
         }
     }
 

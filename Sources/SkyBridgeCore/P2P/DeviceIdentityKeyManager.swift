@@ -494,7 +494,7 @@ public actor DeviceIdentityKeyManager {
     /// Keychain authority through one of the PQC helper layers.
     private var effectiveSharedIdentityScopeSource: SkyBridgeSharedIdentityScopeSource {
         #if DEBUG || SKYBRIDGE_TESTING
-        if Self.useInMemoryKeychain {
+        if Self.useInMemoryKeychain && testingStorageNamespace == nil {
             return .explicitForTesting(.inMemorySharedIdentityForTesting)
         }
         #endif
@@ -635,7 +635,12 @@ public actor DeviceIdentityKeyManager {
     }
 
     private var mldsaLegacyKeyPair: PQCKeyPairStoreLegacyKeyPair {
-        PQCKeyPairStoreLegacyKeyPair(
+        #if os(macOS)
+        let maintainPreviousMacSigningLayout = true
+        #else
+        let maintainPreviousMacSigningLayout = false
+        #endif
+        return PQCKeyPairStoreLegacyKeyPair(
             publicKeyLocation: KeychainGenericPasswordLocation(
                 service: mldsaStorageService,
                 account: KeychainConstants.mldsaPublicKeyAccount
@@ -645,7 +650,8 @@ public actor DeviceIdentityKeyManager {
                 account: KeychainConstants.mldsaSecretKeyAccount
             ),
             keychainScopeSource: effectiveSharedIdentityScopeSource,
-            includeLegacyKeychain: true
+            includeLegacyKeychain: true,
+            maintainPreviousMacSigningLayout: maintainPreviousMacSigningLayout
         )
     }
     

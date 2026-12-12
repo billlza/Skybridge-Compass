@@ -1,45 +1,5 @@
 import SwiftUI
-import SkyBridgeUI
-import SkyBridgeWeatherRendering
-
-private struct DashboardGlassAncestorKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-private extension EnvironmentValues {
-    var hasDashboardGlassAncestor: Bool {
-        get { self[DashboardGlassAncestorKey.self] }
-        set { self[DashboardGlassAncestorKey.self] = newValue }
-    }
-}
-
-@available(macOS 14.0, *)
-private struct DashboardGlassSurfaceModifier: ViewModifier {
-    let cornerRadius: CGFloat
-    @Environment(\.hasDashboardGlassAncestor) private var hasGlassAncestor
-
-    func body(content: Content) -> some View {
-        Group {
-            if hasGlassAncestor {
-                // Child rows share the panel's optical surface; a second glass
-                // pass would sample the parent glass instead of the weather.
-                content.background(
-                    Color.white.opacity(0.035),
-                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                )
-            } else {
-                content.skyBridgeLiquidGlassBackground(
-                    cornerRadius: cornerRadius,
-                    fallbackMaterial: .ultraThinMaterial,
-                    borderColor: Color.white.opacity(0.12),
-                    nativeStrokeColor: .clear
-                )
-                .weatherGlassSurface(cornerRadius: cornerRadius)
-            }
-        }
-        .environment(\.hasDashboardGlassAncestor, true)
-    }
-}
+import SkyBridgeCore
 
 /// 主控台全宽卡片的液态玻璃外观，使用系统光学材质采样真实背景。
 ///
@@ -70,7 +30,7 @@ extension View {
     /// One optical background per content panel; the weather overlay receives
     /// the same bounds and corner radius for its wet edges.
     func dashboardGlassSurface(cornerRadius: CGFloat) -> some View {
-        modifier(DashboardGlassSurfaceModifier(cornerRadius: cornerRadius))
+        skyBridgeContentGlass(cornerRadius: cornerRadius)
     }
 
     func dashboardLiquidGlassChrome(accent: Color, isHovering: Bool, isFlashing: Bool = false) -> some View {

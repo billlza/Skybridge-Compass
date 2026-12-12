@@ -524,7 +524,10 @@ actor UnifiedDeviceMessagingRuntime {
                 sources: sourceRecords,
                 messages: messagesByID.values.sorted(by: messageOrder),
                 deliveryIntents: intents.sorted(by: intentOrder),
-                issues: issues
+                issues: issues,
+                emptyQueueDocument: queueFile.flatMap { file in
+                    file.value.isEmpty ? (file.source.sourceID, file.rawData) : nil
+                }
             ),
             sources: archives
         )
