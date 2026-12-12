@@ -16,6 +16,7 @@ const { AliyunSMSClient } = require('./lib/aliyun_sms');
 const { createSignalingStateBackend, unique } = require('./lib/signaling_state_backend');
 const { createMediaRelay, createSignedMediaLeaseToken } = require('./lib/media_relay');
 const { RegistryStore, validatePresenceTouchResult } = require('./lib/registry_store');
+const { createBeta1ClientPolicy } = require('./lib/beta1_client_policy');
 const { buildIdempotencyFingerprint, clientIPForRequest, normalizeClientIP } = require('./lib/request_security');
 const {
   normalizeAppVersion,
@@ -255,6 +256,7 @@ function trackIceUsageDegraded(sessionId, deviceId, candidateBytes, limits) {
 
 const GLOBAL_MIN_CLIENT_VERSION = String(process.env.GLOBAL_MIN_CLIENT_VERSION || '0.0.0').trim();
 const GLOBAL_MIN_PROTOCOL_VERSION = String(process.env.GLOBAL_MIN_PROTOCOL_VERSION || '0').trim();
+const supportsBeta1Client = createBeta1ClientPolicy(process.env.SIGNALING_BETA1_TENANTS, GLOBAL_MIN_CLIENT_VERSION);
 const SIGNALING_ALLOW_BOOTSTRAP_TENANT_POLICY = /^(1|true|yes)$/i.test(process.env.SIGNALING_ALLOW_BOOTSTRAP_TENANT_POLICY || 'false');
 const SIGNALING_ALLOW_BOOTSTRAP_DEVICE_AUTH = /^(1|true|yes)$/i.test(process.env.SIGNALING_ALLOW_BOOTSTRAP_DEVICE_AUTH || 'false');
 const SIGNALING_ALLOW_ACCOUNT_LOGIN_REGISTRATION = /^(1|true|yes)$/i.test(process.env.SIGNALING_ALLOW_ACCOUNT_LOGIN_REGISTRATION || 'false');
@@ -1132,6 +1134,9 @@ function assertConfiguredSignalingServerOrigin() {
 }
 
 function normalizeVersion(value, fallback = '0') {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    throw makeError('invalid_version', 400);
+  }
   const normalized = String(value || '').trim();
   return normalized || fallback;
 }
@@ -1154,10 +1159,11 @@ function effectiveMinVersion(globalMin, tenantMin) {
   return compareVersions(tenantMin, globalMin) > 0 ? tenantMin : globalMin;
 }
 
-function assertVersionGates(clientVersion, protocolVersion, tenantPolicy) {
+function assertVersionGates(clientVersion, protocolVersion, tenantId, tenantPolicy) {
   const minClientVersion = effectiveMinVersion(GLOBAL_MIN_CLIENT_VERSION, tenantPolicy?.min_supported_client_version || null);
   const minProtocolVersion = effectiveMinVersion(GLOBAL_MIN_PROTOCOL_VERSION, tenantPolicy?.min_supported_protocol_version || null);
-  if (compareVersions(clientVersion, minClientVersion) < 0) {
+  if (compareVersions(clientVersion, minClientVersion) < 0 &&
+      !supportsBeta1Client(clientVersion, tenantId, tenantPolicy)) {
     throw makeError('client_version_too_old', 426);
   }
   if (compareVersions(protocolVersion, minProtocolVersion) < 0) {
@@ -1993,7 +1999,7 @@ async function loadAuthenticatedDeviceContext(req, { requireRegisteredDevice = t
   if (!effectiveTenantPolicy || !effectiveTenantPolicy.public_signaling_enabled) {
     throw makeError('tenant_public_access_disabled', 403);
   }
-  assertVersionGates(clientVersion, protocolVersion, effectiveTenantPolicy);
+  assertVersionGates(clientVersion, protocolVersion, tenantId, effectiveTenantPolicy);
   let deviceRecord = null;
   if (requireRegisteredDevice) {
     const canReadRegisteredDevices = registryCanReadRegisteredDevices();
@@ -4939,6 +4945,7 @@ wss.on('connection', (ws, req) => {
     assertVersionGates(
       clientVersion,
       protocolVersion,
+      tokenPreview.tenantId,
       (!tenantPolicy && SIGNALING_ALLOW_BOOTSTRAP_TENANT_POLICY)
         ? syntheticTenantPolicy(tokenPreview.tenantId)
         : tenantPolicy

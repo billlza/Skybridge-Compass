@@ -29,6 +29,7 @@ process.env.HTTP_ADMISSION_RATE_LIMIT_PER_MIN = process.env.HTTP_ADMISSION_RATE_
 process.env.HTTP_PRESENCE_RATE_LIMIT_PER_MIN = process.env.HTTP_PRESENCE_RATE_LIMIT_PER_MIN || '1000';
 process.env.SKYBRIDGE_SIGNALING_WEBSOCKET_PATH = process.env.SKYBRIDGE_SIGNALING_WEBSOCKET_PATH || '/current-path/ws';
 process.env.SKYBRIDGE_SIGNALING_ALLOW_LEGACY_QUERY_TOKEN = 'false';
+process.env.SIGNALING_BETA1_TENANTS = 'tenant-live-test';
 const expectedSignalingWebSocketPath = process.env.SKYBRIDGE_SIGNALING_WEBSOCKET_PATH;
 
 const { createSignalingStateBackend } = require('../lib/signaling_state_backend');
@@ -2483,7 +2484,9 @@ function assertSessionRedactedInLog(messages, sessionId, marker) {
   assert.match(line, /session=<redacted>/);
 }
 
-async function requestAdmissionChallenge(binding, { accessToken = bearerToken, requestTenantId = tenantId } = {}) {
+async function requestAdmissionChallenge(binding, {
+  accessToken = bearerToken, requestTenantId = tenantId, clientVersion = '1.0.0'
+} = {}) {
   return postJSON('/api/webrtc/admission/challenge', {
     headers: {
       'X-SkyBridge-Tenant-Id': requestTenantId
@@ -2494,7 +2497,7 @@ async function requestAdmissionChallenge(binding, { accessToken = bearerToken, r
       deviceId: binding.deviceId,
       protocolSigningAlgorithm: binding.protocolSigningAlgorithm,
       protocolPublicKeyFingerprint: binding.protocolPublicKeyFingerprint,
-      clientVersion: '1.0.0',
+      clientVersion,
       protocolVersion: '1'
     }
   });
@@ -3771,6 +3774,110 @@ test('devices/list enforces the production version floor and accepts explicit cu
   } finally {
     registryStore.getTenantPolicy = getTenantPolicy;
   }
+});
+
+async function withBeta1Policy(operation) {
+  const original = registryStore.getTenantPolicy;
+  const policy = { min_supported_client_version: '1.0.0', min_supported_protocol_version: '1' };
+  registryStore.getTenantPolicy = async function (id) {
+    return { ...await original.call(this, id), ...policy };
+  };
+  try {
+    await operation(policy);
+  } finally {
+    registryStore.getTenantPolicy = original;
+  }
+}
+
+for (const version of ['0.1.0', '0.1.0-beta.1']) {
+  test(`Beta 1 device list and signed admission retain the exact ${version} through WebSocket bind`, async () => {
+    await withBeta1Policy(async (policy) => {
+      const caller = makeIdentityBinding(`beta-current-${version}`);
+      registryStore.setDeviceStatus(caller, 'active');
+      const response = await getJSON(`/api/devices/list?${bindingQuery(caller)}`, {
+        headers: { ...authHeaders(), 'X-SkyBridge-Client-Version': version }
+      });
+      assert.equal(response.status, 200, response.json.error);
+      assert.ok(response.json.devices.some((row) => row.deviceId === caller.deviceId && row.isCaller));
+      const challenge = await requestAdmissionChallenge(caller, { clientVersion: version });
+      assert.equal(challenge.status, 200, challenge.json.error);
+      assert.equal(challenge.json.clientVersion, version);
+      assert.equal(challenge.json.protocolVersion, '1');
+      const admission = await submitAdmission(caller, challenge);
+      assert.equal(admission.status, 200, admission.json.error);
+      const registered = await postJSON('/api/webrtc/register-session', {
+        headers: { 'X-SkyBridge-Admission': admission.json.admissionToken },
+        body: { ttlSeconds: 120 }
+      });
+      assert.equal(registered.status, 200, registered.json.error);
+      const { sessionId, sessionToken } = registered.json;
+      function connect() {
+        return new WebSocket(`${baseURL.replace(/^http/, 'ws')}${expectedSignalingWebSocketPath}?shard=${encodeURIComponent(sessionId)}`, {
+          headers: {
+            'X-SkyBridge-Session-Id': sessionId,
+            'X-SkyBridge-Session': sessionToken,
+            'X-SkyBridge-Client-Version': version,
+            'X-SkyBridge-Protocol-Version': '1'
+          }
+        });
+      }
+      // Re-read live policy at bind. Rejected binds must not consume the valid admission.
+      for (const field of ['min_supported_client_version', 'min_supported_protocol_version']) {
+        const before = policy[field];
+        policy[field] = '2';
+        const rejected = connect();
+        try {
+          const close = await waitForWebSocketClose(rejected);
+          assert.equal(close.code, 1008);
+          assert.equal(close.reason, 'handshake_failed');
+        } finally {
+          rejected.close();
+          policy[field] = before;
+        }
+      }
+      const ws = connect();
+      try {
+        const message = await waitForWebSocketMessage(ws, (event) => event.type === 'bound');
+        assert.equal(message.sessionId, sessionId);
+        assert.equal(message.role, 'initiator');
+      } finally {
+        ws.close();
+        await waitForWebSocketClose(ws);
+      }
+    });
+  });
+}
+
+test('Beta 1 compatibility preserves tenant, protocol, registration and numeric client requirements', async () => {
+  await withBeta1Policy(async (policy) => {
+    const caller = makeIdentityBinding('beta-isolation-caller');
+    const path = `/api/devices/list?${bindingQuery(caller)}`;
+    const headers = { ...authHeaders(), 'X-SkyBridge-Client-Version': '0.1.0-beta.1' };
+    const check = async (status, error, changes = {}) => {
+      const response = await getJSON(path, { headers: { ...headers, ...changes } });
+      assert.equal(response.status, status);
+      assert.equal(response.json.error, error);
+    };
+    registryStore.setDeviceStatus(caller, 'active');
+    registryStore.setDeviceStatus(caller, 'active', { requestedTenantId: otherTenantId, requestedUserId: otherTenantUserId });
+    for (const label of ['0.1.0-beta', '0.1.0-beta.2', '0.1.0.1', '0.1.0+dev', '0.9.0']) {
+      await check(426, 'client_version_too_old', { 'X-SkyBridge-Client-Version': label });
+    }
+    await check(426, 'client_version_too_old', { Authorization: `Bearer ${otherTenantBearerToken}` });
+    await check(426, 'protocol_version_too_old', { 'X-SkyBridge-Protocol-Version': '0' });
+    const malformed = await requestAdmissionChallenge(caller, { clientVersion: ['0.1.0'] });
+    assert.equal(malformed.status, 400);
+    assert.equal(malformed.json.error, 'invalid_version');
+    policy.min_supported_client_version = '1.0.1';
+    await check(426, 'client_version_too_old');
+    assert.equal((await listDevices(caller)).status, 200);
+    policy.min_supported_client_version = '1.0.0';
+    policy.public_signaling_enabled = false;
+    await check(403, 'tenant_public_access_disabled');
+    policy.public_signaling_enabled = true;
+    registryStore.setDeviceStatus(caller, 'revoked');
+    await check(403, 'device_revoked');
+  });
 });
 
 test('devices/list is isolated per tenant and user', async () => {

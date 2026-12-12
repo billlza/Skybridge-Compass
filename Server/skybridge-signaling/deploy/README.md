@@ -148,6 +148,35 @@ rewrite tenant policy flags and forge enrollment invites. Apply
    `select has_table_privilege('anon','public.device_enrollment_invites','SELECT');`
    (`false`).
 
+## Opting a tenant into the 0.1.0 Beta 1 client series
+
+The server setting `SIGNALING_BETA1_TENANTS` defaults to empty. It accepts a
+comma-separated list of exact, case-sensitive tenant IDs (letters, digits,
+periods, colons, hyphens and underscores, up to 256 characters). Invalid lists,
+including wildcards, prevent startup. Removing an ID and restarting restores
+the usual version comparison for subsequent requests and WebSocket binds.
+
+Only an enabled, stored policy for the authenticated tenant with a client
+floor of `1.0.0` qualifies. The global client floor must be `1.0.0` or the
+unset default `0.0.0`. A stricter floor takes effect on both paths. Synthetic
+bootstrap policies never qualify. Keep the existing protocol floor, tenant
+access controls, device checks and signing requirements in force.
+
+The two wire labels are `0.1.0` (Apple marketing version) and
+`0.1.0-beta.1` (Android, Linux and Windows). The server keeps those values
+in the signed challenge. A version string establishes no build identity.
+Release provenance still requires independently verified signed packages.
+This option does not retire the existing numeric version path.
+
+Run the integration checks against loopback with the example version floors
+from the signaling project directory.
+
+```sh
+GLOBAL_MIN_CLIENT_VERSION=1.0.0 GLOBAL_MIN_PROTOCOL_VERSION=1 \
+  node --test --test-name-pattern 'Beta 1|devices/list enforces' \
+  test/beta1_client_policy.test.js test/http_integration.test.js
+```
+
 ## 2. Deploy from local workspace
 
 ```bash
