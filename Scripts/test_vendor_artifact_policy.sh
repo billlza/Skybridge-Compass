@@ -6,6 +6,7 @@ RELEASE_READINESS_WORKFLOW="${ROOT_DIR}/.github/workflows/macos-release-readines
 QPERIAPT_SOURCE_COMMIT="af4618c8065d7133adfb86e1d116577089161ff0"
 # The public tag is the results-only successor of the signed SDK's source.
 QPERIAPT_CHECKOUT_COMMIT="7c154548d03354a03e91f086b000197026884c0f"
+QPERIAPT_CARGO_COMMIT="7ed1f96a7ec33732f02a989dd5a4669cdcce39ad"
 QPERIAPT_HEADER_SHA256="c316764d94970649d5bc8d613352ea2a5abc13a1c282466fa05d7e43e590d8ed"
 QPERIAPT_PROVENANCE="VendorProvenance/QPeriapt/abi2-v0.2.0.json"
 QPERIAPT_LIBRARY_NAME="libq_periapt_ffi_abi2.a"
@@ -211,6 +212,26 @@ grep -Fq "path: External/pqt_hybrid_suite" "${RELEASE_READINESS_WORKFLOW}" \
   || fail "macos-release-readiness q-periapt checkout must land in External/pqt_hybrid_suite"
 grep -Fq "../pqt_hybrid_suite/crates/q-periapt-backends/Cargo.toml" "${RELEASE_READINESS_WORKFLOW}" \
   || fail "macos-release-readiness must prove the q-periapt sibling path dependency is reachable"
+
+# Each source is resolved under its own manifest contract. Checking the two
+# references and paths independently would also accept swapped checkouts.
+python3 - "$RELEASE_READINESS_WORKFLOW" "$QPERIAPT_CHECKOUT_COMMIT" "$QPERIAPT_CARGO_COMMIT" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+workflow, native, cargo = sys.argv[1:]
+source = Path(workflow).read_text(encoding="utf-8")
+job = source.split("\n  os27-source-contracts:\n", 1)[1].split("\n  macos-", 1)[0]
+pairs = re.findall(
+    r"(?m)^ +repository: billlza/q-periapt\n +ref: ([0-9a-f]{40})\n"
+    r" +path: (External/[\w-]+)\n +persist-credentials: false$",
+    job,
+)
+expected = [(native, "External/qperiapt-abi2"), (cargo, "External/pqt_hybrid_suite")]
+if sorted(pairs) != sorted(expected) or native == cargo:
+    raise SystemExit("OS27 requires the ABI2 and Cargo revisions at their respective paths")
+PY
 
 assert_no_modulemaps "Sources/Vendor/qperiapt.xcframework"
 assert_qperiapt_derivative_shape "Sources/Vendor/qperiapt.xcframework"

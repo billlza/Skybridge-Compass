@@ -49,17 +49,18 @@ git clone --filter=blob:none --no-checkout \
   https://github.com/billlza/q-periapt.git \
   External/pqt_hybrid_suite
 git -C External/pqt_hybrid_suite checkout --detach \
-  5664fd86a617f92b620ea37e7692d3417d0e307d
+  7ed1f96a7ec33732f02a989dd5a4669cdcce39ad
 test "$(git -C External/pqt_hybrid_suite rev-parse HEAD)" = \
-  5664fd86a617f92b620ea37e7692d3417d0e307d
+  7ed1f96a7ec33732f02a989dd5a4669cdcce39ad
 cargo test --manifest-path rust/Cargo.toml
 cargo run --manifest-path rust/Cargo.toml -p skybridge -- version
 ```
 
-The Q-Periapt feature remains default-off, but Cargo still resolves optional
-path-dependency manifests. Local builds and CI therefore use the same pinned,
-gitignored `External/pqt_hybrid_suite` checkout; an unrelated sibling checkout
-is not part of the build contract.
+Cargo resolves the exact 0.1.5 path dependencies even though the legacy
+Q-Periapt feature is disabled. The CLI and policy tool use the pinned
+`External/pqt_hybrid_suite` checkout above. The OS27 job checks out the
+Apple SDK's 0.2.0 source separately in `External/qperiapt-abi2` for ABI2
+verification. The CLI's ABI1 feature remains compile-time blocked.
 
 Current runtime configuration comes from environment variables:
 
