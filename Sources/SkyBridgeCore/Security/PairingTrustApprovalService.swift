@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import SkyBridgeProtocolCore
 
 /// Pairing / trust approval service for bootstrap KEM identity exchange.
 ///
@@ -104,6 +105,7 @@ public final class PairingTrustApprovalService: ObservableObject {
     /// A saved approval can display a code without creating an approval waiter.
     /// Only that exact caller may retire this informational presentation.
     private var informationalRequesterDisplayOwner: UUID?
+    private var responderDisplay: (request: Request, lifetime: Task<Void, Never>)?
     
     nonisolated private static let defaultPolicyStore = CodablePersistenceStore<[String: String]>(
         location: .protectedApplicationSupport(
@@ -515,6 +517,7 @@ public final class PairingTrustApprovalService: ObservableObject {
 
     private func clearCompletedPromptBeforeNewAuthorization() {
         guard informationalRequesterDisplayOwner == nil, pendingDecision != nil else { return }
+        if let id = pendingRequest?.id { cancelResponderDisplay(id) }
         pendingRequest = nil
         pendingDecision = nil
         isPendingResolutionInFlight = false
@@ -599,6 +602,83 @@ public final class PairingTrustApprovalService: ObservableObject {
         pendingVerificationUpdatedAt = Date()
     }
 
+    private static func requesterPolicyKey(_ id: String, _ algorithm: ProtocolSigningAlgorithm, _ fingerprint: String) -> String {
+        "PIB-1-requester|\(id)|\(algorithm.rawValue)|\(fingerprint)"
+    }
+
+    /// The responder's number is informational. Only the signed confirmation
+    /// path below can request a decision, persist it, or install an identity.
+    func presentResponderCode(
+        request: AppMessage.ProtocolIdentityBindingRequestPayload,
+        candidate: AppMessage.SignedProtocolIdentityBindingPayload,
+        peerEndpoint: String,
+        code: String,
+        store: ProtocolIdentityBindingTransactionStore = .shared
+    ) async {
+        guard request.transactionId == candidate.transactionId,
+              request.canonicalRequestHashHexIfRepresentable == candidate.requestHashHex,
+              code == candidate.shortAuthenticationCode(request: request),
+              let identity = request.normalizedRequesterProtocolIdentity,
+              let algorithm = identity.normalizedAlgorithm,
+              let fingerprint = identity.authoritativeFingerprint?.lowercased() else {
+            logger.error("Skipped mismatched PIB responder display")
+            return
+        }
+        let id = request.requesterDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = Self.requesterPolicyKey(id, algorithm, fingerprint)
+        let remembered = await ensurePolicyLoaded() && policyByDeviceId[key] == Decision.alwaysAllow.rawValue
+        guard !Task.isCancelled else { return }
+        guard pendingRequest == nil, responderDisplay == nil else {
+            logger.info("PIB responder display remains owned by the current transaction")
+            return
+        }
+        let display = Request(
+            peerEndpoint: peerEndpoint, declaredDeviceId: id,
+            policyBindingKey: "PIB-1|\(id)|\(fingerprint)", displayName: id,
+            protocolIdentityAlgorithm: algorithm.rawValue, protocolIdentityFingerprint: fingerprint,
+            protocolIdentityTransactionId: request.transactionId,
+            protocolIdentityRequestHashHex: candidate.requestHashHex,
+            protocolIdentityCandidateHashHex: candidate.canonicalCandidateHashHex,
+            protocolIdentitySASTranscriptHashHex: candidate.sasTranscriptHashHex(request: request),
+            kemKeyCount: 0
+        )
+        // A remembered peer normally confirms in one round trip. If the other
+        // device still needs a human comparison, keep its number available.
+        // This grace period delays only presentation, never network processing.
+        let lifetime = Task { @MainActor [weak self] in
+            defer { self?.finishResponderDisplay(display.id) }
+            do {
+                if remembered { try await Task.sleep(for: .seconds(2)) }
+                guard await store.awaitsConfirmation(for: candidate),
+                      !Task.isCancelled, self?.responderDisplay?.request.id == display.id,
+                      self?.pendingRequest == nil else { return }
+                let remaining = min(candidate.expiresAt.timeIntervalSinceNow,
+                                    P2PProtocolIdentityBindingAdmissionPolicy.maximumTransactionTTLSeconds)
+                guard remaining > 0 else { return }
+                self?.publishResponderCode(display, code: code)
+                try await Task.sleep(for: .seconds(remaining))
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.logger.error("PIB responder display timer failed")
+            }
+        }
+        responderDisplay = (display, lifetime)
+    }
+
+    private func cancelResponderDisplay(_ id: UUID) {
+        guard responderDisplay?.request.id == id else { return }
+        responderDisplay?.lifetime.cancel()
+        responderDisplay = nil
+    }
+
+    private func finishResponderDisplay(_ id: UUID) {
+        guard responderDisplay?.request.id == id else { return }
+        cancelResponderDisplay(id)
+        guard pendingRequest?.id == id else { return }
+        clearCompletedPromptBeforeNewAuthorization()
+    }
+
     /// Display a pre-handshake PIB-1 short authentication string. This is
     /// informational only; the peer that imports the protocol identity must
     /// still require its local operator approval before pinning it.
@@ -632,13 +712,17 @@ public final class PairingTrustApprovalService: ObservableObject {
             osVersion: osVersion,
             kemKeyCount: 0
         )
-        pendingRequest = request
+        publishResponderCode(request, code: normalizedCode)
+    }
+
+    private func publishResponderCode(_ request: Request, code: String) {
         pendingDecision = .allowOnce
         isPendingResolutionInFlight = false
         pendingResolutionNotice = nil
-        pendingVerificationCode = normalizedCode
+        pendingVerificationCode = code
         pendingVerificationSuite = "PIB-1-v3-candidate"
         pendingVerificationUpdatedAt = Date()
+        pendingRequest = request
         logger.info(
             "🔐 PIB-1 verification code displayed: deviceId=\(Self.protocolIdentityLogRedaction, privacy: .public) fp=\(Self.protocolIdentityLogRedaction, privacy: .public)"
         )
@@ -704,7 +788,7 @@ public final class PairingTrustApprovalService: ObservableObject {
         }
 
         let declaredDeviceId = normalizedIds.first ?? "unknown"
-        let policyBindingKey = "PIB-1-requester|\(declaredDeviceId)|\(requesterProtocolSigningAlgorithm.rawValue)|\(normalizedFingerprint)"
+        let policyBindingKey = Self.requesterPolicyKey(declaredDeviceId, requesterProtocolSigningAlgorithm, normalizedFingerprint)
         let request = Request(
             peerEndpoint: peerEndpoint,
             declaredDeviceId: declaredDeviceId,
@@ -722,6 +806,13 @@ public final class PairingTrustApprovalService: ObservableObject {
             kemKeyCount: 0
         )
         guard isValidRequest(request) else { return .reject }
+        if let owner = responderDisplay?.request,
+           owner.protocolIdentityTransactionId == transactionId,
+           owner.protocolIdentityRequestHashHex == requestHashHex,
+           owner.protocolIdentityCandidateHashHex == candidateHashHex,
+           owner.protocolIdentitySASTranscriptHashHex == sasTranscriptHashHex {
+            finishResponderDisplay(owner.id)
+        }
         if let raw = policyByDeviceId[policyBindingKey],
            let policy = Decision(rawValue: raw) {
             switch policy {
@@ -896,9 +987,15 @@ public final class PairingTrustApprovalService: ObservableObject {
             return .reject
         }
 
-        isPendingResolutionInFlight = true
-        defer { isPendingResolutionInFlight = false }
+        // A saved approval can finish while the operator is deciding an
+        // unrelated request. Only the owner may change that sheet's state.
+        let requestID = context.request.id
+        if pendingRequest?.id == requestID { isPendingResolutionInFlight = true }
+        defer {
+            if pendingRequest?.id == requestID { isPendingResolutionInFlight = false }
+        }
         let pinResult = await pinProtocolIdentityRequester(
+            requestID: requestID,
             deviceIds: normalizedIds,
             algorithm: requesterProtocolSigningAlgorithm,
             fingerprint: normalizedFingerprint,
@@ -906,8 +1003,10 @@ public final class PairingTrustApprovalService: ObservableObject {
             operatorLabel: decision == .alwaysAllow ? "always-allow" : "allow-once"
         )
         if case .failure(let failure) = pinResult {
-            pendingDecision = .reject
-            pendingResolutionNotice = failure.userNotice
+            if pendingRequest?.id == requestID {
+                pendingDecision = .reject
+                pendingResolutionNotice = failure.userNotice
+            }
             return .reject
         }
 
@@ -917,18 +1016,21 @@ public final class PairingTrustApprovalService: ObservableObject {
                 != Decision.alwaysAllow.rawValue {
             let persistedDecision = await persistPolicyDecision(decision, for: context.request)
             if persistedDecision != .alwaysAllow {
-                pendingResolutionNotice = "协议身份已允许本次连接，但“始终允许”策略未能持久化。下次连接仍会再次询问。"
+                if pendingRequest?.id == requestID {
+                    pendingResolutionNotice = "协议身份已允许本次连接，但“始终允许”策略未能持久化。下次连接仍会再次询问。"
+                }
                 let line = "⚠️ PIB-1 permanent requester policy persistence failed; continuing with explicit allow-once lifecycle=identity-oob>policy-downgraded"
                 logger.error("\(line, privacy: .public)")
                 RemoteControlSmokeStatusWriter.append(line)
                 effectiveDecision = .allowOnce
             }
         }
-        pendingDecision = effectiveDecision
+        if pendingRequest?.id == requestID { pendingDecision = effectiveDecision }
         return effectiveDecision
     }
 
     private func pinProtocolIdentityRequester(
+        requestID: UUID,
         deviceIds: [String],
         algorithm: ProtocolSigningAlgorithm,
         fingerprint: String,
@@ -997,7 +1099,9 @@ public final class PairingTrustApprovalService: ObservableObject {
             fingerprints: [fingerprint]
         )
         if !bootstrapCachePersisted {
-            pendingResolutionNotice = "协议身份权威信任已保存，但派生引导缓存未能持久化；本次授权有效，后续进程会失败关闭并要求重建。"
+            if pendingRequest?.id == requestID {
+                pendingResolutionNotice = "协议身份权威信任已保存，但派生引导缓存未能持久化；本次授权有效，后续进程会失败关闭并要求重建。"
+            }
             let cacheLine = "⚠️ PIB-1 derived bootstrap cache persistence failed after authoritative TrustSync commit; authorization remains committed lifecycle=identity-oob>cache-persist-failed"
             logger.error("\(cacheLine, privacy: .public)")
             RemoteControlSmokeStatusWriter.append(cacheLine)
@@ -1060,6 +1164,7 @@ public final class PairingTrustApprovalService: ObservableObject {
         }
 
         protocolIdentityPinContextByRequestId.removeValue(forKey: req.id)
+        cancelResponderDisplay(req.id)
         informationalRequesterDisplayOwner = nil
         pendingRequest = nil
         pendingDecision = nil

@@ -136,6 +136,16 @@ actor ProtocolIdentityBindingTransactionStore {
         return candidate
     }
 
+    /// Presentation follows the original signed transaction. A cached response
+    /// or late send completion must never bring back its comparison number.
+    func awaitsConfirmation(
+        for candidate: AppMessage.SignedProtocolIdentityBindingPayload, now: Date = Date()
+    ) -> Bool {
+        guard let entry = entries[candidate.transactionId] else { return false }
+        return entry.context.candidate == candidate && entry.expiresAt > now
+            && entry.confirmationHashHex == nil && entry.finalAck == nil
+    }
+
     func resolveConfirmation(
         _ confirm: AppMessage.ProtocolIdentityBindingConfirmPayload,
         now: Date = Date(),

@@ -13,6 +13,188 @@ final class PIB1V3ProtocolTests: XCTestCase {
     }
     private let responderFingerprint = String(repeating: "b", count: 64)
 
+    @MainActor
+    func testRememberedRequesterConfirmationRetiresTheMatchingInformationalCode() async throws {
+        let request = makeRequest(sentAt: Date())
+        let candidate = makeCandidate(request: request, sentAt: Date())
+        let service = PairingTrustApprovalService(policyForTesting: [
+            "PIB-1-requester|\(request.requesterDeviceId)|\(ProtocolSigningAlgorithm.ed25519.rawValue)|\(requesterFingerprint)": .alwaysAllow
+        ])
+        let code = candidate.shortAuthenticationCode(request: request)
+        let store = ProtocolIdentityBindingTransactionStore()
+        _ = try await store.register(request: request, candidate: candidate)
+        await service.presentResponderCode(request: request, candidate: candidate, peerEndpoint: "lan",
+                                           code: code, store: store)
+        XCTAssertNil(service.pendingRequest, "A remembered transaction should not interrupt the operator")
+        let decision = await stageRememberedRequest(request, candidate: candidate, service: service)
+        XCTAssertEqual(decision, .alwaysAllow)
+        XCTAssertNil(service.pendingRequest?.id, "A remembered reconnection still drives the Mac approval sheet")
+        XCTAssertNil(service.pendingVerificationSuite)
+        XCTAssertTrue(service.pendingVerificationCode == nil)
+
+        // A second device can request a comparison immediately, even during
+        // the first device's original presentation grace period.
+        let next = makeRequest(requesterKeyByte: 7, sentAt: Date())
+        let nextCandidate = makeCandidate(request: next, sentAt: Date())
+        _ = try await store.register(request: next, candidate: nextCandidate)
+        await service.presentResponderCode(
+            request: next, candidate: nextCandidate, peerEndpoint: "next",
+            code: nextCandidate.shortAuthenticationCode(request: next), store: store
+        )
+        try await waitForDisplay(service, visible: true)
+        XCTAssertEqual(service.pendingRequest?.protocolIdentityTransactionId, next.transactionId)
+        service.userDismissedCurrentPrompt()
+    }
+
+    @MainActor
+    func testRememberedRequesterFailureLeavesAnUnrelatedPromptActionable() async throws {
+        let request = makeRequest(sentAt: Date())
+        let candidate = makeCandidate(request: request, sentAt: Date())
+        let service = PairingTrustApprovalService(policyForTesting: [
+            "PIB-1-requester|\(request.requesterDeviceId)|\(ProtocolSigningAlgorithm.ed25519.rawValue)|\(requesterFingerprint)": .alwaysAllow
+        ])
+        let other = PairingTrustApprovalService.Request(
+            peerEndpoint: "other", declaredDeviceId: "other-device", displayName: "Other", kemKeyCount: 1
+        )
+        let operatorDecision = Task { await service.decide(for: other) }
+        defer { operatorDecision.cancel() }
+        try await waitForDisplay(service, visible: true)
+        XCTAssertEqual(service.pendingRequest?.id, other.id)
+        let decision = await stageRememberedRequest(request, candidate: candidate, service: service)
+        XCTAssertEqual(decision, .alwaysAllow)
+        service.setProtocolIdentityPinResultOverrideForTesting(false)
+        let outcome = await service.commitProtocolIdentityBindingRequesterApproval(
+            decision: decision, transactionId: request.transactionId, requesterDeviceIds: [request.requesterDeviceId],
+            requesterProtocolSigningAlgorithm: .ed25519, requesterProtocolIdentityFingerprint: requesterFingerprint,
+            requesterProtocolIdentityPublicKey: request.requesterProtocolIdentityPublicKey,
+            requestHashHex: request.canonicalRequestHashHex, candidateHashHex: candidate.canonicalCandidateHashHex,
+            sasTranscriptHashHex: candidate.sasTranscriptHashHex(request: request)
+        )
+        XCTAssertEqual(outcome, .reject)
+        XCTAssertEqual(service.pendingRequest?.id, other.id)
+        XCTAssertNil(service.pendingDecision)
+        XCTAssertNil(service.pendingResolutionNotice)
+        guard service.pendingDecision == nil else {
+            // The assertions already failed. Release the waiter instead of waiting for its 180s timeout.
+            operatorDecision.cancel()
+            return
+        }
+        service.resolve(other, decision: .reject)
+        let resolved = await operatorDecision.value
+        XCTAssertEqual(resolved, .reject)
+    }
+
+    @MainActor
+    func testUnknownRequesterAndChangedFingerprintStillShowTheCurrentCode() async throws {
+        let request = makeRequest(requesterKeyByte: 42, sentAt: Date())
+        let candidate = makeCandidate(request: request, sentAt: Date())
+        let store = ProtocolIdentityBindingTransactionStore()
+        _ = try await store.register(request: request, candidate: candidate)
+        let service = PairingTrustApprovalService(policyForTesting: [
+            "PIB-1-requester|\(request.requesterDeviceId)|\(ProtocolSigningAlgorithm.ed25519.rawValue)|\(requesterFingerprint)": .alwaysAllow
+        ])
+        let code = candidate.shortAuthenticationCode(request: request)
+        await service.presentResponderCode(request: request, candidate: candidate, peerEndpoint: "lan",
+                                           code: code, store: store)
+        try await waitForDisplay(service, visible: true)
+        XCTAssertEqual(service.pendingRequest?.protocolIdentityTransactionId, request.transactionId)
+        XCTAssertEqual(service.pendingRequest?.declaredDeviceId, request.requesterDeviceId)
+        XCTAssertEqual(service.pendingRequest?.protocolIdentityFingerprint, request.requesterProtocolIdentityFingerprint)
+        XCTAssertEqual(service.pendingVerificationSuite, "PIB-1-v3-candidate")
+        XCTAssertTrue(service.pendingVerificationCode == code)
+        service.userDismissedCurrentPrompt()
+        XCTAssertNil(service.pendingRequest)
+        XCTAssertNil(service.pendingVerificationCode)
+    }
+
+    @MainActor
+    func testRememberedPeerStillWaitingForHumanComparisonCanReadItsCodeUntilConfirmation() async throws {
+        let request = makeRequest(sentAt: Date())
+        let candidate = makeCandidate(request: request, sentAt: Date())
+        let store = ProtocolIdentityBindingTransactionStore()
+        _ = try await store.register(request: request, candidate: candidate)
+        let service = PairingTrustApprovalService(policyForTesting: [
+            "PIB-1-requester|\(request.requesterDeviceId)|\(ProtocolSigningAlgorithm.ed25519.rawValue)|\(requesterFingerprint)": .alwaysAllow
+        ])
+        let code = candidate.shortAuthenticationCode(request: request)
+        await service.presentResponderCode(request: request, candidate: candidate, peerEndpoint: "lan",
+                                           code: code, store: store)
+        XCTAssertNil(service.pendingRequest)
+        try await waitForDisplay(service, visible: true)
+        XCTAssertTrue(service.pendingVerificationCode == code)
+        let displayed = try XCTUnwrap(service.pendingRequest)
+        let otherRequest = makeRequest(sentAt: Date())
+        let other = makeCandidate(request: otherRequest, sentAt: Date())
+        let otherDecision = await stageRememberedRequest(otherRequest, candidate: other, service: service)
+        XCTAssertEqual(otherDecision, .alwaysAllow)
+        XCTAssertEqual(service.pendingRequest?.id, displayed.id)
+        XCTAssertTrue(service.pendingVerificationCode == code)
+        let decision = await stageRememberedRequest(request, candidate: candidate, service: service)
+        XCTAssertEqual(decision, .alwaysAllow)
+        XCTAssertNil(service.pendingRequest)
+        XCTAssertNil(service.pendingVerificationCode)
+    }
+
+    @MainActor
+    func testCachedOrExpiredCandidateNoLongerNeedsItsNumber() async throws {
+        let store = ProtocolIdentityBindingTransactionStore()
+        let request = makeRequest()
+        let candidate = makeCandidate(request: request)
+        let confirm = makeConfirm(request: request, candidate: candidate)
+        let ack = makeAck(request: request, candidate: candidate, confirm: confirm)
+        _ = try await store.register(request: request, candidate: candidate, now: now)
+        let waiting = await store.awaitsConfirmation(for: candidate, now: now)
+        XCTAssertTrue(waiting)
+        let expired = await store.awaitsConfirmation(for: candidate, now: candidate.expiresAt)
+        XCTAssertFalse(expired)
+        _ = try await store.resolveConfirmation(confirm, now: now) { _ in ack }
+        _ = try await store.register(request: request, candidate: candidate, now: now)
+        let replayed = await store.awaitsConfirmation(for: candidate, now: now)
+        XCTAssertFalse(replayed)
+    }
+
+    @MainActor
+    func testDisplayedNumberIsRemovedWhenItsOwnCandidateExpires() async throws {
+        let start = Date()
+        let request = makeRequest(sentAt: start)
+        let candidate = makeCandidate(request: request, sentAt: start, expiresAt: start.addingTimeInterval(1))
+        let service = PairingTrustApprovalService(policyForTesting: [:])
+        let store = ProtocolIdentityBindingTransactionStore()
+        _ = try await store.register(request: request, candidate: candidate, now: start)
+        await service.presentResponderCode(request: request, candidate: candidate, peerEndpoint: "lan",
+                                           code: candidate.shortAuthenticationCode(request: request), store: store)
+        try await waitForDisplay(service, visible: true)
+        try await waitForDisplay(service, visible: false)
+        XCTAssertNil(service.pendingVerificationSuite)
+        XCTAssertNil(service.pendingVerificationCode)
+    }
+
+    @MainActor
+    private func waitForDisplay(_ service: PairingTrustApprovalService, visible: Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while (service.pendingRequest != nil) != visible && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(service.pendingRequest != nil, visible)
+    }
+
+    @MainActor
+    private func stageRememberedRequest(
+        _ request: AppMessage.ProtocolIdentityBindingRequestPayload,
+        candidate: AppMessage.SignedProtocolIdentityBindingPayload,
+        service: PairingTrustApprovalService
+    ) async -> PairingTrustApprovalService.Decision {
+        await service.stageProtocolIdentityBindingRequesterApproval(
+            peerEndpoint: "lan", requesterDeviceIds: [request.requesterDeviceId],
+            displayName: "Requester", verificationCode: candidate.shortAuthenticationCode(request: request),
+            requesterProtocolSigningAlgorithm: .ed25519, requesterProtocolIdentityFingerprint: requesterFingerprint,
+            requesterProtocolIdentityPublicKey: request.requesterProtocolIdentityPublicKey,
+            transactionId: request.transactionId, requestHashHex: request.canonicalRequestHashHex,
+            candidateHashHex: candidate.canonicalCandidateHashHex,
+            sasTranscriptHashHex: candidate.sasTranscriptHashHex(request: request)
+        )
+    }
+
     func testV2RequestAndLegacyCandidateFailClosed() throws {
         let request = makeRequest(version: 2)
         let candidate = makeCandidate(request: request, version: 1)

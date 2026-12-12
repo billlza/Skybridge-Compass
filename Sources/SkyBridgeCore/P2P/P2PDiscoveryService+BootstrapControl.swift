@@ -64,6 +64,16 @@ extension P2PDiscoveryService {
         let protocolIdentityBindingPayload: AppMessage.SignedProtocolIdentityBindingPayload?
         let protocolIdentityBindingCode: String?
 
+        @MainActor
+        func presentBindingCodeIfNeeded(peerEndpoint: String) async {
+            guard let request = protocolIdentityBindingRequest,
+                  let candidate = protocolIdentityBindingPayload,
+                  let code = protocolIdentityBindingCode else { return }
+            await PairingTrustApprovalService.shared.presentResponderCode(
+                request: request, candidate: candidate, peerEndpoint: peerEndpoint, code: code
+            )
+        }
+
         var isFailure: Bool {
             switch kind {
             case .handshakeConfigurationRejected, .signedKEMRefreshRejected, .protocolIdentityBindingRejected:

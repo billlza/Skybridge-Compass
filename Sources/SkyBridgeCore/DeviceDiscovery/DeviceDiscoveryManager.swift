@@ -1009,21 +1009,7 @@ public class DeviceDiscoveryManager: BaseManager {
                 return true
             }
 
-            if let binding = controlResponse.protocolIdentityBindingPayload,
-               let code = controlResponse.protocolIdentityBindingCode {
-                await MainActor.run {
-                    PairingTrustApprovalService.shared.showProtocolIdentityBindingCode(
-                        peerEndpoint: endpointDescription,
-                        declaredDeviceId: binding.deviceId,
-                        displayName: binding.deviceName ?? presenceDisplayName(),
-                        model: "Mac",
-                        platform: "macOS",
-                        osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                        verificationCode: code,
-                        protocolIdentityFingerprint: binding.protocolIdentityFingerprint
-                    )
-                }
-            }
+            await controlResponse.presentBindingCodeIfNeeded(peerEndpoint: endpointDescription)
             if controlResponse.isFailure {
                 logger.error("\(controlResponse.statusLine, privacy: .public)")
             } else {

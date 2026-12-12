@@ -7092,26 +7092,7 @@ public class P2PDiscoveryService: BaseManager {
                             connection.cancel()
                             return
                         }
-                        if let binding = controlResponse.protocolIdentityBindingPayload,
-                           let code = controlResponse.protocolIdentityBindingCode {
-                            await MainActor.run {
-                                PairingTrustApprovalService.shared.showProtocolIdentityBindingCode(
-                                    peerEndpoint: endpointDescriptionForPresence,
-                                    declaredDeviceId: binding.deviceId,
-                                    displayName: resolvedDisplayName(
-                                        raw: binding.deviceName,
-                                        model: nil,
-                                        platform: nil,
-                                        fallbackPeerId: peer.deviceId
-                                    ),
-                                    model: nil,
-                                    platform: nil,
-                                    osVersion: nil,
-                                    verificationCode: code,
-                                    protocolIdentityFingerprint: binding.protocolIdentityFingerprint
-                                )
-                            }
-                        }
+                        await controlResponse.presentBindingCodeIfNeeded(peerEndpoint: endpointDescriptionForPresence)
                         if controlResponse.isFailure {
                             logger.error("\(controlResponse.statusLine, privacy: .public)")
                         } else {
