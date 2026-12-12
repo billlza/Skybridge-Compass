@@ -80,9 +80,10 @@ class MinimalRegistryStore {
 
 let runtime;
 let baseURL;
+let signalingState;
 
 before(async () => {
-  const signalingState = createSignalingStateBackend({
+  signalingState = createSignalingStateBackend({
     backendName: 'memory',
     instanceId: 'ws-rebind-tests',
     codeTtlMs: 300_000,
@@ -212,7 +213,7 @@ function openSessionSocket(t, sessionId, sessionToken) {
       'X-SkyBridge-Session': sessionToken
     }
   });
-  // Sockets left open by an assertion failure would stall runtime.shutdown().
+  // Release test-owned sockets even when an assertion fails.
   t.after(() => {
     try { ws.terminate(); } catch (_) {}
   });
@@ -399,4 +400,78 @@ test('a held binding outside the reclaim window still rejects a second bind and 
   responderSocket.send(joinEnvelope(lookup.json.sessionId, responder));
   const join = await relayedJoin;
   assert.equal(join.from, responder.deviceId);
+});
+
+// This case shuts down the file's shared runtime and runs after the reconnect cases.
+test('shutdown drains a pending room removal and an open peer before closing the backend', { timeout: 8_000 }, async (t) => {
+  const first = await registerCode(makeIdentityBinding('drain-first'));
+  const peer = makeIdentityBinding('drain-other');
+  const other = await registerCode(peer);
+  const leaving = openSessionSocket(t, first.sessionId, first.sessionToken);
+  await waitForWebSocketMessage(leaving, (event) => event.type === 'bound');
+  const active = openSessionSocket(t, other.sessionId, other.sessionToken);
+  await waitForWebSocketMessage(active, (event) => event.type === 'bound');
+
+  const entered = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  const updating = Promise.withResolvers();
+  const stateClosed = Promise.withResolvers();
+  const renew = signalingState.upsertRoomMember.bind(signalingState);
+  let retained;
+  let writesAfterRemoval = 0;
+  const removed = new Set();
+  const remove = signalingState.removeRoomMember.bind(signalingState);
+  const close = signalingState.close.bind(signalingState);
+  let closeCount = 0;
+  signalingState.upsertRoomMember = async (sessionId, member) => {
+    if (sessionId === other.sessionId) {
+      updating.resolve();
+      await proceed.promise;
+      if (removed.has(sessionId)) writesAfterRemoval += 1;
+    }
+    await renew(sessionId, member);
+  };
+  signalingState.removeRoomMember = async (sessionId, ...rest) => {
+    if (sessionId === first.sessionId) {
+      entered.resolve();
+      await proceed.promise;
+    }
+    await remove(sessionId, ...rest);
+    if (sessionId === first.sessionId || sessionId === other.sessionId) {
+      removed.add(sessionId);
+    }
+  };
+  signalingState.close = async () => {
+    closeCount += 1;
+    stateClosed.resolve(removed.size);
+    retained = await signalingState.listRoomMembers(other.sessionId);
+    await close();
+  };
+
+  const left = waitForWebSocketClose(leaving);
+  leaving.close(1000, 'client_going_away');
+  active.send(joinEnvelope(other.sessionId, peer));
+  await Promise.all([left, entered.promise, updating.promise]);
+  const remoteClose = waitForWebSocketClose(active, 4_000);
+  const stopping = runtime.shutdown();
+  const again = runtime.shutdown();
+  try {
+    const firstEvent = await Promise.race([
+      stateClosed.promise.then(() => 'backend-closed'),
+      remoteClose.then(() => 'socket-closed')
+    ]);
+    assert.equal(firstEvent, 'socket-closed', 'backend was closed before the live peer drained');
+    assert.equal((await remoteClose).code, 1001);
+    assert.equal(closeCount, 0, 'room removal is still pending');
+    assert.strictEqual(again, stopping, 'all shutdown callers must wait for the same work');
+  } finally {
+    proceed.resolve();
+    if (active.readyState !== WebSocket.CLOSED) active.terminate();
+    await Promise.allSettled([remoteClose, stopping, again]);
+  }
+  await Promise.all([stopping, again]);
+  assert.equal(await stateClosed.promise, 2, 'both room removals must finish before closing state');
+  assert.equal(closeCount, 1);
+  assert.equal(writesAfterRemoval, 0);
+  assert.deepEqual(retained, [], 'no final heartbeat or message can republish a closed socket');
 });

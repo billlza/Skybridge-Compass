@@ -4896,8 +4896,39 @@ wss = new WebSocketServer({
   perMessageDeflate: false
 });
 
+// A socket can leave wss.clients while its last writes are still running.
+// Keep the lifetime registered until both room and binding cleanup finish.
+const backendUsers = new Set();
+
+function trackOperation(pending, task) {
+  pending.add(task);
+  return task.finally(() => pending.delete(task));
+}
+
+async function finishSocket(ws, pending) {
+  await new Promise((resolve) => ws.once('close', resolve));
+  // Each operation reports its own error. Wait for the last admission or
+  // membership renewal before removing the membership it could still write.
+  await Promise.allSettled(pending);
+  const [room, binding] = await Promise.allSettled([removeFromRooms(ws), releaseSessionTokenBinding(ws)]);
+  if (room.status === 'rejected') {
+    console.error('[WS] close cleanup failed:', safeLogErrorCode(room.reason));
+  }
+  if (binding.status === 'rejected') {
+    console.error('[WS] close binding release failed:', safeLogErrorCode(binding.reason));
+  }
+  const failures = [room, binding].filter((result) => result.status === 'rejected');
+  if (failures.length) {
+    throw new AggregateError(failures.map((result) => result.reason), 'socket_cleanup_failed');
+  }
+}
+
 wss.on('connection', (ws, req) => {
-  void (async () => {
+  const pending = new Set();
+  void trackOperation(backendUsers, finishSocket(ws, pending)).catch((error) => {
+    console.error('[WS] socket drain failed:', safeLogErrorCode(error));
+  });
+  void trackOperation(pending, (async () => {
     const peerCertificate = resolvePeerCertificateForMTLS(req, NODE_HTTPS_TRANSPORT_POLICY);
     if (!peerCertificate.ok) {
       incrementSecurityCounter(`ws_1008_${peerCertificate.error}`);
@@ -5055,7 +5086,7 @@ wss.on('connection', (ws, req) => {
       protocolPublicKeyFingerprint: boundToken.protocolPublicKeyFingerprint
     });
     wsSendRaw(ws, { type: 'bound', sessionId, role: boundToken.role, clientId });
-  })().catch((error) => {
+  })()).catch((error) => {
     console.error('[WS] handshake failed:', safeLogErrorCode(error));
     incrementSecurityCounter('ws_1008_handshake_failed');
     try { ws.close(1008, 'handshake_failed'); } catch (_) {}
@@ -5063,7 +5094,7 @@ wss.on('connection', (ws, req) => {
 
   ws.on('pong', () => {
     ws.isAlive = true;
-    void renewRoomMembershipLease(ws).catch((error) => {
+    void trackOperation(pending, renewRoomMembershipLease(ws)).catch((error) => {
       const meta = wsMeta.get(ws);
       console.warn('[WS] heartbeat lease refresh failed:', {
         ...redactedWSMetaForLog(meta),
@@ -5073,7 +5104,7 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('message', (raw) => {
-    void (async () => {
+    void trackOperation(pending, (async () => {
       const meta = wsMeta.get(ws);
       if (!meta) {
         incrementSecurityCounter('ws_1008_unbound_message');
@@ -5198,7 +5229,7 @@ wss.on('connection', (ws, req) => {
       if (message.type === 'leave') {
         await removeFromRooms(ws);
       }
-    })().catch((error) => {
+    })()).catch((error) => {
       const meta = wsMeta.get(ws);
       console.error('[WS] message failed:', {
         ...redactedWSMetaForLog(meta),
@@ -5206,15 +5237,6 @@ wss.on('connection', (ws, req) => {
       });
       incrementSecurityCounter('ws_server_error');
       try { wsSendRaw(ws, { type: 'error', error: 'server_error' }); } catch (_) {}
-    });
-  });
-
-  ws.on('close', () => {
-    void removeFromRooms(ws).catch((error) => {
-      console.error('[WS] close cleanup failed:', safeLogErrorCode(error));
-    });
-    void releaseSessionTokenBinding(ws).catch((error) => {
-      console.error('[WS] close binding release failed:', safeLogErrorCode(error));
     });
   });
 
@@ -5241,37 +5263,71 @@ const heartbeatTimer = setInterval(() => {
 heartbeatTimer.unref?.();
 
 const sweepTimer = setInterval(() => {
-  void signalingState.sweepExpired().catch((error) => {
+  void trackOperation(backendUsers, signalingState.sweepExpired()).catch((error) => {
     console.error('[sweeper] failed:', error.message);
   });
 }, SWEEP_INTERVAL_MS);
 sweepTimer.unref?.();
 
 const protectionTimer = setInterval(() => {
-  void refreshRuntimeProtection();
+  void trackOperation(backendUsers, refreshRuntimeProtection()).catch((error) => {
+    console.error('[ops] control refresh failed:', safeLogErrorCode(error));
+  });
 }, 5_000);
 protectionTimer.unref?.();
 
-let shuttingDown = false;
-async function shutdown({ exitProcess = false } = {}) {
-  if (shuttingDown) return;
-  shuttingDown = true;
+let shutdownTask;
+
+function closeListener(listener) {
+  return new Promise((resolve, reject) => {
+    listener.close((error) => error ? reject(error) : resolve());
+  });
+}
+
+async function drainRuntime() {
   clearInterval(heartbeatTimer);
   clearInterval(sweepTimer);
   clearInterval(protectionTimer);
-  await signalingState.close().catch((error) => {
-    console.error('[shutdown] backend close failed:', error.message);
-  });
-  if (mediaRelay) {
-    await mediaRelay.close().catch((error) => {
-      console.error('[shutdown] media relay close failed:', error.message);
-    });
+  const listeners = [closeListener(wss), closeListener(server)];
+  const pending = [...backendUsers];
+  for (const ws of wss.clients) {
+    if (ws.readyState === ws.OPEN) ws.close(1001, 'server_shutdown');
   }
-  await new Promise((resolve) => {
-    server.close(() => {
-      if (exitProcess) process.exit(0);
-      resolve();
-    });
+  // Upgraded sockets are outside HTTP's keep-alive shutdown. Give peers
+  // time to acknowledge the close before terminating unresponsive sockets.
+  const forceClose = setTimeout(() => {
+    for (const ws of wss.clients) ws.terminate();
+  }, 2_000);
+  forceClose.unref();
+  const results = await Promise.allSettled([...listeners, ...pending]);
+  clearTimeout(forceClose);
+  const resources = [signalingState.close()];
+  if (mediaRelay) resources.push(mediaRelay.close());
+  const closed = await Promise.allSettled(resources);
+  const failures = [...results, ...closed].filter((result) => result.status === 'rejected');
+  if (failures.length) {
+    throw new AggregateError(failures.map((result) => result.reason), 'signaling_shutdown_failed');
+  }
+}
+
+function shutdown() {
+  shutdownTask ??= drainRuntime();
+  return shutdownTask;
+}
+
+function handleShutdownSignal() {
+  // Stay inside the deployed 15 s stop budget even if a backend stalls.
+  const deadline = setTimeout(() => {
+    console.error('[shutdown] runtime drain timed out');
+    process.exit(1);
+  }, 12_000);
+  void shutdown().then(() => {
+    clearTimeout(deadline);
+    process.exit(0);
+  }, (error) => {
+    clearTimeout(deadline);
+    console.error('[shutdown] runtime drain failed:', safeLogErrorCode(error));
+    process.exit(1);
   });
 }
 
@@ -5359,12 +5415,12 @@ function createRuntime(options = {}) {
     app,
     server,
     start: () => startRuntime(options),
-    shutdown: () => shutdown({ exitProcess: false })
+    shutdown
   };
 }
 
-process.on('SIGINT', () => { void shutdown({ exitProcess: true }); });
-process.on('SIGTERM', () => { void shutdown({ exitProcess: true }); });
+process.on('SIGINT', handleShutdownSignal);
+process.on('SIGTERM', handleShutdownSignal);
 
 if (require.main === module) {
   startRuntime().catch((error) => {
