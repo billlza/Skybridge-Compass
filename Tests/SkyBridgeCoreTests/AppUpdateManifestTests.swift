@@ -11,7 +11,7 @@ final class AppUpdateManifestTests: XCTestCase {
         process.currentDirectoryURL = repositoryRoot()
         process.arguments = [
             "Scripts/check_macos_release_version.sh",
-            "--expected-version", "1.0.2",
+            "--expected-version", "0.1.0",
         ]
         process.standardOutput = standardOutput
         process.standardError = standardError
@@ -28,7 +28,7 @@ final class AppUpdateManifestTests: XCTestCase {
             as: UTF8.self
         )
         XCTAssertEqual(process.terminationStatus, 0, errorOutput)
-        XCTAssertEqual(output.trimmingCharacters(in: .whitespacesAndNewlines), "1.0.2")
+        XCTAssertEqual(output.trimmingCharacters(in: .whitespacesAndNewlines), "0.1.0")
         XCTAssertTrue(errorOutput.isEmpty, errorOutput)
     }
 
