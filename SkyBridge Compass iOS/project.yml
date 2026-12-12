@@ -29,8 +29,9 @@ targets:
     info:
       path: "SkyBridgeCompassiOS/Supporting Files/Info.plist"
       properties:
-        CFBundleShortVersionString: "1.0.2"
-        CFBundleVersion: "31"
+        SkyBridgeReleaseVersion: "0.1.0-beta.1"
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "32"
         CFBundleURLTypes:
           - CFBundleURLName: com.skybridge.compass.ios
             CFBundleURLSchemes:
@@ -172,8 +173,9 @@ targets:
     info:
       path: "Widgets/Info.plist"
       properties:
-        CFBundleShortVersionString: "1.0.2"
-        CFBundleVersion: "31"
+        SkyBridgeReleaseVersion: "0.1.0-beta.1"
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "32"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     sources:

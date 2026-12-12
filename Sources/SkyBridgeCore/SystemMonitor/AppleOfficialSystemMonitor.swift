@@ -165,27 +165,10 @@ public final class AppleOfficialSystemMonitor: ObservableObject, Sendable {
             )
         }
 
-        let cpuLoadInfo = cpuInfo.withMemoryRebound(to: processor_cpu_load_info.self, capacity: Int(numCPUs)) { $0 }
-
-        var totalUser: UInt32 = 0
-        var totalSystem: UInt32 = 0
-        var totalIdle: UInt32 = 0
-        var totalNice: UInt32 = 0
-
- // 累计所有CPU核心的使用情况
-        for i in 0..<Int(numCPUs) {
-            let cpuLoad = cpuLoadInfo[i]
-            totalUser += cpuLoad.cpu_ticks.0    // CPU_STATE_USER
-            totalSystem += cpuLoad.cpu_ticks.1  // CPU_STATE_SYSTEM
-            totalIdle += cpuLoad.cpu_ticks.2    // CPU_STATE_IDLE
-            totalNice += cpuLoad.cpu_ticks.3    // CPU_STATE_NICE
+        let cpuLoadInfo = cpuInfo.withMemoryRebound(to: processor_cpu_load_info.self, capacity: Int(numCPUs)) {
+            Array(UnsafeBufferPointer(start: $0, count: Int(numCPUs)))
         }
-
-        let totalTicks = totalUser + totalSystem + totalIdle + totalNice
-        guard totalTicks > 0 else { return 0.0 }
-
-        let activeTicks = totalUser + totalSystem + totalNice
-        return Double(activeTicks) / Double(totalTicks) * 100.0
+        return SystemMetricsService.cpuFraction(cpuLoadInfo, since: nil) * 100.0
     }
 
  // MARK: - 内存监控 - 使用sysctl API

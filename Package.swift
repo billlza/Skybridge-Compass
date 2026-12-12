@@ -5,6 +5,40 @@ import PackageDescription
 let packageRootPath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let webRTCAudioDeviceHeaderOverlayPath = "\(packageRootPath)/Sources/Vendor/WebRTCAudioDeviceHeader"
 let macOSAppInfoPlistPath = "\(packageRootPath)/Sources/SkyBridgeCompassApp/Info.plist"
+
+// AppKit selects the native split-view appearance from LC_BUILD_VERSION. Swift Build
+// can pass the deployment floor as the SDK, even for an ordinary debug build.
+#if os(macOS)
+let macOSAppPlatformLink: [LinkerSetting] = {
+    let query = Process()
+    query.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    query.arguments = ["--sdk", "macosx", "--show-sdk-version"]
+    let output = Pipe()
+    query.standardOutput = output
+    do {
+        let data = try Data(contentsOf: URL(fileURLWithPath: macOSAppInfoPlistPath))
+        let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        try query.run()
+        let sdk = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        query.waitUntilExit()
+        let version = #"^[0-9]+(?:\.[0-9]+){0,2}$"#
+        guard query.terminationStatus == 0, let minimum = info?["LSMinimumSystemVersion"] as? String,
+              minimum.range(of: version, options: .regularExpression) != nil,
+              sdk.range(of: version, options: .regularExpression) != nil else {
+            fatalError("Cannot identify the macOS deployment target and active SDK")
+        }
+        return [.unsafeFlags([
+            "-Xlinker", "-platform_version", "-Xlinker", "macos",
+            "-Xlinker", minimum, "-Xlinker", sdk
+        ], .when(platforms: [.macOS]))]
+    } catch {
+        fatalError("Cannot configure the macOS app link: \(error)")
+    }
+}()
+#else
+let macOSAppPlatformLink: [LinkerSetting] = []
+#endif
 let latestCStandardFlags = ["-std=gnu23"]
 let latestCXXStandardFlags = ["-std=gnu++23"]
 
@@ -724,7 +758,7 @@ let package = Package(
                 .enableUpcomingFeature("StrictConcurrency"),
                 .define("APPLE_SILICON_OPTIMIZED"),
             ],
-            linkerSettings: [
+            linkerSettings: macOSAppPlatformLink + [
                 .linkedFramework("AppIntents"),
                 .linkedFramework("WidgetKit"),
                 .linkedFramework("SwiftUI"),

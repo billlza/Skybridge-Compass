@@ -6864,7 +6864,7 @@ public class P2PDiscoveryService: BaseManager {
                 chip: nil,
                 accountDisplayName: localIdentity?.accountDisplayName,
                 nebulaId: localIdentity?.nebulaId,
-                capabilities: ["clipboard_sync", "file_transfer", ClassicTransferApprovalContract.capability, "remote_desktop", "remote_control"],
+                capabilities: ClassicTransferCapability.localPairingCapabilities,
                 fileTransferPort: endpoints.fileTransferPort,
                 remoteControlPort: endpoints.remoteControlPort
             ))

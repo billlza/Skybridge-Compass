@@ -211,6 +211,14 @@ final class AppleDesignAPISourceContractTests: XCTestCase {
         let expansionAnimation = try XCTUnwrap(sidebar.range(of: ".animation(.spring(response: 0.6", range: sidebarBody.upperBound..<sidebar.endIndex))
         let panel = sidebar[sidebarBody.upperBound..<expansionAnimation.lowerBound]
         XCTAssertTrue(panel.contains("LiquidGlassUserArea("))
+        var cursor = panel.startIndex
+        for section in ["headerSection", "navigationSection", "Spacer()", "LiquidGlassUserArea("] {
+            cursor = try XCTUnwrap(panel.range(of: section, range: cursor..<panel.endIndex)).upperBound
+        }
+        let ids = sidebar.components(separatedBy: "SidebarTab(id: \"sidebar.").dropFirst()
+            .map { String($0.prefix { $0 != "\"" }) }
+        XCTAssertEqual(ids, ["dashboard", "deviceDiscovery", "usbManagement", "fileTransfer",
+                             "remoteDesktop", "systemMonitor", "settings"])
         XCTAssertFalse(panel.contains(".background(") && panel.contains(".ultraThinMaterial"),
                        "The system sidebar owns the glass. A second full-height material leaves square corners behind it.")
         XCTAssertFalse(panel.contains("RoundedRectangle(") || panel.contains("Rectangle()"),

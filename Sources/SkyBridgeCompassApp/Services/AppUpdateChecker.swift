@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SkyBridgeCore
+import SkyBridgeProtocolCore
 
 @available(macOS 14.0, *)
 enum SkyBridgeAppVersionInfo {
@@ -17,7 +18,7 @@ enum SkyBridgeAppVersionInfo {
     }
 
     static func displayVersion(bundle: Bundle = .main) -> String {
-        "\(version(bundle: bundle)) (Build \(build(bundle: bundle)))"
+        "\(SkyBridgeClientRelease.displayName(in: bundle)) (Build \(build(bundle: bundle)))"
     }
 
     static func currentSystemVersion() -> String {

@@ -53,6 +53,9 @@ private final class ClassicFileByteState: Sendable {
 final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChannel {
     let connection: NWConnection
     private let state = ClassicFileByteState()
+    // A final TCP callback can carry the last requested byte and EOF together.
+    // Keep the write direction available for an authenticated receipt.
+    private let inputEnded = OSAllocatedUnfairLock(initialState: false)
     private let completionCloseRequested = OSAllocatedUnfairLock(initialState: false)
     init(_ connection: NWConnection) { self.connection = connection }
     var identity: ObjectIdentifier { ObjectIdentifier(connection) }
@@ -161,6 +164,8 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
                                 _ = operation.fail(mapped(Self.socketFailure(error, path: connection.currentPath)))
                                 return
                             }
+                            // Publish EOF before append can resume the consumer for its next frame.
+                            if complete { inputEnded.withLock { $0 = true } }
                             if let data, !data.isEmpty {
                                 switch operation.append(data) {
                                 case .completed, .ignoredAfterCompletion: return
@@ -175,7 +180,11 @@ final class NetworkClassicFileTransferByteChannel: ClassicFileTransferByteChanne
                             receiveMore()
                         }
                     }
-                    receiveMore()
+                    if inputEnded.withLock({ $0 }) {
+                        _ = operation.fail(mapped(FileTransferError.connectionClosed))
+                    } else {
+                        receiveMore()
+                    }
                 }
             } onCancel: {
                 if operation.fail(CancellationError()) { self.retire(CancellationError()) }

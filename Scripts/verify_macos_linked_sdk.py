@@ -20,9 +20,14 @@ def check(load_commands, expected):
     builds = [b for b in blocks if re.search(r"(?m)^\s*cmd LC_BUILD_VERSION\s*$", b)]
     if len(builds) != 1:
         raise ValueError("expected exactly one build-version command per slice")
-    fields = dict(re.findall(r"(?m)^\s*(platform|sdk)\s+(\S+)\s*$", builds[0]))
+    entries = re.findall(r"(?m)^\s*(platform|minos|sdk)\s+(\S+)\s*$", builds[0])
+    fields = dict(entries)
+    if len(entries) != 3 or set(fields) != {"platform", "minos", "sdk"}:
+        raise ValueError("missing or duplicate platform, minimum system or linked SDK")
     if fields.get("platform") != "MACOS":
         raise ValueError("main executable is not linked for macOS")
+    if version(fields["minos"]) != version("14.0"):
+        raise ValueError(f"Mach-O deployment floor {fields['minos']} differs from macOS 14.0")
     actual = fields.get("sdk", "")
     if version(actual) != version(expected):
         raise ValueError(f"Mach-O SDK {actual} differs from the packaging SDK {expected}")

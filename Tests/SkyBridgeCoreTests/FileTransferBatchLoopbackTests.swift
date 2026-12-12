@@ -76,6 +76,54 @@ final class FileTransferBatchLoopbackTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class FinalWrite {
+        var socket: NWConnection?
+        var result: Result<Void, NWError>?
+    }
+
+    func testExactFinalBytesAreReturnedOnceAndTheNextReadReportsClosure() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let write = FinalWrite()
+        let payload = Data(repeating: 0x35, count: 87_492)
+        defer {
+            listener.cancel()
+            write.socket?.cancel()
+        }
+        listener.newConnectionHandler = { connection in
+            Task { @MainActor in
+                write.socket = connection
+                connection.start(queue: .main)
+                connection.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+                    Task { @MainActor in
+                        if let error { write.result = .failure(error) }
+                        else { write.result = .success(()) }
+                    }
+                })
+            }
+        }
+        listener.start(queue: .main)
+        try await wait { if case .ready = listener.state { return true }; return false }
+        let port = try XCTUnwrap(listener.port)
+        let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        let channel = NetworkClassicFileTransferByteChannel(client)
+        defer { channel.cancel() }
+        client.start(queue: .main)
+        try await wait { write.result != nil }
+        try XCTUnwrap(write.result).get()
+        let final = try await channel.receive(length: payload.count, timeout: 2, zeroByteDisconnectError: nil)
+        XCTAssertEqual(final, payload)
+        do {
+            _ = try await channel.receive(length: 8, timeout: 2, zeroByteDisconnectError: nil)
+            XCTFail("No frame follows the last byte of the stream.")
+        } catch FileTransferError.connectionClosed {
+            XCTAssertTrue(ClassicTransferRecoverableDisconnectPolicy.shouldPreserveInboundPartial(
+                receivedBytes: Int64(final.count), after: FileTransferError.connectionClosed))
+        }
+    }
+
     private func exerciseTransfer(in root: URL) async throws {
         let senderID = try await SelfIdentityProvider.shared.protocolIdentityDeviceId(allowCreate: true)
         let receiverID = UUID().uuidString

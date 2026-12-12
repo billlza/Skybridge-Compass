@@ -1,4 +1,5 @@
 import Foundation
+import SkyBridgeProtocolCore
 
 struct FileTransferPeerContext: Sendable, Equatable {
     let declaredSenderDeviceId: String?
@@ -40,6 +41,13 @@ public enum FileTransferReceiptWaitStage: String, Sendable, Equatable {
 
 enum ClassicTransferCapability {
     static let classicResume = BonjourInteropContract.classicResumeCapability
+
+    // The direction of the authenticated control connection does not change
+    // the local file receiver. Never use this list as a default for a peer.
+    static let localPairingCapabilities = [
+        "clipboard_sync", "file_transfer", ClassicTransferApprovalContract.capability,
+        "remote_desktop", "remote_control", classicResume
+    ]
 
     static func supportsClassicResume(in capabilities: [String]) -> Bool {
         capabilities.contains { capability in

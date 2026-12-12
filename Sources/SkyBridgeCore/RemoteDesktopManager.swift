@@ -616,10 +616,10 @@ public final class RemoteDesktopManager: ObservableObject, Sendable {
             }
         }
         guard result == KERN_SUCCESS else { return 0 }
-        let total = Double(load.cpu_ticks.0 + load.cpu_ticks.1 + load.cpu_ticks.2 + load.cpu_ticks.3)
-        let idle  = Double(load.cpu_ticks.2)
-        let usage = (total - idle) / total
-        return max(0, min(1, usage))
+        let ticks = load.cpu_ticks
+        let busy = UInt64(ticks.0) + UInt64(ticks.1) + UInt64(ticks.3)
+        let total = busy + UInt64(ticks.2)
+        return total == 0 ? 0 : Double(busy) / Double(total)
     }
 }
 

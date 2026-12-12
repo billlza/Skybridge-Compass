@@ -191,6 +191,23 @@ def main():
         mac += ["--scratch-path", os.environ["SKYBRIDGE_FEATURE_SWIFT_SCRATCH"]]
     run("mac-tests", ["bash", "-c", 'set -e; source Scripts/apple_pqc_sdk_probe.sh; skybridge_configure_optional_apple_pqc_sdk_compile_gate macosx; exec "$@"', "mac-tests", *mac],
         environment={**os.environ, "SKYBRIDGE_KEYCHAIN_IN_MEMORY": "1"})
+    # Check the actual executable built by swift test, independently of release
+    # packaging flags. The comparison baseline may predate this build fix.
+    if args.phase == "after" and data["commands"]["mac-tests"] == 0:
+        locate = ["swift", "build", "-c", "debug", "--show-bin-path"]
+        if os.environ.get("SKYBRIDGE_FEATURE_SWIFT_SCRATCH"):
+            locate += ["--scratch-path", os.environ["SKYBRIDGE_FEATURE_SWIFT_SCRATCH"]]
+        executable = Path(output(locate, root)) / "SkyBridgeCompassApp"
+        sdk = output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], root)
+        with (out / "mac-debug-sdk.log").open("xb") as log:
+            inspection = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("verify_macos_linked_sdk.py").resolve()), executable, sdk],
+                cwd=root, stdout=log, stderr=subprocess.STDOUT,
+            )
+        if inspection.returncode:
+            data["errors"].append("macOS debug executable failed SDK verification (mac-debug-sdk.log)")
+        else:
+            data["macDebugSDK"] = sdk
     # The application target sets warnings-as-errors in its project. A command-line
     # override also reaches SwiftPM vendor targets configured to suppress warnings.
     ios = ["xcodebuild", "-project", "SkyBridge Compass iOS/SkyBridgeCompass-iOS.xcodeproj",

@@ -1,4 +1,5 @@
 import SwiftUI
+import SkyBridgeProtocolCore
 
 /// 设置视图 - 应用配置和偏好设置
 @available(iOS 17.0, *)
@@ -247,7 +248,7 @@ struct SettingsView: View {
             HStack {
                 Text(t("settings.version"))
                 Spacer()
-                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-")
+                Text(SkyBridgeClientRelease.displayName())
                     .foregroundColor(LiquidGlass.supportingText)
             }
             

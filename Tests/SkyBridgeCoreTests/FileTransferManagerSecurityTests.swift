@@ -224,6 +224,20 @@ final class FileTransferManagerSecurityTests: XCTestCase {
         XCTAssertFalse(manager.testingAcceptsNewTransfers)
     }
 
+    func testLocalPairingIdentityAnnouncesApprovalAndResumeWithoutChangingRemoteCapabilities() {
+        let capabilities = ClassicTransferCapability.localPairingCapabilities
+        XCTAssertEqual(capabilities, [
+            "clipboard_sync", "file_transfer", "classic_approval_v1",
+            "remote_desktop", "remote_control", "classic_resume"
+        ])
+        XCTAssertTrue(ClassicTransferApprovalContract.isSupported(by: capabilities))
+        XCTAssertTrue(ClassicTransferCapability.supportsClassicResume(in: capabilities))
+        let unadvertised = ClassicTransferCapability.normalizedRemoteCapabilities(
+            nil, fileTransferPort: 8080, remoteControlPort: nil)
+        XCTAssertFalse(ClassicTransferCapability.supportsClassicResume(in: unadvertised))
+        XCTAssertFalse(ClassicTransferApprovalContract.isSupported(by: unadvertised))
+    }
+
     func testRemoteCapabilityNormalizationNeverInventsClassicResumeSupport() {
         let capabilities = ClassicTransferCapability.normalizedRemoteCapabilities(
             ["file_transfer"],

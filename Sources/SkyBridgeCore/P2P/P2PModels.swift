@@ -3097,7 +3097,7 @@ public final class P2PConnection: ObservableObject, Identifiable, @unchecked Sen
             chip: nil,
             accountDisplayName: localIdentity?.accountDisplayName,
             nebulaId: localIdentity?.nebulaId,
-            capabilities: ["clipboard_sync", "file_transfer", ClassicTransferApprovalContract.capability, "remote_desktop", "remote_control", ClassicTransferCapability.classicResume],
+            capabilities: ClassicTransferCapability.localPairingCapabilities,
             fileTransferPort: ServiceEndpointRegistry.shared.snapshot().fileTransferPort,
             remoteControlPort: ServiceEndpointRegistry.shared.snapshot().remoteControlPort
         )

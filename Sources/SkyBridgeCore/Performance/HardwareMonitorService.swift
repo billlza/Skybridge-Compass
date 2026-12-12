@@ -172,24 +172,20 @@ public final class HardwareMonitorService: ObservableObject {
         let idleTicks = cpuLoadInfo.cpu_ticks.2
         let niceTicks = cpuLoadInfo.cpu_ticks.3
 
-        let totalTicks = userTicks + systemTicks + idleTicks + niceTicks
-
         var userUsage: Double = 0
         var systemUsage: Double = 0
         var idleUsage: Double = 100
 
         if let previous = previousCPUInfo {
-            let prevUser = previous.cpu_ticks.0
-            let prevSystem = previous.cpu_ticks.1
-            let prevIdle = previous.cpu_ticks.2
-            let prevNice = previous.cpu_ticks.3
-            let prevTotal = prevUser + prevSystem + prevIdle + prevNice
-
-            let deltaTotal = Double(totalTicks - prevTotal)
+            let user = UInt64(userTicks &- previous.cpu_ticks.0)
+            let system = UInt64(systemTicks &- previous.cpu_ticks.1)
+            let idle = UInt64(idleTicks &- previous.cpu_ticks.2)
+            let nice = UInt64(niceTicks &- previous.cpu_ticks.3)
+            let deltaTotal = Double(user + system + idle + nice)
             if deltaTotal > 0 {
-                userUsage = Double(userTicks - prevUser) / deltaTotal * 100
-                systemUsage = Double(systemTicks - prevSystem) / deltaTotal * 100
-                idleUsage = Double(idleTicks - prevIdle) / deltaTotal * 100
+                userUsage = Double(user) / deltaTotal * 100
+                systemUsage = Double(system) / deltaTotal * 100
+                idleUsage = Double(idle) / deltaTotal * 100
             }
         }
 

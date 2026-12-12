@@ -1,8 +1,32 @@
+import Darwin
 import XCTest
 @testable import SkyBridgeCore
 
 @MainActor
 final class SystemMetricsServiceTests: XCTestCase {
+    func testInitialCPUFractionWithMultiCoreTotalsAboveUInt32() {
+        let core = processor_cpu_load_info(cpu_ticks: (.max, .max, .max, .max))
+        XCTAssertEqual(SystemMetricsService.cpuFraction([core, core], since: nil), 0.75)
+    }
+
+    func testCPUDifferenceHandlesOneCounterWrappingAndAnotherCoreBeingIdle() {
+        let old = [
+            processor_cpu_load_info(cpu_ticks: (.max - 1, 7, 4, 0)),
+            processor_cpu_load_info(cpu_ticks: (1, 2, 2, 0))
+        ]
+        let new = [
+            processor_cpu_load_info(cpu_ticks: (1, 7, 4, 0)),
+            processor_cpu_load_info(cpu_ticks: (1, 2, 5, 0))
+        ]
+        XCTAssertEqual(SystemMetricsService.cpuFraction(new, since: old), 0.5)
+        XCTAssertEqual(SystemMetricsService.cpuFraction(new, since: new), 0)
+    }
+
+    func testCoreCountChangeEstablishesAFreshCPUSample() {
+        let cpu = processor_cpu_load_info(cpu_ticks: (1, 2, 4, 1))
+        XCTAssertEqual(SystemMetricsService.cpuFraction([cpu, cpu], since: [cpu]), 0.5)
+    }
+
     func testMonitoringLifecycleDoesNotAccumulateNotificationObservers() {
         let service = SystemMetricsService()
 

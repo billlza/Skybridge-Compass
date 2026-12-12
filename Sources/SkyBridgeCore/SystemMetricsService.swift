@@ -32,7 +32,7 @@ public final class SystemMetricsService: ObservableObject {
     private let maxTimelinePoints = 30
     
  // CPU使用率计算所需的前一次采样数据
-    private var previousCPUTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
+    private var previousCPUTicks: [processor_cpu_load_info]?
     
  // 网络速度计算所需的前一次采样数据
     private var previousNetworkStats: (bytesIn: UInt64, bytesOut: UInt64, timestamp: Date)?
@@ -232,55 +232,38 @@ public final class SystemMetricsService: ObservableObject {
         }
         
         defer {
-            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: processorInfo), vm_size_t(numProcessorInfo))
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: processorInfo),
+                          vm_size_t(numProcessorInfo) * vm_size_t(MemoryLayout<integer_t>.stride))
         }
         
         let cpuLoadInfo = processorInfo.withMemoryRebound(to: processor_cpu_load_info.self, capacity: Int(numProcessors)) {
             Array(UnsafeBufferPointer(start: $0, count: Int(numProcessors)))
         }
         
-        var totalUser: UInt32 = 0
-        var totalSystem: UInt32 = 0
-        var totalIdle: UInt32 = 0
-        var totalNice: UInt32 = 0
-        
-        for cpu in cpuLoadInfo {
-            totalUser += cpu.cpu_ticks.0    // CPU_STATE_USER
-            totalSystem += cpu.cpu_ticks.1  // CPU_STATE_SYSTEM
-            totalIdle += cpu.cpu_ticks.2    // CPU_STATE_IDLE
-            totalNice += cpu.cpu_ticks.3    // CPU_STATE_NICE
-        }
-        
-        let currentTicks = (user: totalUser, system: totalSystem, idle: totalIdle, nice: totalNice)
-        
- // 如果有之前的数据，计算差值来获得更准确的CPU使用率
-        if let previousTicks = previousCPUTicks {
-            let userDiff = currentTicks.user - previousTicks.user
-            let systemDiff = currentTicks.system - previousTicks.system
-            let idleDiff = currentTicks.idle - previousTicks.idle
-            let niceDiff = currentTicks.nice - previousTicks.nice
-            
-            let totalDiff = userDiff + systemDiff + idleDiff + niceDiff
-            
-            if totalDiff > 0 {
-                let usage = Double(userDiff + systemDiff + niceDiff) / Double(totalDiff)
-                previousCPUTicks = currentTicks
-                return min(max(usage, 0.0), 1.0) // 返回0-1之间的值
-            }
-        }
-        
-        previousCPUTicks = currentTicks
-        
- // 首次调用时的计算方法
-        let totalTicks = totalUser + totalSystem + totalIdle + totalNice
-        if totalTicks > 0 {
-            let usage = Double(totalUser + totalSystem + totalNice) / Double(totalTicks)
-            return min(max(usage, 0.0), 1.0)
-        }
-        
-        return 0.0
+        let usage = Self.cpuFraction(cpuLoadInfo, since: previousCPUTicks)
+        previousCPUTicks = cpuLoadInfo
+        return usage
     }
-    
+
+    nonisolated static func cpuFraction(
+        _ current: [processor_cpu_load_info],
+        since previous: [processor_cpu_load_info]?
+    ) -> Double {
+        // Mach exposes wrapping UInt32 counters per CPU. Subtract before widening
+        // so one counter rolling over cannot distort another CPU's contribution.
+        let baseline = previous?.count == current.count ? previous : nil
+        var busy: UInt64 = 0
+        var idle: UInt64 = 0
+        for (index, cpu) in current.enumerated() {
+            let now = cpu.cpu_ticks
+            let old = baseline?[index].cpu_ticks ?? (0, 0, 0, 0)
+            busy += UInt64(now.0 &- old.0) + UInt64(now.1 &- old.1) + UInt64(now.3 &- old.3)
+            idle += UInt64(now.2 &- old.2)
+        }
+        let total = busy + idle
+        return total == 0 ? 0 : Double(busy) / Double(total)
+    }
+
  /// 获取内存使用率（使用苹果系统API）
     private func fetchMemoryUsage() -> Double {
         var vmStats = vm_statistics64()
