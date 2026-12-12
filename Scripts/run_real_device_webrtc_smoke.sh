@@ -170,7 +170,8 @@ IOS_LAUNCH_SUMMARY_JSON="$ARTIFACT_DIR/ios-launch.json"
 IOS_PROCESS_CLEANUP_RECEIPT="$ARTIFACT_DIR/ios-process-cleanup.json"
 IOS_BOOTSTRAP_SOURCE=""
 IOS_BOOTSTRAP_TOMBSTONE=""
-IOS_BOOTSTRAP_REMOTE_DIRECTORY="Library/Caches"
+# For a single file, devicectl takes the exact target path. A directory
+# destination can replace the directory itself and all of its contents.
 IOS_BOOTSTRAP_FILE_NAME="skybridge-webrtc-smoke-bootstrap-v1.json"
 MAC_PID=""
 IOS_CONSOLE_PID=""
@@ -455,7 +456,7 @@ overwrite_ios_bootstrap_with_tombstone() {
   if ! xcrun devicectl --timeout "$DEVICECTL_TIMEOUT_SECONDS" device copy to \
     --device "$IOS_DEVICE_ID" \
     --source "$IOS_BOOTSTRAP_TOMBSTONE" \
-    --destination "$IOS_BOOTSTRAP_REMOTE_DIRECTORY" \
+    --destination "Library/Caches/$IOS_BOOTSTRAP_FILE_NAME" \
     --domain-type appDataContainer \
     --domain-identifier "$IOS_BUNDLE_ID" >/dev/null; then
     return 1
@@ -2833,7 +2834,7 @@ echo "==> Copying one-time iOS bootstrap through the app data container"
 xcrun devicectl --timeout "$DEVICECTL_TIMEOUT_SECONDS" device copy to \
   --device "$IOS_DEVICE_ID" \
   --source "$IOS_BOOTSTRAP_SOURCE" \
-  --destination "$IOS_BOOTSTRAP_REMOTE_DIRECTORY" \
+  --destination "Library/Caches/$IOS_BOOTSTRAP_FILE_NAME" \
   --domain-type appDataContainer \
   --domain-identifier "$IOS_BUNDLE_ID" >/dev/null
 DID_COPY_IOS_BOOTSTRAP=1

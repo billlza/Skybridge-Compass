@@ -22,6 +22,23 @@ import urllib.request
 script_path = pathlib.Path(sys.argv[1])
 temporary_root = pathlib.Path(sys.argv[2])
 script_source = script_path.read_text(encoding="utf-8")
+
+# devicectl treats a single-file destination as the exact path and can replace
+# a populated directory. Check both initial placement and cleanup offline.
+expected_file = 'IOS_BOOTSTRAP_FILE_NAME="skybridge-webrtc-smoke-bootstrap-v1.json"'
+if expected_file not in script_source.splitlines():
+    raise SystemExit("The iOS bootstrap file must have a fixed, nonempty basename.")
+copies = [
+    line for line in script_source.replace("\\\n", " ").splitlines()
+    if "device copy to" in line
+]
+if len(copies) != 2 or any(
+    line.count('--destination "Library/Caches/$IOS_BOOTSTRAP_FILE_NAME"') != 1
+    or line.count("--destination") != 1
+    for line in copies
+):
+    raise SystemExit("Both iOS file copies require the full app cache filename.")
+
 begin_marker = "# SKYBRIDGE_AUTH_SESSION_PYTHON_BEGIN\n"
 end_marker = "# SKYBRIDGE_AUTH_SESSION_PYTHON_END"
 try:
