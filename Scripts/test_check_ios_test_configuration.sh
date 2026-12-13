@@ -166,6 +166,46 @@ expect_failure_contains \
   "project.yml 的 hosted tests 必须以 link:false/embed:false 依赖 SkyBridgeWebRTCRuntime" \
   bash "${CHECK_SCRIPT}" --root "${linked_hosted_runtime_root}" --static-only
 
+for stage in build-for-testing test-without-building; do
+  for lane in simulator device; do
+    fixture="$(make_fixture "swift-dependencies-$lane-$stage")"
+    if [[ "$lane" == simulator ]]; then
+      stage_file=test_lane_ios.sh
+      stage_style=continued-command
+      label="iOS 模拟器"
+    else
+      stage_file=test_lane_ios_device.sh
+      stage_style=array-append
+      label="iOS 真机"
+    fi
+    remove_warning_setting_from_stage \
+      "$fixture/SkyBridge Compass iOS/Scripts/$stage_file" \
+      "$stage_style" "$stage" SWIFT_SUPPRESS_WARNINGS=NO
+    expect_failure_contains \
+      "$lane $stage must expose Swift package warnings" \
+      "$label XCTest lane 的 $stage 阶段必须设置 SWIFT_SUPPRESS_WARNINGS=NO" \
+      bash "$CHECK_SCRIPT" --root "$fixture" --static-only
+  done
+done
+
+conflicting_root="$(make_fixture conflicting-package-warning-override)"
+python3 - "$conflicting_root/SkyBridge Compass iOS/Scripts/test_lane_ios_device.sh" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+setting = "SWIFT_SUPPRESS_WARNINGS=NO"
+path.write_text(
+    text.replace(setting, setting + '\n  "SWIFT_SUPPRESS_WARNINGS=YES"', 1),
+    encoding="utf-8",
+)
+PY
+expect_failure_contains \
+  "an override must not hide Swift package warnings" \
+  "iOS 真机 XCTest lane 的 build-for-testing 阶段必须设置 SWIFT_SUPPRESS_WARNINGS=NO" \
+  bash "$CHECK_SCRIPT" --root "$conflicting_root" --static-only
+
 missing_simulator_build_swift_gate_root="$(make_fixture missing-simulator-build-swift-gate)"
 remove_warning_setting_from_stage \
   "${missing_simulator_build_swift_gate_root}/SkyBridge Compass iOS/Scripts/test_lane_ios.sh" \

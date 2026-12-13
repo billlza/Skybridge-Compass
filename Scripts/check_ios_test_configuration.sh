@@ -16,7 +16,7 @@ usage() {
 5. 若存在 XcodeGen project.yml，则其 target / scheme 源配置也必须保持一致
 6. iOS app/test target 的 Apple PQC 编译条件必须由 probe 后显式 build setting 注入，不能由 SDK selector 默认启用
 7. iOS/macOS 最低部署目标不得因 OS 27 适配被抬高（含根 macOS XcodeGen 与已提交 Xcode 工程）
-8. iOS 模拟器/真机 XCTest lane 的每个构建与执行阶段都必须将 Swift/Clang warning 视为 error
+8. iOS 模拟器/真机 XCTest lane 每个阶段都必须显示 Swift 包警告并将 Swift/Clang 警告视为错误
 9. 模拟器 lane 必须先通过 Apple PQC symbol probe，并在两个阶段显式启用编译条件
 10. 模拟器/真机 lane 必须严格使用 Package.resolved，禁止自动更新依赖
 11. iOS WebRTC runtime 必须显式静态聚合 ProtocolCore；hosted tests 只获取模块依赖，不得二次链接
@@ -49,6 +49,7 @@ done
 python3 - "$ROOT_DIR" "$STATIC_ONLY" <<'PY'
 import json
 import re
+import shlex
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -213,7 +214,8 @@ def nested_key_present(payload: object, key: str) -> bool:
     return False
 
 
-WARNING_AS_ERROR_SETTINGS = (
+STRICT_WARNING_SETTINGS = (
+    "SWIFT_SUPPRESS_WARNINGS=NO",
     "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES",
     "GCC_TREAT_WARNINGS_AS_ERRORS=YES",
 )
@@ -316,9 +318,12 @@ def require_warning_gates_by_stage(
             continue
 
         normalized_lines = normalized_shell_lines(stage_blocks[0])
-        for setting in WARNING_AS_ERROR_SETTINGS:
+        args = shlex.split(stage_blocks[0].replace("\\\n", " "), comments=True)
+        for setting in STRICT_WARNING_SETTINGS:
+            prefix = setting.partition("=")[0] + "="
+            values = {arg for arg in args if arg.startswith(prefix)}
             require(
-                setting in normalized_lines,
+                setting in normalized_lines and values == {setting},
                 f"{lane_name} 的 {stage} 阶段必须设置 {setting}",
             )
 

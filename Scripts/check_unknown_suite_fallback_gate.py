@@ -175,6 +175,7 @@ def ios_runtime_gate_commands(
         derived_data_path,
         "-skipPackageUpdates",
         "-disableAutomaticPackageResolution",
+        "SWIFT_SUPPRESS_WARNINGS=NO",
         "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES",
         "GCC_TREAT_WARNINGS_AS_ERRORS=YES",
         "SKYBRIDGE_APPLE_PQC_SDK_CONDITION=HAS_APPLE_PQC_SDK",

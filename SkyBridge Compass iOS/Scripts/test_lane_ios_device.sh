@@ -721,6 +721,7 @@ fi
 build_args+=(
   -skipPackageUpdates
   -disableAutomaticPackageResolution
+  SWIFT_SUPPRESS_WARNINGS=NO
   SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
   GCC_TREAT_WARNINGS_AS_ERRORS=YES
   build-for-testing
@@ -746,6 +747,7 @@ fi
 test_args+=(
   -skipPackageUpdates
   -disableAutomaticPackageResolution
+  SWIFT_SUPPRESS_WARNINGS=NO
   SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
   GCC_TREAT_WARNINGS_AS_ERRORS=YES
   test-without-building

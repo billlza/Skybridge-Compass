@@ -265,6 +265,7 @@ jobs:
             exit 1
           }
 
+      # Swift package targets may otherwise pass both -suppress-warnings and -warnings-as-errors.
       - name: Build Generic iOS Release Without Signing
         run: |
           xcodebuild \
@@ -274,6 +275,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -derivedDataPath "${RUNNER_TEMP}/skybridge-ios-generic-release" \
             CODE_SIGNING_ALLOWED=NO \
+            SWIFT_SUPPRESS_WARNINGS=NO \
             SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
             GCC_TREAT_WARNINGS_AS_ERRORS=YES \
             SKYBRIDGE_APPLE_PQC_SDK_CONDITION=HAS_APPLE_PQC_SDK \

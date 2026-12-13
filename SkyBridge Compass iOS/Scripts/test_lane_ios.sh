@@ -91,6 +91,7 @@ run_xcodebuild_with_retry \
   -derivedDataPath "${DERIVED_DATA_PATH}" \
   -skipPackageUpdates \
   -disableAutomaticPackageResolution \
+  SWIFT_SUPPRESS_WARNINGS=NO \
   SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
   GCC_TREAT_WARNINGS_AS_ERRORS=YES \
   SKYBRIDGE_APPLE_PQC_SDK_CONDITION=HAS_APPLE_PQC_SDK \
@@ -105,6 +106,7 @@ run_xcodebuild_with_retry \
   -derivedDataPath "${DERIVED_DATA_PATH}" \
   -skipPackageUpdates \
   -disableAutomaticPackageResolution \
+  SWIFT_SUPPRESS_WARNINGS=NO \
   SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
   GCC_TREAT_WARNINGS_AS_ERRORS=YES \
   SKYBRIDGE_APPLE_PQC_SDK_CONDITION=HAS_APPLE_PQC_SDK \

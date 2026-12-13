@@ -35,6 +35,10 @@ class UnknownSuiteFallbackGateTests(unittest.TestCase):
             self.assertEqual(command[derived_data_index + 1], "/tmp/derived-data")
             self.assertIn("-skipPackageUpdates", command)
             self.assertIn("-disableAutomaticPackageResolution", command)
+            self.assertEqual(
+                [arg for arg in command if arg.startswith("SWIFT_SUPPRESS_WARNINGS=")],
+                ["SWIFT_SUPPRESS_WARNINGS=NO"],
+            )
             self.assertIn("SWIFT_TREAT_WARNINGS_AS_ERRORS=YES", command)
             self.assertIn("GCC_TREAT_WARNINGS_AS_ERRORS=YES", command)
             self.assertIn(

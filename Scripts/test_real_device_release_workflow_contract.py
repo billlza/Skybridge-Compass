@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shlex
 import unittest
 from pathlib import Path
 
@@ -321,6 +322,28 @@ class ReleaseWorkflowTransactionTests(unittest.TestCase):
         self.assertNotIn("fileChunkAccepted", validator)
         self.assertNotIn('"connectivityCase"', validator)
         self.assertNotIn('"Q-Periapt-ContextBound",', validator)
+
+    def test_generic_ios_builds_keep_package_warnings_visible(self) -> None:
+        source_gate = (ROOT / "Scripts/gates/source_quality_gate.sh").read_text(encoding="utf-8")
+        for source, marker, profile in (
+            (self.candidate, "- name: Build Generic iOS Release Without Signing", "Release"),
+            (source_gate, '"ios-debug-build"', "Debug"),
+            (source_gate, '"ios-release-build"', "Release"),
+        ):
+            with self.subTest(step=marker):
+                self.assertEqual(source.count(marker), 1)
+                block = source.split(marker, 1)[1].split("\n\n", 1)[0]
+                arguments = shlex.split(block.replace("\\\n", " "), comments=True)
+                args = arguments[arguments.index("xcodebuild") + 1:]
+                self.assertEqual(args[args.index("-configuration") + 1], profile)
+                self.assertEqual(args[args.index("-destination") + 1], "generic/platform=iOS")
+                for setting in (
+                    "SWIFT_SUPPRESS_WARNINGS=NO",
+                    "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES",
+                    "GCC_TREAT_WARNINGS_AS_ERRORS=YES",
+                ):
+                    key = setting.partition("=")[0] + "="
+                    self.assertEqual([arg for arg in args if arg.startswith(key)], [setting])
 
     def test_evidence_consumer_regressions_are_warning_strict_and_ci_bound(self) -> None:
         source_gate = (ROOT / "Scripts/gates/source_quality_gate.sh").read_text(
