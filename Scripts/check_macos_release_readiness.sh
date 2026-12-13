@@ -608,19 +608,32 @@ validate_release_rpaths() {
 validate_release_binary_provenance_strings() {
   local executable_path="$1"
   local context="${2:-release executable}"
-  local leaked_user_path=""
+  local result=0
 
-  leaked_user_path="$(
-    strings -a "${executable_path}" \
-      | grep -E '/Users/[^[:space:]]+' \
-      | grep -Ev '^/Users/runner/work/rust/rust/' \
-      | head -n 1 \
-      || true
-  )"
+  # Darwin strings can omit LC_RPATH and other load-command payloads. Read the
+  # full Mach-O, without logging private paths or exempting an entire line.
+  python3 - "$executable_path" <<'PY' || result=$?
+import mmap
+import re
+import sys
 
-  if [[ -n "${leaked_user_path}" ]]; then
-    fail "${context} leaks a non-toolchain local user path: $(skybridge_sanitize_log_value "${leaked_user_path}")"
-  fi
+rust_source = b"/Users/runner/work/rust/rust/"
+try:
+    with open(sys.argv[1], "rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for match in re.finditer(rb"/Users/[^\s\x00]", data):
+            start = match.start()
+            at_boundary = start == 0 or not 32 <= data[start - 1] <= 126
+            if at_boundary and data[start : start + len(rust_source)] == rust_source:
+                continue
+            sys.exit(3)
+except (OSError, ValueError) as exc:
+    sys.exit(f"Mach-O path scan failed ({type(exc).__name__})")
+PY
+  case "$result" in
+    0) return 0 ;;
+    3) fail "$context leaks a non-toolchain local user path" ;;
+    *) fail "$context could not be checked for local user paths" ;;
+  esac
 }
 
 validate_release_binary_test_surface_strings() {

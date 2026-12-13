@@ -97,6 +97,7 @@ expected_inputs = {
     "linkage": "dynamic",
     "openssl_abi": "4",
     "openssl_local_patch_sha256": "272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014",
+    "openssl_runtime_prefix": "/Library/SkyBridge/FreeRDP",
     "openssl_sonames": "libssl.4.dylib;libcrypto.4.dylib",
     "openssl_test_harness_jobs": "1",
     "pcsc": "disabled",
@@ -130,6 +131,7 @@ values.extend(
         expected_inputs["architecture"],
         expected_inputs["deployment_target"],
         locked_build_jobs,
+        expected_inputs["openssl_runtime_prefix"],
     ]
 )
 if any("\t" in value or "\n" in value or "\r" in value for value in values):
@@ -143,7 +145,7 @@ IFS=$'\t' read -r \
   JANSSON_VERSION JANSSON_REF JANSSON_COMMIT JANSSON_REPOSITORY \
   URIPARSER_VERSION URIPARSER_REF URIPARSER_COMMIT URIPARSER_REPOSITORY \
   GOOGLETEST_VERSION GOOGLETEST_REF GOOGLETEST_COMMIT GOOGLETEST_REPOSITORY \
-  LOCKED_ARCH LOCKED_DEPLOYMENT_TARGET LOCKED_BUILD_JOBS <<<"$LOCKED_CONFIGURATION"
+  LOCKED_ARCH LOCKED_DEPLOYMENT_TARGET LOCKED_BUILD_JOBS OPENSSL_RUNTIME_PREFIX <<<"$LOCKED_CONFIGURATION"
 
 reject_divergent_override() {
   local variable_name="$1" was_set="$2" requested="$3" locked="$4"
@@ -365,6 +367,7 @@ fi
 build_private_openssl() {
   local openssl_src="$WORK_DIR/openssl"
   local openssl_build_source="$WORK_DIR/openssl-build-source-$ARCH"
+  local install_root="$WORK_DIR/openssl-install-$ARCH"
 
   skybridge_prepare_pinned_native_source \
     "$OPENSSL_REPOSITORY" "$OPENSSL_REF" "$OPENSSL_COMMIT" "$openssl_src"
@@ -374,7 +377,7 @@ build_private_openssl() {
   fi
 
   echo "ℹ️ Building private OpenSSL ${OPENSSL_REF} for macOS ${DEPLOYMENT_TARGET}..."
-  rm -rf "$openssl_build_source"
+  rm -rf "$openssl_build_source" "$install_root"
   mkdir -p "$openssl_build_source"
   git -C "$openssl_src" archive --format=tar HEAD | tar -xf - -C "$openssl_build_source"
   patch --batch --forward -F 0 -d "$openssl_build_source" -p1 <"$OPENSSL_PATCH_INPUT"
@@ -385,15 +388,24 @@ build_private_openssl() {
     export SDKROOT="$MACOS_SDK_PATH"
     export MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
     ./Configure darwin64-arm64-cc shared \
-      --prefix="$DEPS_PREFIX" \
-      --openssldir="$DEPS_PREFIX/ssl" \
+      --prefix="$OPENSSL_RUNTIME_PREFIX" \
+      --openssldir="$OPENSSL_RUNTIME_PREFIX/ssl" \
       "-mmacosx-version-min=$DEPLOYMENT_TARGET" \
       -Werror
     reject_warning_suppressions "$openssl_build_source/Makefile" "OpenSSL"
     make -j"$BUILD_JOBS"
     make test HARNESS_JOBS=1
-    make install_sw
+    # OPENSSLDIR and MODULESDIR are compiled into libcrypto. Keep the build
+    # path out of those runtime defaults and install only under DESTDIR.
+    make install_sw DESTDIR="$install_root"
   )
+  cp -R "$install_root$OPENSSL_RUNTIME_PREFIX/." "$DEPS_PREFIX/"
+  # CMake and the WinPR tests must resolve the staged libraries locally
+  # before the final @loader_path closure is assembled.
+  install_name_tool -id @rpath/libcrypto.4.dylib "$DEPS_PREFIX/lib/libcrypto.4.dylib"
+  install_name_tool -id @rpath/libssl.4.dylib \
+    -change "$OPENSSL_RUNTIME_PREFIX/lib/libcrypto.4.dylib" @rpath/libcrypto.4.dylib \
+    "$DEPS_PREFIX/lib/libssl.4.dylib"
 }
 
 build_private_jansson() {
@@ -781,6 +793,21 @@ done
 
 # Rewrite ids + cross-dependency paths to @loader_path so the set is relocatable, then ad-hoc sign.
 for dst in "$STAGE_DIR"/*.dylib; do
+  # CMake's build-tree LC_RPATH commands survive install-name rewrites.
+  # The packaged closure uses only @loader_path and system dependencies.
+  rpaths="$(otool -l "$dst" | awk '
+    $1 == "cmd" { in_rpath = ($2 == "LC_RPATH") }
+    in_rpath && $1 == "path" {
+      sub(/^[[:space:]]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print
+      in_rpath = 0
+    }')"
+  while IFS= read -r rpath; do
+    case "$rpath" in
+      "") continue ;;
+      "$BUILD_DIR"/*|"$DEPS_PREFIX"/*) install_name_tool -delete_rpath "$rpath" "$dst" ;;
+      *) echo "unexpected build rpath in $(basename "$dst")" >&2; exit 1 ;;
+    esac
+  done <<<"$rpaths"
   install_name_tool -id "@loader_path/$(basename "$dst")" "$dst"
   while read -r dep; do
     case "$dep" in /usr/lib/*|/System/*|@loader_path/*) continue ;; esac
@@ -989,6 +1016,7 @@ python3 "$ROOT/Scripts/native_vendor_provenance.py" create \
   --build-input "jansson_local_patch_sha256=$JANSSON_PATCH_SHA256" \
   --build-input "openssl_abi=4" \
   --build-input "openssl_local_patch_sha256=$OPENSSL_PATCH_SHA256" \
+  --build-input "openssl_runtime_prefix=$OPENSSL_RUNTIME_PREFIX" \
   --build-input "openssl_sonames=libssl.4.dylib;libcrypto.4.dylib" \
   --build-input "openssl_test_harness_jobs=1" \
   --build-input "pcsc=disabled" \

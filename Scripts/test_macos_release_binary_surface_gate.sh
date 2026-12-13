@@ -94,6 +94,28 @@ if [[ "${clean_output}" == *"WARNING:"* ]]; then
   exit 1
 fi
 
+RPATH_ONLY_APP="${TMP_DIR}/RPathOnly.app"
+mkdir -p "${RPATH_ONLY_APP}/Contents/Frameworks"
+xcrun clang -Os -Wall -Wextra -Werror "${TMP_DIR}/clean.c" \
+  -Wl,-rpath,/Users/example-builder/Build/Library \
+  -o "${RPATH_ONLY_APP}/Contents/Frameworks/LocalSearchPath"
+assert_failure_contains \
+  "local path in a Mach-O load command" \
+  "leaks a non-toolchain local user path" \
+  bash "${TARGET_SCRIPT}" --app-path "${RPATH_ONLY_APP}" --scan-release-binaries-only
+
+RUST_PATH_APP="${TMP_DIR}/RustPath.app"
+mkdir -p "${RUST_PATH_APP}/Contents/MacOS"
+compile_marker_fixture "/Users/runner/work/rust/rust/library/core/src/lib.rs" \
+  "${RUST_PATH_APP}/Contents/MacOS/CompilerPath"
+bash "${TARGET_SCRIPT}" --app-path "${RUST_PATH_APP}" --scan-release-binaries-only >/dev/null
+compile_marker_fixture "/Users/runner/work/rust/rust/library/core/src/lib.rs /Users/example-builder/src" \
+  "${RUST_PATH_APP}/Contents/MacOS/MixedPaths"
+assert_failure_contains \
+  "a Rust source prefix does not exempt the rest of a string" \
+  "leaks a non-toolchain local user path" \
+  bash "${TARGET_SCRIPT}" --app-path "${RUST_PATH_APP}" --scan-release-binaries-only
+
 NEAR_MATCH_APP="${TMP_DIR}/NearMatch.app"
 mkdir -p "${NEAR_MATCH_APP}/Contents/Resources/Embedded/Nested/Helpers"
 cat >"${TMP_DIR}/near-match.c" <<'SOURCE'

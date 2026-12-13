@@ -64,6 +64,33 @@ mkdir -p "${OUT_DIR}"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-0}"
 
+# rustc embeds registry source locations in diagnostics even with debuginfo off.
+# Keep every existing rustc flag, including -Dwarnings. Encoded flags preserve
+# spaces in checkout paths and take precedence over plain RUSTFLAGS in Cargo.
+if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+  darwin_flags="$("$PYTHON_BIN" - "$ROOT_DIR" <<'PYFLAGS'
+import os
+from pathlib import Path
+import sys
+
+encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
+flags = encoded.split("\x1f") if encoded else []
+if encoded is None:
+    flags = os.environ.get("RUSTFLAGS", "").split()
+home = Path.home()
+roots = ((home, "/builder"), (Path(os.environ.get("CARGO_HOME") or home / ".cargo"), "/cargo"),
+         (Path(sys.argv[1]).parent, "/source"))
+for root, mapped in roots:
+    for location in dict.fromkeys((root.absolute(), root.resolve())):
+        if location == Path("/") or "\x1f" in str(location) or "\n" in str(location):
+            raise SystemExit("unsupported Darwin build root")
+        flags.append(f"--remap-path-prefix={location}={mapped}")
+print("\x1f".join(flags))
+PYFLAGS
+)"
+  export CARGO_ENCODED_RUSTFLAGS="$darwin_flags"
+fi
+
 rustup target add "${TARGET}"
 cargo build \
   --manifest-path "${MANIFEST_PATH}" \

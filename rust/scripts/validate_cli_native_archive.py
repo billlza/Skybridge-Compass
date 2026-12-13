@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import re
 import stat
 import struct
 import sys
@@ -88,6 +89,8 @@ def validate_machine(binary: bytes, target: str) -> None:
         magic, cpu_type = struct.unpack_from("<II", binary)
         if magic != 0xFEEDFACF or cpu_type != 0x0100000C:
             raise ArchiveContractError("Mach-O binary is not thin arm64")
+        if re.search(rb"/Users/[^/\0\r\n]+/\.cargo/", binary):
+            raise ArchiveContractError("Darwin CLI contains a builder Cargo path")
         return
     if target in {"aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"}:
         if len(binary) < 20 or binary[:4] != b"\x7fELF" or binary[4:6] != b"\x02\x01":

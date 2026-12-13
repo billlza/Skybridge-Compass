@@ -73,6 +73,7 @@
         "linkage": "dynamic",
         "openssl_abi": "4",
         "openssl_local_patch_sha256": "272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014",
+        "openssl_runtime_prefix": "/Library/SkyBridge/FreeRDP",
         "openssl_sonames": "libssl.4.dylib;libcrypto.4.dylib",
         "openssl_test_harness_jobs": "1",
         "pcsc": "disabled",

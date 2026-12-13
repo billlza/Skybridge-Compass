@@ -470,6 +470,24 @@ def mach_o_platforms(path: pathlib.Path) -> list[str]:
     return values
 
 
+def check_freerdp_runtime_paths(path: pathlib.Path, locked_family: dict[str, Any]) -> None:
+    # The loader search path is not part of otool -L's dependency list.
+    commands = run("otool", "-l", str(path))
+    if any(line.strip() == "cmd LC_RPATH" for line in commands.splitlines()):
+        raise ProvenanceError(f"FreeRDP runtime retains LC_RPATH: {path.name}")
+    data = path.read_bytes()
+    if b"/Users/" in data:
+        raise ProvenanceError(f"FreeRDP runtime contains a builder home path: {path.name}")
+    if path.name == "libcrypto.4.dylib":
+        prefix = locked_family["build_inputs"].get("openssl_runtime_prefix")
+        if prefix != "/Library/SkyBridge/FreeRDP":
+            raise ProvenanceError("invalid FreeRDP OpenSSL runtime prefix")
+        for key, suffix in (("OPENSSLDIR", "/ssl"), ("MODULESDIR", "/lib/ossl-modules")):
+            marker = f'{key}: "{prefix}{suffix}"\0'.encode("ascii")
+            if data.count(marker) != 1:
+                raise ProvenanceError(f"FreeRDP OpenSSL runtime has an unexpected {key}")
+
+
 def dylib_metadata(
     path: pathlib.Path, repository_root: pathlib.Path, recorded_path: str | None = None
 ) -> dict[str, Any]:
@@ -607,6 +625,8 @@ def create_record(args: argparse.Namespace) -> dict[str, Any]:
             ).as_posix()
             kind = native_binary_kind(candidate)
             if kind == "dylib":
+                if args.family == "freerdp-runtime":
+                    check_freerdp_runtime_paths(candidate, locked_family)
                 binaries.append(dylib_metadata(candidate, repository_root, recorded_path))
             elif kind == "archive":
                 binaries.append(archive_metadata(candidate, repository_root, recorded_path))
@@ -740,6 +760,8 @@ def verify_record(
         kind = native_binary_kind(binary_path)
         if kind is None:
             raise ProvenanceError(f"unsupported native binary type: {binary['path']}")
+        if family == "freerdp-runtime" and kind == "dylib":
+            check_freerdp_runtime_paths(binary_path, locked_family)
         actual = (
             dylib_metadata(binary_path, repository_root)
             if kind == "dylib"

@@ -63,6 +63,19 @@ class ValidateCLINativeArchiveTests(unittest.TestCase):
             with self.subTest(target=target):
                 validate(self.write_archive(target), target)
 
+    def test_rejects_darwin_builder_cargo_path_without_printing_it(self) -> None:
+        target = "aarch64-apple-darwin"
+        path = b"/Users/example-builder/.cargo/registry/src/example/src/lib.rs"
+        archive = self.write_archive(target, binary_for(target) + path)
+        with self.assertRaisesRegex(ArchiveContractError, "builder") as failure:
+            validate(archive, target)
+        self.assertNotIn("example-builder", str(failure.exception))
+
+    def test_accepts_darwin_remapped_source_locations(self) -> None:
+        target = "aarch64-apple-darwin"
+        location = b"/cargo/registry/src/example/src/lib.rs"
+        validate(self.write_archive(target, binary_for(target) + location), target)
+
     def test_rejects_wrong_machine(self) -> None:
         path = self.write_archive("x86_64-unknown-linux-gnu", binary_for("aarch64-unknown-linux-gnu"))
         with self.assertRaisesRegex(ArchiveContractError, "machine"):

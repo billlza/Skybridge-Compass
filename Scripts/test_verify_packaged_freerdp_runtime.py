@@ -71,6 +71,23 @@ class PackagedFreeRDPRuntimeClosureTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.template_dir, ignore_errors=True)
 
+    def test_runtime_is_independent_of_the_build_machine(self) -> None:
+        # LC_RPATH is a load command and may not appear in strings(1) output.
+        for name in self.closure_names:
+            dylib = VENDOR_DYLIBS / name
+            with self.subTest(dylib=name, check="load commands"):
+                commands = subprocess.check_output(["otool", "-l", dylib], text=True)
+                self.assertFalse(any(line.strip() == "cmd LC_RPATH" for line in commands.splitlines()))
+            with self.subTest(dylib=name, check="builder home"):
+                self.assertEqual(dylib.read_bytes().count(b"/Users/"), 0)
+
+    def test_openssl_defaults_use_the_private_runtime_prefix(self) -> None:
+        data = (VENDOR_DYLIBS / "libcrypto.4.dylib").read_bytes()
+        for key, suffix in ((b"OPENSSLDIR", b"/ssl"), (b"MODULESDIR", b"/lib/ossl-modules")):
+            with self.subTest(key=key):
+                marker = key + b': "/Library/SkyBridge/FreeRDP' + suffix + b'"\0'
+                self.assertEqual(data.count(marker), 1)
+
     def make_app(self) -> Path:
         scratch = Path(tempfile.mkdtemp(prefix="freerdp-closure-gate-case-"))
         self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)

@@ -3,7 +3,7 @@
     "dylibs": {
       "file_count": 6,
       "path": "Sources/Vendor/FreeRDPDylibs",
-      "tree_sha256": "8b21d5679a1d3b7d97a44aaabf73094013478d2783c125808d3927bb806b9d0c"
+      "tree_sha256": "59de1836f07dbe124ac0df3e188681418f456bab70002956b334228c3abf1ce7"
     },
     "headers": {
       "file_count": 270,
@@ -33,7 +33,7 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "f144f40d881134fd29f88fbe6b68954548d32ea73fa80869cc5f3fc5ec1308ac",
+      "sha256": "3f54eab8bf94f61fa45bdd47e7c45e1392ef6cd1293bd8a5191afbce78ac966f",
       "size": 5207248
     },
     {
@@ -60,7 +60,7 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "ddbb511cba51c93a28bb460221dba0e9d4e5889a73be896bc82af44a041ffec2",
+      "sha256": "9bd54a88d5b5112a364638db137b2487462c7645c70f84727835f94d93000c6a",
       "size": 2310064
     },
     {
@@ -99,7 +99,7 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "eeda63b1a1e0c11db04e03ee00a001f92cbe1996e0af8d61382137abb617a7f5",
+      "sha256": "a6d090a76f1aa0d64ce5e7c94da513e3fef387c3a10bf1b6a34b4253ed6e81eb",
       "size": 1119872
     },
     {
@@ -145,7 +145,7 @@
       "platforms": [
         "macos"
       ],
-      "sha256": "2bea3fd2d0b1a1a0f1a33c9d4fe73764e6cee78e782aa667ad0ad5dfb408a348",
+      "sha256": "d4cdba366da3495cad1de23d155234a322979e1410a3a348ab1e334eb154ec58",
       "size": 1038176
     }
   ],
@@ -174,6 +174,7 @@
       "linkage": "dynamic",
       "openssl_abi": "4",
       "openssl_local_patch_sha256": "272b17247cc892e1c3a0e5c76b2c06a3ddfef6537b674d585716e3f7f1625014",
+      "openssl_runtime_prefix": "/Library/SkyBridge/FreeRDP",
       "openssl_sonames": "libssl.4.dylib;libcrypto.4.dylib",
       "openssl_test_harness_jobs": "1",
       "pcsc": "disabled",
@@ -189,7 +190,7 @@
       "winpr_3x_deprecated": "disabled"
     },
     "recipe": "Scripts/build_freerdp_dylibs.sh",
-    "recipe_sha256": "595a4b45f1d40e03a0b46429df9923cc47a12e6a329902e45e19f94de5f7d8ac",
+    "recipe_sha256": "ccf76031e64101b2a3e1c284e267d72e44855ff6edb47f5712ae515fe4d01972",
     "toolchain": {
       "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
       "cmake": "cmake version 4.4.5",
@@ -201,7 +202,7 @@
   "family": "freerdp-runtime",
   "native_dependency_lock": {
     "family": "freerdp-runtime",
-    "family_sha256": "12c68d6c3b4dfbddce33df62429b3fbb1ad48e5c34b4a223e8065dd18d36d69f",
+    "family_sha256": "cd6afd48a10977a294a44846e47756a9b00ade31db5b4c66696b3b0ccbcba16e",
     "path": "Config/native-dependencies.lock.json",
     "schema_version": 2
   },
