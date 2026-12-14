@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import SkyBridgeWeatherRendering
@@ -14,10 +15,19 @@ struct HazeInteractionTests {
         manager.start()
         manager.triggerTripleWaveBoost()
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while manager.globalOpacity > 0 && ContinuousClock.now < deadline {
+        // Capture the first frame synchronously. The test task may not run
+        // again until after the 1.8-second clear window and normal recovery.
+        var firstFrame: (opacity: Double, at: ContinuousClock.Instant)?
+        let observation = manager.$globalOpacity.dropFirst().prefix(1).sink { opacity in
+            firstFrame = (opacity, .now)
+        }
+        defer { observation.cancel() }
+        while firstFrame == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(manager.globalOpacity == 0)
+        let frame = try #require(firstFrame)
+        #expect(frame.opacity == 0)
+        #expect(frame.at < deadline)
     }
     @Test func mouseWaveStillDispersesRecoversAndResets() async throws {
         let manager = InteractiveClearManager()
