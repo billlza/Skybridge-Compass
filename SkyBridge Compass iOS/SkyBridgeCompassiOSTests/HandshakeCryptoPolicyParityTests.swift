@@ -113,32 +113,14 @@ final class HandshakeCryptoPolicyParityTests: XCTestCase {
             providerOverride: ClassicCryptoProvider()
         )
 
-        let suspendedPQCRequest = Task { @MainActor in
+        // A newer request for the already published classic state must still
+        // supersede the pending policy change while its identity is resolving.
+        await gate.supersedeNextPQCResolution(on: core)
+        do {
             try await core.initialize(
                 policy: .requirePQC,
                 providerOverride: MockNativeHybridProvider()
             )
-        }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await gate.waitUntilPQCResolutionStarted()
-            }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-                throw InitializationResolutionTimeout()
-            }
-            _ = try await group.next()
-            group.cancelAll()
-        }
-
-        // This request matches the currently published classic state, but it
-        // is still the newest configuration request and must invalidate the
-        // suspended PQC attempt before returning a coherent classic snapshot.
-        try await core.initialize(policy: .classicOnly)
-        await gate.resumePQCResolution()
-
-        do {
-            try await suspendedPQCRequest.value
             XCTFail("A superseded initialization attempt must not publish")
         } catch {
             guard case SkyBridgeError.handshakeFailed(let reason) = error else {
@@ -149,6 +131,8 @@ final class HandshakeCryptoPolicyParityTests: XCTestCase {
                 "Core initialization was superseded by a newer configuration request"
             )
         }
+        let replacements = await gate.completedReplacements
+        XCTAssertEqual(replacements, 1)
         XCTAssertTrue(core.isInitialized)
         XCTAssertEqual(core.cryptoProvider?.tier, .classic)
         XCTAssertEqual(core.signatureProvider?.signatureAlgorithm, .ed25519)
@@ -1696,7 +1680,6 @@ final class HandshakeCryptoPolicyParityTests: XCTestCase {
 }
 
 private struct InjectedInitializationIdentityError: Error {}
-private struct InitializationResolutionTimeout: Error {}
 private struct IdentitySlotValidationError: Error {}
 
 @available(iOS 17.0, *)
@@ -1829,17 +1812,24 @@ private actor InitializationIdentityResolverProbe {
 
 @available(iOS 17.0, *)
 private actor SupersedingInitializationIdentityResolver {
-    private var pqcResolutionStarted = false
-    private var pqcContinuation: CheckedContinuation<Void, Never>?
+    private weak var core: SkyBridgeiOSCore?
+    private(set) var completedReplacements = 0
+
+    func supersedeNextPQCResolution(on core: SkyBridgeiOSCore) {
+        self.core = core
+    }
 
     func resolve(
         algorithm: ProtocolSigningAlgorithm
     ) async throws -> ResolvedProtocolSigningIdentity {
         if algorithm == .mlDSA65 {
-            pqcResolutionStarted = true
-            await withCheckedContinuation { continuation in
-                pqcContinuation = continuation
-            }
+            let target = try XCTUnwrap(core)
+            core = nil
+            // Start a separate request at the actual suspension point. Its
+            // completion releases the older request without a timer or polling.
+            async let replacement: Void = target.initialize(policy: .classicOnly)
+            try await replacement
+            completedReplacements += 1
         }
         try Task.checkCancellation()
         let publicKey = Data(
@@ -1859,18 +1849,6 @@ private actor SupersedingInitializationIdentityResolver {
                 publicKey: publicKey
             )
         )
-    }
-
-    func waitUntilPQCResolutionStarted() async throws {
-        while !pqcResolutionStarted {
-            try Task.checkCancellation()
-            await Task.yield()
-        }
-    }
-
-    func resumePQCResolution() {
-        pqcContinuation?.resume()
-        pqcContinuation = nil
     }
 }
 

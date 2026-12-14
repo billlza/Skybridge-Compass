@@ -117,6 +117,33 @@ final class IOSOpusFileSendSessionTests: XCTestCase {
         }
     }
 
+    func testEarlyBluetoothEndPreservesLocalRevocationAndTransportEvidence() async throws {
+        let cases: [(AudioMembershipLeaseFailure, AudioStreamingStopReason)] = [
+            (.revoked, .accountRevoked), (.accountChanged, .accountRevoked),
+            (.expired, .accountRevoked), (.clockMovedBackwards, .accountRevoked),
+            (.peerChanged, .sessionReplaced)
+        ]
+        for (failure, expected) in cases {
+            try await withFixture { f in
+                f.holdOutput = true
+                f.endAfterContent = true
+                let sender = try f.start()
+                try await until { f.link?.acceptWritten == true }
+                let link = try XCTUnwrap(f.link)
+                let lease = try XCTUnwrap(f.lease)
+                // Deliver both events on the same actor turn, before the watcher can poll.
+                link.beforeUnexpectedEnd = { lease.revoke(failure) }
+                link.holdOutput = false
+                try await f.failure(expected)
+                XCTAssertEqual(lease.failure, failure)
+                XCTAssertEqual(link.readsAfterTerminal, 1)
+                XCTAssertEqual(sender.failure?.underlying as? BluetoothControlStreamError, .unexpectedEnd)
+                XCTAssertEqual(f.mainMessages.last?.body, .stop(expected))
+                try await f.assertClosed()
+            }
+        }
+    }
+
     func testLeaseRenewalStartsAfterOutputReadinessAndKeepsTheSameEffectLease() async throws {
         try await withFixture { f in
             let membership = try IOSPlaybackMembershipFixture(channel: f.channel, authorization: AccountAudioAuthorization())
@@ -310,6 +337,7 @@ final class IOSOpusFileSendSessionTests: XCTestCase {
             try await until { f.link?.receivedPackets == 16 }
             try XCTUnwrap(f.lease).revoke()
             try await f.failure(.accountRevoked)
+            XCTAssertEqual(f.mainMessages.last?.body, .stop(.accountRevoked))
             XCTAssertEqual(f.link?.receivedPackets, 16)
             XCTAssertThrowsError(try sender.source.requireEffectCurrent())
             try await f.assertClosed()
@@ -656,6 +684,7 @@ private final class OpusTestLink: IOSBluetoothAudioSendLink {
     var compressed = Data(), acceptWritten = false, endReceived = false, closed = false, peerReceiptWritten = false
     var endAfterPlayback = false, endAfterContent = false, terminalDelivered = false
     var readsAfterTerminal = 0
+    var beforeUnexpectedEnd: (@MainActor () -> Void)?
     var acceptWindowPackets: UInt32?
     var peer: Task<Void, Error>?
     var connectFailure: (any Error)?
@@ -695,7 +724,11 @@ private final class OpusTestLink: IOSBluetoothAudioSendLink {
     func receive(authorize: @escaping @Sendable () throws -> Void) async throws -> AudioStreamingMessage {
         // A receiver can close immediately after writing the terminal control.
         // Make EOF already available to the next receive, without a scheduler delay.
-        if terminalDelivered { readsAfterTerminal += 1; throw BluetoothControlStreamError.unexpectedEnd }
+        if terminalDelivered {
+            readsAfterTerminal += 1
+            beforeUnexpectedEnd?()
+            throw BluetoothControlStreamError.unexpectedEnd
+        }
         let message = try await source.receive(timeout: .seconds(3), requireEffectAuthorization: authorize)
         switch message.body {
         case .playbackComplete where endAfterPlayback: terminalDelivered = true

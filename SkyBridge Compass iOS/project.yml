@@ -31,7 +31,7 @@ targets:
       properties:
         SkyBridgeReleaseVersion: "0.1.0-beta.1"
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "32"
+        CFBundleVersion: "33"
         CFBundleURLTypes:
           - CFBundleURLName: com.skybridge.compass.ios
             CFBundleURLSchemes:
@@ -175,7 +175,7 @@ targets:
       properties:
         SkyBridgeReleaseVersion: "0.1.0-beta.1"
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "32"
+        CFBundleVersion: "33"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     sources:

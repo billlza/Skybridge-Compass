@@ -460,7 +460,7 @@ final class IOSOpusFileSendSession: ObservableObject {
     private func fail(_ error: any Error) {
         guard primary == nil, !finished else { return }
         if case .peerStopped = error as? AudioStreamingChannelError { peerStopped = true }
-        let reason = Self.reason(error)
+        let reason = stopReason(for: error)
         let diagnostic = (error as? BluetoothAudioNativeFailure)?.diagnosticLabel
             ?? AudioPlaybackFailureDiagnostic.label(for: error)
         SkyBridgeLogger.shared.error("audio_bluetooth_file_failed phase=\(phase) reason=\(reason.rawValue) diagnostic=\(diagnostic)")
@@ -506,7 +506,7 @@ final class IOSOpusFileSendSession: ObservableObject {
         cleanupPending = !sourceClosed || link != nil
         return failures
     }
-    private static func reason(_ error: any Error) -> AudioStreamingStopReason {
+    private func stopReason(for error: any Error) -> AudioStreamingStopReason {
         if let value = error as? IOSOpusFileSendError {
             switch value {
             case .peerStopped(let reason): return reason
@@ -532,6 +532,13 @@ final class IOSOpusFileSendSession: ObservableObject {
         if error is AudioStreamingWireError { return .protocolViolation }
         switch error {
         case AudioStreamingChannelError.peerStopped(let reason): return reason
+        case BluetoothControlStreamError.unexpectedEnd:
+            // A lost membership can close the child stream before the watcher
+            // observes it. Keep EOF as the underlying error for diagnostics.
+            switch lease?.failure {
+            case .revoked, .accountChanged, .expired, .clockMovedBackwards: return .accountRevoked
+            case .peerChanged, nil: return .sessionReplaced
+            }
         case BluetoothControlStreamError.timedOut, BluetoothAudioConnectorError.timedOut,
              AudioStreamingChannelError.timedOut: return .timedOut
         case AudioStreamingChannelError.unsupportedPeer: return .unsupportedOutput
