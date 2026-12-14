@@ -3,9 +3,18 @@ import Foundation
 import Testing
 @testable import SkyBridgeWeatherRendering
 
-@MainActor
 struct HazeInteractionTests {
+    // A busy peer on the suite's main actor can starve the render loop for
+    // longer than the 1.8 s clear window. Measure on a fresh main actor in
+    // each child process, retaining the real update loop and its deadlines.
     @Test func activeWeatherWindowResumesAPausedDispersalClock() async throws {
+        try await #require(processExitsWith: .success) {
+            try await HazeInteractionTests.verifyResumedClock()
+        }
+    }
+
+    @MainActor
+    private static func verifyResumedClock() async throws {
         let manager = InteractiveClearManager(automaticallyStarts: false)
         manager.resetDisperseState(for: .foggy)
         manager.start()
@@ -29,7 +38,15 @@ struct HazeInteractionTests {
         #expect(frame.opacity == 0)
         #expect(frame.at < deadline)
     }
+
     @Test func mouseWaveStillDispersesRecoversAndResets() async throws {
+        try await #require(processExitsWith: .success) {
+            try await HazeInteractionTests.verifyMouseWave()
+        }
+    }
+
+    @MainActor
+    private static func verifyMouseWave() async throws {
         let manager = InteractiveClearManager()
         defer { manager.stop() }
         let startupDeadline = ContinuousClock.now.advanced(by: .seconds(2))
